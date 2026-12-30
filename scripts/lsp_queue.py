@@ -25,36 +25,22 @@ def exchange(binary, source, target="each.value.seconds", expect="each.value.sec
     uri = EXAMPLE.as_uri()
     row = next(i for i, line in enumerate(source.splitlines()) if target in line)
     column = source.splitlines()[row].index(target) + len(target) - 1
-    frames = [
-        protocol_frame("initialize", {"capabilities": CAPABILITIES}, 1),
-        protocol_frame("initialized", {}),
-        protocol_frame("textDocument/didOpen", {
+    options = ("--schema", PROVIDER / "aws-schema.json",
+               "--catalog", PROVIDER / "aws-catalog.json", *inputs)
+    with session(binary, *options) as (send, receive):
+        send("textDocument/didOpen", {
             "textDocument": {"uri": uri, "version": 1, "text": source},
-        }),
-        protocol_frame("textDocument/hover", {
+        })
+        send("textDocument/hover", {
             "textDocument": {"uri": uri}, "position": {"line": row, "character": column},
-        }, 2),
-        protocol_frame("shutdown", {}, 3),
-        protocol_frame("exit", {}),
-    ]
-    result = subprocess.run(
-        [binary, "lsp", "--offline", "--schema", PROVIDER / "aws-schema.json",
-         "--catalog", PROVIDER / "aws-catalog.json", *inputs],
-        input=b"".join(frames), stdout=subprocess.PIPE, timeout=20, check=True,
-    )
-    data = result.stdout
-    diagnostics, hover = None, None
-    while data:
-        header, data = data.split(b"\r\n\r\n", 1)
-        size = int(header.split(b":", 1)[1])
-        reply, data = json.loads(data[:size]), data[size:]
-        assert "error" not in reply
-        if reply.get("id") == 2:
-            hover = reply["result"]["contents"]["value"]
-        if reply.get("method") == "textDocument/publishDiagnostics":
-            params = reply["params"]
-            assert params["uri"] == uri and params["version"] == 1
-            diagnostics = params["diagnostics"]
+        }, 2)
+        messages = [receive(), receive()]
+        reply = next(m for m in messages if m.get("id") == 2)
+        hover = reply["result"]["contents"]["value"]
+        params = next(m["params"] for m in messages
+                      if m.get("method") == "textDocument/publishDiagnostics")
+        assert params["uri"] == uri and params["version"] == 1
+        diagnostics = params["diagnostics"]
     assert expect in hover and "private-example" not in hover
     assert diagnostics is not None
     return diagnostics
@@ -106,6 +92,7 @@ def session(binary, *options, watch=False):
         assert receive()["id"] == 9
         send("exit", {})
         assert server.wait(timeout=5) == 0
+        assert not server.stdout.read(), "Unexpected output after shutdown"
     finally:
         timeout.cancel()
         if server.poll() is None:

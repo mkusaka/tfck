@@ -24,8 +24,11 @@ class TestReleaseGate(unittest.TestCase):
                                   id=run_id, path=".github/workflows/" + workflow,
                                   head_repository={"full_name": gate.REPO},
                                   run_started_at="2026-05-31T12:00:00Z"))
-            self.responses[f"/runs/{run_id}/attempts/2/jobs?per_page=100"] = payload(
-                "jobs", [dict(common, run_id=run_id, name=name) for name in gate.REQUIRED[workflow]])
+            jobs = [dict(common, run_id=run_id, name=name) for name in gate.REQUIRED[workflow]]
+            if workflow == "release.yml":
+                self.package = next(job for job in jobs if job["name"] == "package")
+                self.package.update(started_at="2026-05-31T12:25:00Z", completed_at="2026-05-31T12:31:00Z")
+            self.responses[f"/runs/{run_id}/attempts/2/jobs?per_page=100"] = payload("jobs", jobs)
         self.artifact = dict(name="tfck-" + SHA, id=77, expired=False, size_in_bytes=1024,
                              created_at="2026-05-31T12:30:00Z", expires_at="2026-07-01T00:00:00Z",
                              workflow_run={"id": 2, "head_sha": SHA})
@@ -90,6 +93,23 @@ class TestReleaseGate(unittest.TestCase):
             self.assertFalse(self.check()["passed"])
         for items in [[], [self.artifact, self.artifact]]:
             self.responses["/runs/2/artifacts?per_page=100"] = payload("artifacts", items)
+            self.assertFalse(self.check()["passed"])
+
+    def test_artifact_must_belong_to_selected_package_attempt(self):
+        # A prior attempt can have the same workflow run ID, commit and name.
+        for created in ["2026-05-31T12:24:59Z", "2026-05-31T12:31:01Z"]:
+            self.artifact["created_at"] = created
+            report = self.check()
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["workflows"]["release.yml"]["status"], "wrong_artifact_origin")
+        for field in ("started_at", "completed_at"):
+            self.artifact["created_at"] = self.package[field]
+            self.assertTrue(self.check()["passed"])
+
+    def test_missing_attempt_window_blocks(self):
+        for field in ("started_at", "completed_at"):
+            self.setUp()
+            del self.package[field]
             self.assertFalse(self.check()["passed"])
 
     def test_incomplete_and_malformed_responses(self):

@@ -26,7 +26,7 @@ The first pass established all seven stages before the [architecture review](arc
 | --- | --- | --- |
 | P0 | Go 1.27.5 build, Terraform 1.15.0 oracle and complete name inventory | Recheck every compatibility upgrade |
 | P1 | Symbolic and concrete CLI checks, strict profile and input diagnostics | See [nullability](nullability.md) and [rules](rules.md) |
-| P2 | Local modules, projections, schema and catalog checks, real local provider code over gRPC v5/v6 | External executable handshake still requires a socket-capable runner |
+| P2 | Local modules, projections, schema and catalog checks, real local provider code over gRPC v5/v6 | Verify the official plugin lifecycle on each candidate platform |
 | P3 | Native HCL, HCL JSON, installed modules, 119 names and aliases | See [function differences](../internal/builtin/README.md), including six runtime-dependent cases and exact gzip fixtures |
 | P4 | [Report schema](diagnostics.schema.json), [debug schema](debug.schema.json), SARIF, exceptions, performance and trial scripts | Trace format can evolve. Coverage is scoped to enumerated checks |
 | P5 | Repeated Linux amd64 artifact builds, notices, checksums, smoke tests and [three public trials](trials.md) | [Candidate packaging](release.md) is separate from release approval |
@@ -39,9 +39,11 @@ The first pass established all seven stages before the [architecture review](arc
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
 - Run `bash scripts/performance.sh` on Linux. The 30-sample local run under Go 1.27.5 measured 650.3 ms cold CLI p95, 16.1 ms edit-to-hover p95, 90.4 ms full diagnostics p95 and 45.3 MiB peak RSS. Results are workload-specific.
 
-### Open gates
+### Release evidence
 
-At the time of this record the hosted workflows had been submitted without terminal job results. Do not infer a release from a queued workflow. The default plugin socket handshake could not run in the development environment. The separate pipe transport does not exercise plugin discovery. Only the Linux amd64 candidate was smoke-tested locally. Review project licensing and dependency notices before public binary redistribution.
+[macOS compatibility on f776fdc](https://github.com/mkusaka/tfck/actions/runs/52785394611/job/163384700370) passed the provider executable lifecycle checks, Terraform oracle, nullability and stdio tests. Local development runs use pipes for the Framework v5/v6 and SDKv2 v5 checks because plugin socket creation is unavailable. All twelve source cases passed.
+
+For each new commit run the [hosted evidence check](release.md) against that exact revision. Pending, skipped, cancelled, incomplete and stale evidence must not authorize a release. Candidate archives from other revisions cannot satisfy these gates.
 
 ## Final checks and tuning
 
@@ -63,3 +65,6 @@ The CLI golden reports under `cmd/tfck/testdata` preserve the entire queue diagn
 The stricter performance check measured 822.1 ms cold p95, 28.4 ms hover p95, 86.8 ms full diagnostics p95 and 42.3 MiB peak RSS in a subsequent 30-sample development run. All ten mutations were killed. Recent 15-second single-worker runs exercised 1,153 analysis inputs, 10,132 editor inputs, 23,213 builtin inputs and 8,780 provider inputs. The editor parity suite also checks truncated HCL and JSON, lockfile changes and 96 randomized revisions.
 
 A separate platform workflow on the validation branch requests Ubuntu x86-64 and ARM64 and macOS. It can provide additional plugin lifecycle evidence. Only the main workflows for the chosen commit count toward release approval.
+
+
+After the transport changes, a 30-sample run measured 948.2 ms cold p95, 23.3 ms hover p95, 51.8 ms diagnostic p95 and 42.4 MiB peak RSS. Regression tests cover an idle read interrupted by cancellation and the ordering of final replies and diagnostics on shutdown. Release verification checks artifact creation within the successful packaging attempt and compares complete checksum manifests across separate staging trees.

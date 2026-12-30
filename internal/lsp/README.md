@@ -35,6 +35,8 @@ The stdio suite opens documents whose disk contents disagree with their buffers.
 
 ## Architecture review
 
+An editor that needs diagnostics waits for the matching document version before sending shutdown. Shutdown cancels background analysis before acknowledging the request. Exit, transport disconnection and interruption stop outstanding work. A partial frame cannot block an interrupted server.
+
 A fresh analysis is the correctness reference for diagnostics. The server serializes analyzer calls and cancels superseded revisions. Protocol reads and interactive requests stay independent of the analyzer. Editor queries use immutable source revisions. A document records line starts once, and each parse depends only on that document. Editing one buffer preserves other indexes. A directory refresh discards the old index cache to invalidate deleted or renamed files. Existing requests keep their original snapshot. Type evaluation uses a request-local cache, with a dynamic placeholder to break cycles.
 
 The query package tracks dependencies through the read callback and records separate changed and verified revisions. Equal results retain their earlier change stamp, avoiding downstream recomputation. The design trades a shallow cache copy on input edits for independent snapshots without retaining an unbounded chain of previous revisions. Cache hits bypass cycle tracking. A full incremental analyzer would also need explicit dependencies for schema changes, module loads and filesystem functions.
@@ -51,10 +53,10 @@ The latest Linux amd64 run used two Go workers and 30 samples per measurement on
 
 | Measurement | Observed |
 | --- | ---: |
-| Cold CLI p95 | 822.1 ms |
-| Edit to hover p95 | 28.4 ms |
-| Edit to full diagnostics p95 | 86.8 ms |
-| Peak child RSS | 42.3 MiB |
+| Cold CLI p95 | 948.2 ms |
+| Edit to hover p95 | 23.3 ms |
+| Edit to full diagnostics p95 | 51.8 ms |
+| Peak child RSS | 42.4 MiB |
 
 An earlier run with JSON and input overlays enabled passed the original three budgets. Its cold p95 was 1282 ms, edit-to-hover p95 was 20.1 ms, full diagnostics p95 was 220.1 ms and peak child RSS was 44.8 MiB. This exposed a gap in the original budget. Full diagnostics now have their own 100 ms limit.
 

@@ -130,8 +130,6 @@ func TestServe(t *testing.T) {
 	send("textDocument/didChange", nil, object{"textDocument": object{"uri": uri, "version": 2}, "contentChanges": []change{{&span{position{0, 20}, position{0, 20}}, "e"}}})
 	send("textDocument/didChange", nil, object{"textDocument": object{"uri": uri, "version": 1}, "contentChanges": []change{{Text: ""}}})
 	send("textDocument/definition", 2, object{"textDocument": object{"uri": uri}, "position": position{0, 18}})
-	send("shutdown", 3, nil)
-	send("exit", nil, nil)
 	err := Serve(&input, &output, func(dir string, files map[string][]byte) []Diagnostic {
 		if dir != root || len(files) != 2 {
 			t.Error("module overlay")
@@ -229,6 +227,10 @@ func TestRefreshKeepsOverlaysIsolated(t *testing.T) {
 	}
 }
 
+type frameSink chan string
+
+func (out frameSink) Write(b []byte) (int, error) { out <- string(b); return len(b), nil }
+
 func TestCancelSupersededDiagnostics(t *testing.T) {
 	root := t.TempDir()
 	uri := fileURI(filepath.Join(root, "main.tf"))
@@ -237,9 +239,9 @@ func TestCancelSupersededDiagnostics(t *testing.T) {
 	defer w.Close()
 	started := make(chan struct{})
 	done := make(chan error, 1)
-	var output bytes.Buffer
+	output := make(frameSink, 2)
 	go func() {
-		done <- ServeContext(t.Context(), r, &output, func(ctx context.Context, _ string, files map[string][]byte) []Diagnostic {
+		done <- ServeContext(t.Context(), r, output, func(ctx context.Context, _ string, files map[string][]byte) []Diagnostic {
 			if string(files["main.tf"]) == "old" {
 				close(started)
 				<-ctx.Done()
@@ -258,11 +260,12 @@ func TestCancelSupersededDiagnostics(t *testing.T) {
 	send("textDocument/didOpen", object{"textDocument": object{"uri": uri, "version": 1, "text": "old"}})
 	<-started
 	send("textDocument/didChange", object{"textDocument": object{"uri": uri, "version": 2}, "contentChanges": []change{{Text: "new"}}})
+	current := <-output
 	send("exit", nil)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(output.String(), "stale") || !strings.Contains(output.String(), "current") {
+	if strings.Contains(current, "stale") || !strings.Contains(current, "current") || len(output) > 0 {
 		t.Fatal("stale publication")
 	}
 }

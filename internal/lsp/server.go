@@ -198,8 +198,9 @@ func capabilities() object {
 
 // Serve accepts LSP over Content-Length framed JSON-RPC. The analyzer runs
 // serially and receives one module's complete source overlay per revision.
+// Finite replay streams drain outstanding work at EOF.
 func Serve(in io.Reader, out io.Writer, analyze func(string, map[string][]byte) []Diagnostic) error {
-	return ServeContext(context.Background(), in, out, func(_ context.Context, root string, files map[string][]byte) []Diagnostic {
+	return serve(context.Background(), in, out, true, func(_ context.Context, root string, files map[string][]byte) []Diagnostic {
 		if analyze == nil {
 			return nil
 		}
@@ -210,11 +211,43 @@ func Serve(in io.Reader, out io.Writer, analyze func(string, map[string][]byte) 
 // Analyzer reports diagnostics for one complete immutable module overlay.
 type Analyzer func(context.Context, string, map[string][]byte) []Diagnostic
 
+// An inherited stdin may use a blocking syscall that closing the descriptor
+// cannot interrupt. Read exactly one frame at a time so a clean exit never
+// starts a read on the next owner's stream.
+func nextFrame(ctx context.Context, r *bufio.Reader) ([]byte, error) {
+	if ctx.Done() == nil {
+		return readFrame(r)
+	}
+	type result struct {
+		body []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		body, err := readFrame(r)
+		done <- result{body, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case f := <-done:
+		return f.body, f.err
+	}
+}
+
 // ServeContext cancels the analyzer when an edit supersedes its inputs.
-// Closing the transport unblocks a pending read.
+// External cancellation closes a closable input to release a pending read.
+// Non-closable inputs may keep that read alive until their next frame or EOF.
 func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer) error {
-	parent, finish := context.WithCancel(parent)
-	defer finish()
+	return serve(parent, in, out, false, analyze)
+}
+
+func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool, analyze Analyzer) error {
+	if input, ok := in.(io.Closer); ok {
+		stop := context.AfterFunc(transport, func() { _ = input.Close() })
+		defer stop()
+	}
+	parent, finish := context.WithCancel(transport)
 	s := &stream{w: out}
 	r := bufio.NewReader(in)
 	var wg sync.WaitGroup
@@ -251,12 +284,16 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 		})
 	}
 	defer wg.Wait()
+	defer finish()
 	for {
-		frame, e := readFrame(r)
+		frame, e := nextFrame(transport, r)
 		if parent.Err() != nil {
 			return parent.Err()
 		}
 		if e == io.EOF {
+			if !drainEOF {
+				finish()
+			}
 			break
 		}
 		if e != nil {
@@ -268,12 +305,26 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			continue
 		}
 		id := msg.ID
+		if shutdown && msg.Method != "exit" {
+			if id != nil {
+				s.fail(id, -32600, "Server shut down")
+			}
+			continue
+		}
 		switch msg.Method {
 		case "exit":
+			finish()
 			wg.Wait()
 			return s.err
 		case "shutdown":
 			shutdown = true
+			// Cancel background diagnostics before waiting for earlier responses.
+			for _, w := range workspaces {
+				if w.cancel != nil {
+					w.cancel()
+				}
+			}
+			wg.Wait()
 			s.send(object{"id": id, "result": nil})
 			continue
 		case "":
@@ -317,12 +368,6 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			continue
 		}
 
-		if shutdown {
-			if id != nil {
-				s.fail(id, -32600, "Server shut down")
-			}
-			continue
-		}
 		var p params
 		if json.Unmarshal(msg.Params, &p) != nil {
 			if id != nil {

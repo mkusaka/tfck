@@ -73,15 +73,15 @@ def check_workflow(get, runs, sha, workflow, result, now):
         raise Blocked("cancelled" if run["conclusion"] == "cancelled" else "unsuccessful_run")
 
     jobs = records(get, f"/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
-    names = set()
+    by_name = {}
     for job in jobs:
         if (job["run_id"] != run_id or job["head_sha"] != sha
-                or job.get("run_attempt", attempt) != attempt or job["name"] in names):
+                or job.get("run_attempt", attempt) != attempt or job["name"] in by_name):
             raise Blocked("inconsistent_jobs")
         if job["status"] != "completed" or job["conclusion"] != "success":
             raise Blocked("unsuccessful_job")
-        names.add(job["name"])
-    if missing := REQUIRED[workflow] - names:
+        by_name[job["name"]] = job
+    if missing := REQUIRED[workflow] - by_name.keys():
         result["missing_jobs"] = sorted(missing)
         raise Blocked("missing_jobs")
     result["jobs"] = sorted(REQUIRED[workflow])
@@ -93,8 +93,13 @@ def check_workflow(get, runs, sha, workflow, result, now):
             raise Blocked("missing_or_ambiguous_artifact")
         artifact = matches[0]
         origin = artifact["workflow_run"]
+        # Artifact metadata identifies a run but lacks an attempt number.
+        # Limit it to the successful package job of this exact attempt.
+        package = by_name["package"]
+        created = instant(artifact["created_at"])
         if (origin["id"] != run_id or origin["head_sha"] != sha
-                or instant(artifact["created_at"]) < instant(run["run_started_at"])):
+                or created < instant(run["run_started_at"])
+                or not instant(package["started_at"]) <= created <= instant(package["completed_at"])):
             raise Blocked("wrong_artifact_origin")
         expires = instant(artifact["expires_at"])
         if artifact["expired"] is not False or expires <= (now or datetime.now(timezone.utc)):
