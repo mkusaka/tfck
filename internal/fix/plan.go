@@ -36,6 +36,7 @@ type finding struct {
 
 type repair struct {
 	file, safety string
+	source       []byte // snapshot addressed by changes
 	changes      []change
 	findings     []finding
 }
@@ -46,15 +47,16 @@ type Result struct {
 	changes  map[string][]change
 }
 
+const maxRounds = 3
+
 // Plan only returns edits in the original snapshot, never in intermediate overlays.
 func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map[string]string, stderr io.Writer) (Result, error) {
-	const rounds = 3
 	opt.FixSources = true
 	if opt.Cache == nil {
 		opt.Cache = new(analysis.SyntaxCache)
 	}
 	baseline, err := analysis.Analyze(ctx, opt)
-	result := Result{Edits: []Edit{}, original: baseline.Sources, changes: map[string][]change{}}
+	result := Result{Edits: []Edit{}, original: maps.Clone(baseline.Sources), changes: map[string][]change{}}
 	if err != nil {
 		return result, err
 	}
@@ -82,29 +84,22 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 		}
 	}
 	var accepted []repair
-	for range rounds {
+	notes := &skipNotes{stderr: stderr, applied: result.changes}
+	for range maxRounds {
 		candidates, err := collect(ctx, baseline, unsafe, inputs, suppressed)
 		if err != nil {
 			return result, err
 		}
-		candidates = withoutConflicts(candidates, stderr)
-		original := map[*repair][]change{}
+		candidates = withoutConflicts(candidates, notes)
 		matches := map[string]bool{}
 		ready := candidates[:0]
 		for _, r := range candidates {
 			if _, ok := matches[r.file]; !ok {
-				matches[r.file] = bytes.Equal(baseline.Sources[r.file], apply(result.original[r.file], result.changes[r.file]))
+				src, known := result.original[r.file]
+				matches[r.file] = !known || bytes.Equal(r.source, apply(src, result.changes[r.file]))
 			}
-			for _, c := range r.changes {
-				s, ok := project(c.Span, result.changes[r.file], true)
-				if !ok {
-					break
-				}
-				c.Span = s
-				original[r] = append(original[r], c)
-			}
-			if len(original[r]) != len(r.changes) || !matches[r.file] {
-				note(stderr, r, "overlaps an earlier edit or source changed")
+			if _, ok := rebaseChanges(r.changes, result.changes[r.file]); !ok || !matches[r.file] {
+				notes.add(r, "overlaps an earlier edit or source changed")
 				continue
 			}
 			ready = append(ready, r)
@@ -112,16 +107,26 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 		if len(ready) == 0 {
 			break
 		}
-		kept, after, overlays, err := verify(ctx, opt, baseline, ready, stderr)
+		kept, after, overlays, err := verify(ctx, opt, baseline, ready, notes, func(v verification) ([]*repair, error) {
+			return revealedRepairs(ctx, v, inputs, suppressed, result.changes, ready)
+		})
 		if err != nil {
 			return result, err
 		}
 		if len(kept) == 0 {
 			break
 		}
+		// All accepted spans address the snapshot at the start of this round.
+		start := len(accepted)
 		for _, r := range kept {
-			result.changes[r.file] = append(result.changes[r.file], original[r]...)
-			accepted = append(accepted, repair{r.file, r.safety, original[r], r.findings})
+			if _, known := result.original[r.file]; !known {
+				result.original[r.file] = r.source
+			}
+			changes, _ := rebaseChanges(r.changes, result.changes[r.file])
+			accepted = append(accepted, repair{file: r.file, safety: r.safety, changes: changes, findings: r.findings})
+		}
+		for _, r := range accepted[start:] {
+			result.changes[r.file] = append(result.changes[r.file], r.changes...)
 		}
 		for _, edits := range result.changes {
 			sortChanges(edits)
@@ -152,7 +157,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, suppressed map[string]string) ([]*repair, error) {
 	byFile := map[string][]analysis.Diagnostic{}
 	for _, d := range report.Diagnostics {
-		file := evaluatedSite(d).File
+		file := d.Range.File
 		if configPath(file) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
 			byFile[file] = append(byFile[file], d)
 		}
@@ -180,14 +185,14 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 		var names []NameRequest
 		var safe, risky []finding
 		for _, d := range byFile[name] {
-			s, ok := index.span(evaluatedSite(d))
+			s, ok := index.span(d.Range)
 			if !ok || s.Start >= s.End {
 				continue
 			}
 			f := finding{diagnostic: d, site: s}
 			if safeName(d) {
 				safe = append(safe, f)
-				names = append(names, NameRequest{s, d.Code, d.Suggestion, d.RequestedName})
+				names = append(names, NameRequest{s, d.Code, d.Suggestion})
 			} else {
 				risky = append(risky, f)
 			}
@@ -214,19 +219,12 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 			if !safeName(f.diagnostic) {
 				safety = "unsafe"
 			}
-			r := &repair{name, safety, f.changes, []finding{f}}
+			r := &repair{name, safety, report.Sources[name], f.changes, []finding{f}}
 			repairs = append(repairs, r)
 			starts[at] = append(starts[at], r)
 		}
 	}
 	return repairs, nil
-}
-
-func evaluatedSite(d analysis.Diagnostic) analysis.Location {
-	if d.Code == "TFCK-V001" && len(d.Related) > 0 {
-		return d.Related[0] // Actual assignment, not the value's traced origin.
-	}
-	return d.Range
 }
 
 func safeName(d analysis.Diagnostic) bool {
@@ -242,12 +240,38 @@ func safeName(d analysis.Diagnostic) bool {
 	return false
 }
 
-func note(stderr io.Writer, r *repair, reason string) {
-	d := r.findings[0].diagnostic
-	fmt.Fprintf(stderr, "%s:%d:%d [%s] skipped fix: %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Code, reason)
+type skippedEdit struct {
+	file, code string
+	change
 }
 
-func withoutConflicts(candidates []*repair, stderr io.Writer) []*repair {
+type skipNotes struct {
+	stderr  io.Writer
+	applied map[string][]change
+	seen    map[skippedEdit]bool
+}
+
+func (n *skipNotes) add(r *repair, reason string) {
+	if n == nil {
+		return
+	}
+	d := r.findings[0].diagnostic
+	c := r.changes[0]
+	if s, ok := project(c.Span, n.applied[r.file], false); ok {
+		c.Span = s
+	}
+	key := skippedEdit{r.file, d.Code, c}
+	if n.seen[key] {
+		return
+	}
+	if n.seen == nil {
+		n.seen = map[skippedEdit]bool{}
+	}
+	n.seen[key] = true
+	fmt.Fprintf(n.stderr, "%s:%d:%d [%s] skipped fix: %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Code, reason)
+}
+
+func withoutConflicts(candidates []*repair, notes *skipNotes) []*repair {
 	slices.SortStableFunc(candidates, func(a, b *repair) int {
 		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.changes[0].Start, b.changes[0].Start))
 	})
@@ -270,7 +294,7 @@ func withoutConflicts(candidates []*repair, stderr io.Writer) []*repair {
 	var keep []*repair
 	for i, r := range candidates {
 		if conflict[i] {
-			note(stderr, r, "overlapping edits")
+			notes.add(r, "overlapping edits")
 		} else {
 			keep = append(keep, r)
 		}
@@ -304,6 +328,21 @@ func apply(src []byte, edits []change) []byte {
 		last = e.End
 	}
 	return append(out, src[last:]...)
+}
+
+func rebaseChanges(changes, prior []change) ([]change, bool) {
+	if len(prior) == 0 {
+		return changes, true
+	}
+	rebased := slices.Clone(changes)
+	for i := range rebased {
+		s, ok := project(rebased[i].Span, prior, true)
+		if !ok {
+			return nil, false
+		}
+		rebased[i].Span = s
+	}
+	return rebased, true
 }
 
 // project maps a span from the patched snapshot back into its predecessor.

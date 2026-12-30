@@ -21,8 +21,7 @@ type Details struct {
 	Suggestion      string `json:"suggestion,omitempty"`
 	ProviderMessage string `json:"provider_message,omitempty"`
 
-	AmbiguousSuggestion bool   `json:"-"`
-	RequestedName       string `json:"-"`
+	AmbiguousSuggestion bool `json:"-"`
 }
 
 // Names lists up to eight declared names and suggests a nearby spelling.
@@ -38,11 +37,7 @@ func Names(name string, candidates iter.Seq[string]) Details {
 	if len(names) > 8 {
 		names = append(names[:8], "...")
 	}
-	d := Details{Expected: strings.Join(names, ", "), Suggestion: suggestion, AmbiguousSuggestion: ambiguous}
-	if suggestion != "" {
-		d.RequestedName = name
-	}
-	return d
+	return Details{Expected: strings.Join(names, ", "), Suggestion: suggestion, AmbiguousSuggestion: ambiguous}
 }
 
 // ClosestMatch keeps the display tie-breaker but tells fixers not to use it.

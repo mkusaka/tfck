@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -116,7 +117,7 @@ func TestLiveProvider(t *testing.T) {
 		}
 		tc.attrs[tc.field] = tc.invalid
 		ds := view.Validate(t.Context(), tc.resource, tc.attrs)
-		if len(ds) == 0 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Attribute != tc.field || ds[0].Message != "Provider rejected this configuration." {
+		if len(ds) == 0 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Attribute != tc.field || ds[0].Message != "Provider rejected this configuration ("+tc.field+")." {
 			t.Fatalf("%s negative case: %v", tc.resource, ds)
 		}
 	}
@@ -134,6 +135,94 @@ func TestPathRedaction(t *testing.T) {
 	p := tftypes.NewAttributePath().WithAttributeName("tags").WithElementKeyString("secret").WithAttributeName("value")
 	if got := rpcDiagnostic(false, p, "", "", cty.NilVal).Attribute; got != "tags.value" {
 		t.Fatal("unexpected path")
+	}
+}
+
+func TestRPCBlockSources(t *testing.T) {
+	leaf := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+		"field": {AttributeType: cty.String, Optional: true},
+	}}
+	child := &tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{
+		"inner": {NestingMode: "list", Block: leaf},
+	}}
+	b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{
+		"list": {NestingMode: "list", Block: child},
+		"map":  {NestingMode: "map", Block: leaf},
+		"set":  {NestingMode: "set", Block: leaf},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := func(id int) BlockInstance { return BlockInstance{Value: cty.EmptyObjectVal, Source: id} }
+	first, second, sample := item(1), item(2), item(3)
+	second.Value = cty.ObjectVal(map[string]cty.Value{"inner": cty.DynamicVal})
+	innerSample := item(10)
+	innerSample.Sample = true
+	second.Children = NestedBlocks{"inner": {Instances: []BlockInstance{item(4), item(5), innerSample}, UnknownCount: true}}
+	sample.Sample = true
+	mapped, other := item(6), item(7)
+	mapped.Label, other.Label = cty.StringVal("chosen-key"), cty.StringVal("other-key")
+	groups := NestedBlocks{
+		"list": {Instances: []BlockInstance{first, second, sample}, UnknownCount: true},
+		"map":  {Instances: []BlockInstance{other, mapped}},
+		"set":  {Instances: []BlockInstance{item(8), item(9)}},
+	}
+	attrs := map[string]cty.Value{"list": cty.DynamicVal.Mark("sensitive"), "map": cty.DynamicVal, "set": cty.DynamicVal}
+	r := &Registry{types: map[string]*block{"example": b}}
+	path := tftypes.NewAttributePath()
+	for _, tc := range []struct {
+		name, attribute string
+		path            *tftypes.AttributePath
+		source          int
+		possible        bool
+	}{
+		{"list group", "list", path.WithAttributeName("list"), 0, false},
+		{"list element", "list", path.WithAttributeName("list").WithElementKeyInt(1), 2, true},
+		{"deep list", "list.inner.field", path.WithAttributeName("list").WithElementKeyInt(1).WithAttributeName("inner").WithElementKeyInt(1).WithAttributeName("field"), 5, true},
+		{"missing deep index", "list.inner.field", path.WithAttributeName("list").WithElementKeyInt(1).WithAttributeName("inner").WithAttributeName("field"), 2, true},
+		{"deep representative falls back to selected parent", "list.inner.field", path.WithAttributeName("list").WithElementKeyInt(1).WithAttributeName("inner").WithElementKeyInt(2).WithAttributeName("field"), 2, true},
+		{"out of bounds", "list.inner.field", path.WithAttributeName("list").WithElementKeyInt(3).WithAttributeName("inner").WithAttributeName("field"), 0, true},
+		{"representative", "list.inner.field", path.WithAttributeName("list").WithElementKeyInt(2).WithAttributeName("inner").WithAttributeName("field"), 0, true},
+		{"second label", "map.field", path.WithAttributeName("map").WithElementKeyString("chosen-key").WithAttributeName("field"), 6, false},
+		{"set", "set.field", path.WithAttributeName("set").WithElementKeyValue(tftypes.NewValue(tftypes.String, "set-value")).WithAttributeName("field"), 0, false},
+		{"set numeric step", "set.field", path.WithAttributeName("set").WithElementKeyInt(1).WithAttributeName("field"), 0, false},
+		{"invalid name", "", path.WithAttributeName("map").WithElementKeyString("chosen-key").WithAttributeName("not.a.name"), 6, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b.rpc = func(_ context.Context, _ string, _ cty.Value, _ cty.Type, show bool) []Diagnostic {
+				if show {
+					t.Fatal("marked configuration allowed provider details")
+				}
+				return []Diagnostic{rpcDiagnostic(false, tc.path, "chosen-key", "set-value", cty.NilVal)}
+			}
+			ds := r.ValidateBlocks(t.Context(), "example", attrs, groups)
+			message := "Provider rejected this configuration."
+			if tc.attribute != "" {
+				message = "Provider rejected this configuration (" + tc.attribute + ")."
+			}
+			severity := "error"
+			if tc.name == "list group" {
+				severity, message = "deferred", "Provider validation depends on an unknown block count (list)."
+			}
+			if len(ds) != 1 || ds[0].Source != tc.source || ds[0].Possible != tc.possible || ds[0].Severity != severity || ds[0].Message != message || ds[0].Details != (Details{}) || ds[0].rpcPath != nil {
+				t.Fatal(ds)
+			}
+		})
+	}
+
+	// A set or representative can still locate an argument when there is only one candidate.
+	for _, tc := range []struct {
+		name, mode string
+		item       BlockInstance
+		selector   tftypes.AttributePathStep
+	}{
+		{"one set item", "set", item(8), tftypes.ElementKeyInt(99)},
+		{"one representative", "list", sample, tftypes.ElementKeyInt(0)},
+	} {
+		g := BlockGroup{Instances: []BlockInstance{tc.item}}
+		if got := g.rpcInstance(tc.mode, tc.selector); got == nil || got.Source != tc.item.Source {
+			t.Fatal(tc.name, got)
+		}
 	}
 }
 
@@ -178,7 +267,7 @@ func TestLiveSDK(t *testing.T) {
 	}
 	attrs["file_permission"] = cty.StringVal("9999")
 	ds := r.Validate(t.Context(), "local_file", attrs)
-	if len(ds) != 1 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Message != "Provider rejected this configuration." {
+	if len(ds) != 1 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Message != "Provider rejected this configuration (file_permission)." {
 		t.Fatal("SDKv2 validator did not return one redacted error")
 	}
 	r.Close()

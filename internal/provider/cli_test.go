@@ -168,7 +168,7 @@ func TestProviderCLI(t *testing.T) {
 			}
 			if tc.exit == 1 {
 				d := report.Diagnostics[0]
-				if d.Code != "TFCK-V010" || d.Severity != "error" || d.Message != "Provider rejected this configuration." || d.Range.File != "main.tf" || d.Range.Line != 4 {
+				if d.Code != "TFCK-V010" || d.Severity != "error" || d.Message != "Provider rejected this configuration (file_permission)." || d.Range.File != "main.tf" || d.Range.Line != 4 {
 					t.Fatal("provider rejection was not mapped to the permission expression")
 				}
 				if d.Actual != fmt.Sprintf("%q", tc.permission) || d.ProviderMessage == "" {

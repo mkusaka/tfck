@@ -15,7 +15,13 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
 
+Attribute repairs and `TFCK_HIDDEN_ATTRIBUTE` use the collection's exact element shape when it is known, including with custom iterators and nested dynamic blocks. They do not infer a shape from one element of a heterogeneous collection.
+
 ## Repair details
+
+Provider diagnostics name identifier-only paths such as `ingress.from_portt`, without indices, labels or values. Native HCL uses the argument name for unsupported or computed arguments, the expression (or its traceable input) for a rejected value, and a block header for missing arguments or block counts. If an RPC path cannot identify a single block, tfck uses the closest unambiguous header. JSON retains expression-level ranges for nested values.
+
+A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated (`TFCK-V004`) or conversion (`TFCK-V006`) finding offline. The live provider can still reject the configuration. An unsupported argument name (`TFCK-V001`) is an error even when its value is null.
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
@@ -26,7 +32,7 @@ Unsupported object attributes name the requested attribute and list up to eight 
 | Diagnostic | Safety | When an edit is available |
 | --- | --- | --- |
 | `TFCK_EXPRESSION`, `TFCK_REFERENCE` | Safe | Misspelled object attribute or declaration reference; only one identifier is replaced |
-| `TFCK-V001` | Safe | Unsupported provider argument that maps to a unique source argument, not a block type |
+| `TFCK-V001` | Safe | Unsupported provider argument at its name in native HCL, including in static or dynamic nested blocks, not a block type |
 | `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
 | `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
 | `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |
@@ -40,7 +46,7 @@ Unsupported object attributes name the requested attribute and list up to eight 
 
 These guards leave out cases such as `tolist(var.items)` (element marks can move to the whole list) and `lookup` with a marked fallback. Rewrites preserve grouping and do not delete comments. There are no automatic repairs for range mismatches, default/nullable combinations, or other decisions about intent.
 
-The command reanalyzes candidate edits together, in memory. It rejects conflicting edits or edits that leave their finding in place or introduce new errors. Analysis is bounded, so review the skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
+The command reanalyzes candidate edits together in memory. If the only remaining problems are newly revealed errors with safe name repairs, it tries those repairs in the same batch, including across local modules. It accepts the batch only once each targeted finding is gone and no new error remains compared with the original analysis. Conflicts and unverified edits are skipped. Each skipped edit is reported once, with the code and location in the attempted text if it would reveal an error. Analysis is bounded, so review skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
 
 ## Comparing input validation with provider constraints
 

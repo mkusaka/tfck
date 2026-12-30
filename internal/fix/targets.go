@@ -15,7 +15,6 @@ type Span struct{ Start, End int }
 type NameRequest struct {
 	Span
 	Code, Suggestion string
-	RequestedName    string
 }
 
 type change struct {
@@ -59,12 +58,7 @@ func (src syntax) names(ctx context.Context, requests []NameRequest) []change {
 		return found
 	}
 	byRange := map[Span][]int{}
-	providerSite := map[Span][]int{}
 	for i, r := range requests {
-		if r.Code == "TFCK-V001" && r.RequestedName != "" {
-			providerSite[r.Span] = append(providerSite[r.Span], i)
-			continue
-		}
 		byRange[r.Span] = append(byRange[r.Span], i)
 	}
 	mark := func(i int, t target, name string) {
@@ -159,27 +153,10 @@ func (src syntax) names(ctx context.Context, requests []NameRequest) []change {
 			return nil
 		}
 		switch n := node.(type) {
-		case *hclsyntax.Block:
-			for _, i := range providerSite[bounds(n.DefRange())] {
-				q := requests[i]
-				// Nested provider reports may be anchored at the resource header.
-				// Do not guess among repeated spellings or edit block type names.
-				_ = hclsyntax.VisitAll(n.Body, func(child hclsyntax.Node) hcl.Diagnostics {
-					if a, ok := child.(*hclsyntax.Attribute); ok && a.Name == q.RequestedName {
-						mark(i, target{Span: bounds(a.NameRange)}, q.Suggestion)
-					}
-					return nil
-				})
-			}
 		case *hclsyntax.Attribute:
 			r := bounds(n.NameRange)
 			if src.text[r.Start:r.End] == n.Name {
 				exact(r, target{Span: r}, nil)
-				for _, i := range providerSite[bounds(n.Expr.Range())] {
-					if q := requests[i]; q.RequestedName == n.Name {
-						mark(i, target{Span: r}, q.Suggestion)
-					}
-				}
 			}
 		case *hclsyntax.ObjectConsExpr:
 			for _, item := range n.Items {

@@ -16,11 +16,11 @@ import (
 // fallback inspects syntax without evaluating calls, including lazy try/can arguments.
 func (m *module) fallback(e hcl.Expression, ctx *hcl.EvalContext, vars bindings) {
 	if x, ok := e.(hclsyntax.Expression); ok {
-		hclsyntax.Walk(x, &fallbackWalker{module: m, ctx: ctx, types: m.bindingTypes(vars)})
+		hclsyntax.Walk(x, &fallbackWalker{module: m, ctx: ctx, types: m.bindingTypes(e, vars)})
 	}
 }
 
-func (m *module) bindingTypes(vars bindings) map[string]cty.Type {
+func (m *module) bindingTypes(expr hcl.Expression, vars bindings) map[string]cty.Type {
 	if len(vars) == 0 {
 		return nil
 	}
@@ -28,10 +28,71 @@ func (m *module) bindingTypes(vars bindings) map[string]cty.Type {
 	for name := range vars {
 		types[name] = cty.DynamicPseudoType
 	}
-	if _, ok := vars["each"]; ok && m.current != nil && m.current.eachType != cty.NilType {
+	if m.current == nil {
+		return types
+	}
+	if _, ok := vars["each"]; ok && m.current.eachType != cty.NilType {
 		types["each"] = m.current.eachType
 	}
+	if m.current.block != nil {
+		if body, ok := m.current.block.Body.(*hclsyntax.Body); ok && len(body.Blocks) > 0 && body.SrcRange.Filename == expr.Range().Filename {
+			// Start outside dynamic scopes: a child iterator cannot shadow a
+			// name used in its own collection or in an ancestor's collection.
+			lexical := map[string]cty.Type{}
+			if each, bound := types["each"]; bound {
+				if a := body.Attributes["for_each"]; a != nil && each == cty.DynamicPseudoType {
+					each = cty.Object(map[string]cty.Type{"key": cty.String, "value": iteratedType(m.exactType(a.Expr, nil, 0))})
+				}
+				lexical["each"] = each
+			}
+			m.dynamicBindingTypes(body, expr.Range().Start, lexical)
+			for name, t := range lexical {
+				if _, bound := vars[name]; bound {
+					types[name] = t
+				}
+			}
+		}
+	}
 	return types
+}
+
+// Recover the lexical iterator chain, using collection declarations rather than
+// the shape of one evaluated instance. Iterators are visible only in labels and content.
+func (m *module) dynamicBindingTypes(body *hclsyntax.Body, at hcl.Pos, types map[string]cty.Type) {
+	for _, b := range body.Blocks {
+		if !b.Range().ContainsPos(at) {
+			continue
+		}
+		if b.Type != "dynamic" {
+			m.dynamicBindingTypes(b.Body, at, types)
+			return
+		}
+		if len(b.Labels) != 1 {
+			return
+		}
+		attrs := attributes(b.Body)
+		iter := dynamicIterator(b.Labels[0], attrs)
+		collection := attrs["for_each"]
+		if iter == "" || collection == nil {
+			return
+		}
+		bind := func() {
+			key, value := dynamicElement(m.exactType(collection.Expr, types, 0))
+			types[iter] = cty.Object(map[string]cty.Type{"key": key.Type(), "value": value.Type()})
+		}
+		if a := attrs["labels"]; a != nil && a.Expr.Range().ContainsPos(at) {
+			bind()
+			return
+		}
+		for _, content := range b.Body.Blocks {
+			if content.Type == "content" && content.Range().ContainsPos(at) {
+				bind()
+				m.dynamicBindingTypes(content.Body, at, types)
+				return
+			}
+		}
+		return
+	}
 }
 
 type fallbackWalker struct {

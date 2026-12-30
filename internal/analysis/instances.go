@@ -231,7 +231,15 @@ func iteratorScope(scope bindings, name string, value cty.Value) bindings {
 	return inner
 }
 
-func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.NestedBlocks {
+type providerSource struct {
+	header hcl.Range
+	body   hcl.Body
+	attrs  hcl.Attributes
+	scope  bindings
+	depth  int
+}
+
+func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[]providerSource, depth int) provider.NestedBlocks {
 	native, ok := body.(*hclsyntax.Body)
 	if !ok {
 		return nil
@@ -250,15 +258,25 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.N
 			m.add("TFCK_SCOPE", "deferred", "Provisioner or connection validation unavailable", block.DefRange())
 			continue
 		}
-		add := func(name string, b hcl.Body, scope bindings, label cty.Value, sample bool) {
+		add := func(name string, b hcl.Body, header hcl.Range, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
 			attrs := attributes(b)
 			for _, k := range sorted(attrs) {
 				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
-			children := m.nested(b, scope, obj)
+			children := m.nested(b, scope, obj, sources, depth+1)
 			group := grouped[name]
-			group.Instances = append(group.Instances, provider.BlockInstance{Value: cty.ObjectVal(obj), Children: children, Label: label, Sample: sample})
+			item := provider.BlockInstance{Value: cty.ObjectVal(obj), Children: children, Label: label, Sample: sample}
+			if sources != nil {
+				if _, bound := scope["each"]; bound && m.current != nil && m.current.eachType == cty.NilType {
+					// A dynamic iterator named each is not the resource's for_each binding.
+					scope = maps.Clone(scope)
+					delete(scope, "each")
+				}
+				*sources = append(*sources, providerSource{header, b, attrs, scope, depth})
+				item.Source = len(*sources)
+			}
+			group.Instances = append(group.Instances, item)
 			grouped[name] = group
 		}
 		if block.Type != "dynamic" {
@@ -266,7 +284,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.N
 			if len(block.Labels) > 0 {
 				label = cty.StringVal(block.Labels[0])
 			}
-			add(block.Type, block.Body, scope, label, false)
+			add(block.Type, block.Body, block.DefRange(), scope, label, false)
 			continue
 		}
 		if len(block.Labels) != 1 {
@@ -317,7 +335,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.N
 					}
 				}
 			}
-			add(name, contents[0].Body, inner, label, sample)
+			add(name, contents[0].Body, contents[0].DefRange, inner, label, sample)
 		}
 		unknownCount := func() {
 			group := grouped[name]
@@ -461,7 +479,12 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		}
 		vals[k] = v
 	}
-	nested := m.nested(b.Body, scope, vals)
+	var sources []providerSource
+	var track *[]providerSource
+	if t.IsObjectType() {
+		track = &sources
+	}
+	nested := m.nested(b.Body, scope, vals, track, 1)
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
 	}
@@ -471,15 +494,11 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
 	}
 	for _, d := range diagnostics {
-		r := b.DefRange
-		var rel []hcl.Range
-		if a := attrs[strings.Split(d.Attribute, ".")[0]]; a != nil {
-			r = a.Expr.Range()
-			if origin, via, ok := m.origin(a.Expr, scope); ok {
-				rel = append([]hcl.Range{r}, via...)
-				r = origin
-			}
+		source := providerSource{b.DefRange, b.Body, attrs, scope, 0}
+		if d.Source != 0 {
+			source = sources[d.Source-1]
 		}
+		r, rel := m.providerLocation(source, &d)
 		m.ruleSource = resource
 		if d.Possible {
 			m.possible++
@@ -512,4 +531,48 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		result = result.Mark("ephemeral")
 	}
 	return result
+}
+
+func (m *module) providerLocation(src providerSource, d *provider.Diagnostic) (hcl.Range, []hcl.Range) {
+	parts := strings.Split(d.Attribute, ".")
+	if src.depth >= len(parts) {
+		return src.header, nil
+	}
+	name := parts[src.depth]
+	leaf := src.depth == len(parts)-1
+	if a := src.attrs[name]; a != nil {
+		switch d.Code {
+		case "TFCK-V001", "TFCK-V003", "TFCK-V004":
+			if leaf {
+				return a.NameRange, nil
+			}
+			// An object expression is not an editable argument name for its fields.
+			d.Suggestion = ""
+		case "TFCK-V002":
+			if _, native := src.body.(*hclsyntax.Body); native && leaf {
+				return src.header, nil
+			}
+		}
+		r := a.Expr.Range()
+		if origin, via, ok := m.origin(a.Expr, src.scope); ok {
+			return origin, append([]hcl.Range{r}, via...)
+		}
+		return r, nil
+	}
+	d.Suggestion = ""
+	if body, ok := src.body.(*hclsyntax.Body); ok && name != "" && d.Code != "TFCK-V002" {
+		var match *hclsyntax.Block
+		for _, b := range body.Blocks {
+			if b.Type == name || b.Type == "dynamic" && len(b.Labels) == 1 && b.Labels[0] == name {
+				if match != nil {
+					return src.header, nil
+				}
+				match = b
+			}
+		}
+		if match != nil {
+			return match.DefRange(), nil
+		}
+	}
+	return src.header, nil
 }

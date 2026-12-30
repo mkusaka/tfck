@@ -52,7 +52,7 @@
       "code": "TFCK-V008",
       "severity": "deferred",
       "certainty": "unknown",
-      "message": "A provider constraint depends on an unknown value.",
+      "message": "A provider constraint depends on an unknown value (delay_seconds).",
       "range": {
         "file": "main.tf",
         "line": 14,
@@ -60,7 +60,7 @@
         "end_line": 14,
         "end_column": 37
       },
-      "id": "70d816b0b3326f05946b5d6e"
+      "id": "b1792710c4f99314f1d1ce45"
     }
   ],
   "deferred": 2,
