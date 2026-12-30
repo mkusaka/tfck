@@ -102,6 +102,51 @@ func TestRedundantFallbacks(t *testing.T) {
 	}
 }
 
+func TestFallbacksDoNotAssumeARepresentativeEachValue(t *testing.T) {
+	opt := snapshot(t, `resource "example" "item" {
+ for_each = { first = { name = "present" }, second = {} }
+ name = try(each.value.name, "fallback")
+ whole = try(each.value, null)
+}
+`)
+	r := check(t, opt)
+	var lines []int
+	for _, d := range r.Diagnostics {
+		if d.Code == "TFCK_TRY" || d.Code == "TFCK_HIDDEN_ATTRIBUTE" {
+			lines = append(lines, d.Range.Line)
+		}
+	}
+	if r.Errors != 0 || len(lines) != 1 || lines[0] != 4 {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
+func TestFallbacksDoNotAssumeConcreteDefaults(t *testing.T) {
+	opt := snapshot(t, `variable "label" {
+ type = string
+ default = "default"
+}
+variable "items" {
+ type = list(string)
+ default = []
+}
+variable "config" {
+ type = object({ name = string })
+ default = { name = "default" }
+}
+locals { alias = var.label }
+output "label" { value = coalesce(local.alias, "fallback") }
+output "items" { value = try(length(var.items), 0) }
+output "name" { value = lookup(var.config, "name", "fallback") }
+output "constant" { value = coalesce("fixed", "fallback") }
+`)
+	opt.Concrete = true
+	r := check(t, opt)
+	if r.Errors != 0 || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_COALESCE" || r.Diagnostics[0].Range.Line != 17 {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
 func TestConcreteNullDefaultIsOverridable(t *testing.T) {
 	opt := snapshot(t, `variable "input" {
  type = string

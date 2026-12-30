@@ -127,7 +127,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 func (s *session) newModule(parent *module, dir, prefix string, inputs map[string]input) *module {
 	base := &hcl.EvalContext{Variables: map[string]cty.Value{
 		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
-		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(filepath.Join(s.Root, dir))}
+		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(s.Root)}
 	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
 func (s *session) parse(name string, b []byte) parsed {
@@ -176,7 +176,7 @@ func (m *module) read() error {
 	// Pre-size the symbol table after decoding the headers. Keep one
 	// per-module allocation for mutable declarations, independent of the
 	// editor syntax cache shared by snapshots.
-	var blocks hcl.Blocks
+	var declarations hcl.Blocks
 	var literals map[*hclsyntax.Body][]literalBinding
 	frozen := 0
 	count := 0
@@ -208,7 +208,7 @@ func (m *module) read() error {
 			}
 			maps.Copy(literals, entry.literals)
 		}
-		blocks = append(blocks, body.Blocks...)
+		declarations = append(declarations, body.Blocks...)
 		for _, b := range body.Blocks {
 			if native, ok := b.Body.(*hclsyntax.Body); ok && b.Type == "locals" {
 				count += len(native.Attributes)
@@ -225,7 +225,7 @@ func (m *module) read() error {
 		arena = append(arena, d)
 		m.insert(key, &arena[len(arena)-1])
 	}
-	for _, b := range blocks {
+	for _, b := range declarations {
 		if err := m.ctx.Err(); err != nil {
 			return err
 		}
@@ -339,7 +339,18 @@ func (m *module) run() {
 		}
 	}
 	for _, b := range m.checks {
-		m.conditions(b.Body, "assert", nil)
+		body, _, ds := b.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "data", LabelNames: []string{"type", "name"}}}})
+		m.diags(ds)
+		scope := bindings{}
+		if body != nil {
+			for _, data := range body.Blocks {
+				m.checkStaticReferences(attributes(data.Body), nil)
+				m.checkNestedReferences(data.Body, nil)
+				m.add("TFCK_SCOPE", "deferred", "Check data source validation unavailable", data.DefRange)
+				scope["data."+strings.Join(data.Labels, ".")] = cty.DynamicVal
+			}
+		}
+		m.conditions(b.Body, "assert", scope)
 	}
 	for _, child := range m.children {
 		child.run()

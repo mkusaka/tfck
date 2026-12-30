@@ -43,7 +43,9 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 		key := referenceKey(tr)
 		v := cty.DynamicVal
 		if key != "" {
-			if m.items[key] == nil {
+			if scoped, ok := vars[key]; ok {
+				v = scoped
+			} else if m.items[key] == nil {
 				m.undeclared(key, tr.SourceRange())
 			} else if root == "module" {
 				if calls == nil {
@@ -94,8 +96,11 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 		ctx.Variables[root] = cty.ObjectVal(d)
 	}
 	for k, v := range vars {
-		ctx.Variables[k] = v
+		if !strings.Contains(k, ".") {
+			ctx.Variables[k] = v
+		}
 	}
+	m.providerFunctions(e, ctx)
 	return ctx
 }
 
@@ -305,11 +310,18 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	typ := cty.DynamicPseudoType
 	var defs *typeexpr.Defaults
 	if a := attrs["type"]; a != nil {
-		var ds hcl.Diagnostics
-		typ, defs, ds = typeexpr.TypeConstraintWithDefaults(a.Expr)
-		m.diags(ds)
-		if ds.HasErrors() {
-			typ = cty.DynamicPseudoType
+		switch hcl.ExprAsKeyword(a.Expr) {
+		case "list":
+			typ = cty.List(cty.DynamicPseudoType)
+		case "map":
+			typ = cty.Map(cty.DynamicPseudoType)
+		default:
+			var ds hcl.Diagnostics
+			typ, defs, ds = typeexpr.TypeConstraintWithDefaults(a.Expr)
+			m.diags(ds)
+			if ds.HasErrors() {
+				typ = cty.DynamicPseudoType
+			}
 		}
 	}
 	flag := func(k string, fallback bool) bool {
