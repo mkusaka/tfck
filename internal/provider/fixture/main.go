@@ -38,7 +38,19 @@ func (fixtureProvider) GetProviderSchema(context.Context, *v6.GetProviderSchemaR
 	return &v6.GetProviderSchemaResponse{
 		Provider: &v6.Schema{Block: &v6.SchemaBlock{}},
 		ResourceSchemas: map[string]*v6.Schema{
-			"fixture_item":  {Block: &v6.SchemaBlock{Attributes: []*v6.SchemaAttribute{{Name: "label", Type: tftypes.String, Required: true}}}},
+			"fixture_item": {Block: &v6.SchemaBlock{
+				Attributes: []*v6.SchemaAttribute{
+					{Name: "label", Type: tftypes.String, Required: true},
+					{Name: "extra", Type: tftypes.String, Optional: true},
+				},
+				BlockTypes: []*v6.SchemaNestedBlock{{TypeName: "settings", Nesting: v6.SchemaNestedBlockNestingModeList, Block: &v6.SchemaBlock{
+					Attributes: []*v6.SchemaAttribute{
+						{Name: "key", Type: tftypes.String, Optional: true, Sensitive: true},
+						{Name: "token", Type: tftypes.String, Optional: true, WriteOnly: true},
+						{Name: "note", Type: tftypes.String, Optional: true},
+					},
+				}}},
+			}},
 			"fixture_rules": rulesSchema,
 			"fixture_probe": probeSchema,
 		},
@@ -55,7 +67,8 @@ func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.Validat
 		return validateProbe(req)
 	}
 	result := &v6.ValidateResourceConfigResponse{}
-	v, err := req.Config.Unmarshal(tftypes.Object{AttributeTypes: map[string]tftypes.Type{"label": tftypes.String}})
+	schema, _ := (fixtureProvider{}).GetProviderSchema(nil, nil)
+	v, err := req.Config.Unmarshal(schema.ResourceSchemas["fixture_item"].ValueType())
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +84,7 @@ func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.Validat
 		os.Exit(1)
 	}
 	if label != "ok" {
-		result.Diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: label, Attribute: tftypes.NewAttributePath().WithAttributeName("label")}}
+		result.Diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: label, Detail: v.String(), Attribute: tftypes.NewAttributePath().WithAttributeName("label")}}
 	}
 	return result, nil
 }

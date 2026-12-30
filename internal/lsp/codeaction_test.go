@@ -23,6 +23,7 @@ func TestCodeActionProtocol(t *testing.T) {
 		{name: "dot and UTF-16", text: `locals { x = ["😀", local.item.nmae] }`, subject: ".nmae", want: [2]int{31, 35}, versioned: true},
 		{name: "whole traversal", text: traversal, subject: "local.item.nmae", want: [2]int{24, 28}},
 		{name: "undeclared reference", text: `locals { x = var.nmae.id }`, subject: "var.nmae.id", want: [2]int{17, 21}},
+		{name: "undeclared resource", text: `locals { x = sample_item.nmae.id }`, subject: "sample_item.nmae.id", want: [2]int{25, 29}},
 		{name: "attribute name", text: `locals { nmae = 1 }`, subject: "nmae", want: [2]int{9, 13}},
 		{name: "bare object key", text: `locals { x = { nmae = 1 } }`, subject: "nmae", want: [2]int{15, 19}},
 		{name: "quoted object key", text: `locals { x = { "nmae" = 1 } }`, subject: `"nmae"`, want: [2]int{16, 20}},
@@ -76,7 +77,7 @@ func TestCodeActionProtocol(t *testing.T) {
 				suggestion = ""
 			case "invalid suggestion":
 				suggestion = "name.invalid"
-			case "undeclared reference":
+			case "undeclared reference", "undeclared resource":
 				code = "TFCK_REFERENCE"
 			}
 			go func() {
