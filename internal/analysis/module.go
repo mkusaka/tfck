@@ -61,32 +61,16 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if err := m.read(); err != nil {
 		return Report{}, err
 	}
-	paths := []string{}
-	if opt.Concrete {
-		entries, _ := os.ReadDir(opt.Root)
-		for _, name := range []string{"terraform.tfvars", "terraform.tfvars.json"} {
-			for _, f := range entries {
-				if f.Name() == name && f.Type().IsRegular() {
-					paths = append(paths, name)
-				}
-			}
+	for _, path := range opt.inputPaths() {
+		if err := ctx.Err(); err != nil {
+			return Report{}, err
 		}
-		for _, f := range entries {
-			if f.Type().IsRegular() && (strings.HasSuffix(f.Name(), ".auto.tfvars") || strings.HasSuffix(f.Name(), ".auto.tfvars.json")) {
-				paths = append(paths, f.Name())
-			}
-		}
-	}
-	for _, path := range append(paths, opt.Vars...) {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(opt.Root, path)
-		}
-		b, err := os.ReadFile(path)
+		b, err := opt.inputBytes(path)
 		if err != nil {
 			return Report{}, errors.New("cannot read variable file")
 		}
 		f := s.parse(filepath.Base(path), b)
-		if f == nil {
+		if f == nil || f.Body == nil {
 			continue
 		}
 		attrs, ds := f.Body.JustAttributes()
@@ -147,13 +131,17 @@ func (m *module) read() error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !(strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")) {
+		if !e.Type().IsRegular() || !configName(name) {
 			continue
 		}
 		files[filepath.Join(m.dir, name)] = nil
 	}
 	for name, b := range m.Files {
-		if filepath.Dir(name) == m.dir && filepath.IsLocal(name) {
+		if filepath.Dir(name) == m.dir && filepath.IsLocal(name) && configName(filepath.Base(name)) {
+			if b == nil {
+				delete(files, name)
+				continue
+			}
 			files[name] = b
 		}
 	}
@@ -362,6 +350,10 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 		root = canonical
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(root, dir))
+	if err != nil && errors.Is(err, os.ErrNotExist) && m.hasVirtualDir(root, dir) {
+		real = filepath.Join(root, dir)
+		err = nil
+	}
 	if err != nil || real != filepath.Join(root, dir) {
 		m.add("TFCK_MODULE", "deferred", "Module directory unavailable", b.DefRange)
 		return cty.DynamicVal

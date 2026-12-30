@@ -52,3 +52,18 @@ func TestInputScope(t *testing.T) {
 		t.Fatal("followed a symlink")
 	}
 }
+
+func TestExternalInputWithSameBasename(t *testing.T) {
+	w := workspace{
+		docs: map[string]*document{"main.tf": newDocument("var.x"), "dev.tfvars": newDocument("x=1")},
+		open: map[string]buffer{"main.tf": {}, "dev.tfvars": {}},
+	}
+	d := Diagnostic{File: "dev.tfvars", Related: []Location{{File: "main.tf"}}}
+	if name, item := w.render(t.TempDir(), d, true); name != "main.tf" || item["relatedInformation"] != nil {
+		t.Fatal(name, item)
+	}
+	d.LinkInput = true
+	if name, _ := w.render(t.TempDir(), d, true); name != "dev.tfvars" {
+		t.Fatal(name)
+	}
+}

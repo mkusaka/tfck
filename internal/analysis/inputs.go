@@ -1,0 +1,84 @@
+package analysis
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func configName(name string) bool {
+	return !strings.HasPrefix(name, ".") && (strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json"))
+}
+
+// hasVirtualDir permits new editor buffers before the directory exists.
+// Reject any symlinked prefix, even if the leaf is missing.
+func (m *module) hasVirtualDir(root, dir string) bool {
+	for p := dir; p != "."; p = filepath.Dir(p) {
+		st, err := os.Lstat(filepath.Join(root, p))
+		if err != nil && !os.IsNotExist(err) || err == nil && !st.IsDir() {
+			return false
+		}
+	}
+	for k, b := range m.Files {
+		if filepath.Dir(k) == dir && configName(filepath.Base(k)) && b != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func automatic(name string) bool {
+	return name == "terraform.tfvars" || name == "terraform.tfvars.json" || strings.HasSuffix(name, ".auto.tfvars") || strings.HasSuffix(name, ".auto.tfvars.json")
+}
+
+// Explicit inputs retain argument order and can override automatic files.
+// A nil overlay represents removal, distinct from a zero-byte open buffer.
+func (o Options) inputPaths() []string {
+	if !o.Concrete {
+		return o.Vars
+	}
+	entries, _ := os.ReadDir(o.Root)
+	names := map[string]bool{}
+	for _, f := range entries {
+		if f.Type().IsRegular() && automatic(f.Name()) {
+			names[f.Name()] = true
+		}
+	}
+	for k, b := range o.Files {
+		if filepath.Base(k) != k || !automatic(k) {
+			continue
+		}
+		if b == nil {
+			delete(names, k)
+		} else {
+			names[k] = true
+		}
+	}
+	var paths []string
+	for _, name := range []string{"terraform.tfvars", "terraform.tfvars.json"} {
+		if names[name] {
+			paths = append(paths, name)
+			delete(names, name)
+		}
+	}
+	paths = append(paths, sorted(names)...)
+	return append(paths, o.Vars...)
+}
+func (o Options) inputBytes(path string) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(o.Root, path)
+	}
+	if o.Files != nil {
+		root, _ := filepath.Abs(o.Root)
+		abs, _ := filepath.Abs(path)
+		if name, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(name) {
+			if b, ok := o.Files[name]; ok {
+				if b == nil {
+					return nil, os.ErrNotExist
+				}
+				return b, nil
+			}
+		}
+	}
+	return os.ReadFile(path)
+}

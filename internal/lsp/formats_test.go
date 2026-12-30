@@ -1,0 +1,176 @@
+package lsp
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestJSONAndInputIndex(t *testing.T) {
+	files := map[string]any{
+		"vars.tf.json":  newDocument(`{"variable":{"ports":{"type":"map(number)","nullable":false}}}`),
+		"a.tfvars":      newDocument("ports = {}"),
+		"b.tfvars.json": newDocument(`{"ports":{}}`),
+		"main.tf":       newDocument("locals { alias = var.ports }"),
+		"uses.tf.json":  newDocument(`{"resource":{"test":{"one":{"for_each":"${var.ports}","arg":"${each.value}"}}}}`),
+	}
+	names := slices.Sorted(maps.Keys(files))
+	base := newSnapshot().With(files)
+	load := func(s *snapshot) *module {
+		m, err := loadModule(t.Context(), s, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := load(base)
+	root := t.TempDir()
+	request := func(m *module, name, method, at string) any {
+		t.Helper()
+		idx := m.files[name]
+		p := params{NewName: "listeners", Position: idx.pos(strings.Index(idx.text, at) + 1)}
+		got, code := m.request("textDocument/"+method, root, name, nil, p)
+		if code != 0 || got == nil {
+			t.Fatalf("%s %s at %s: %v, symbols %#v", name, method, at, code, idx.symbols)
+		}
+		return got
+	}
+	for _, name := range []string{"a.tfvars", "b.tfvars.json", "uses.tf.json", "main.tf"} {
+		defs := request(m, name, "definition", "ports").([]object)
+		if len(defs) != 1 || defs[0]["uri"] != fileURI(filepath.Join(root, "vars.tf.json")) {
+			t.Fatal(defs)
+		}
+		hint := request(m, name, "hover", "ports").(object)["contents"].(object)["value"].(string)
+		if !strings.Contains(hint, "map of number") || !strings.Contains(hint, "nullable = false") {
+			t.Fatal(hint)
+		}
+		if IsInput(name) {
+			got := request(m, name, "completion", "ports").([]object)
+			if len(got) != 1 || got[0]["label"] != "ports" {
+				t.Fatal(got)
+			}
+		}
+	}
+	edits := request(m, "a.tfvars", "rename", "ports").(object)["changes"].(map[string][]object)
+	if len(edits) != len(files) {
+		t.Fatal(edits)
+	}
+	for uri, items := range edits {
+		doc := m.files[filepath.Base(filePath(uri))]
+		if len(items) != 1 {
+			t.Fatal(items)
+		}
+		r := items[0]["range"].(span)
+		a, _ := doc.offset(r.Start, true)
+		z, _ := doc.offset(r.End, true)
+		if doc.text[a:z] != "ports" {
+			t.Fatal(items)
+		}
+	}
+	hover := func(m *module) any {
+		return request(m, "uses.tf.json", "hover", "value").(object)["contents"].(object)["value"]
+	}
+	if v := hover(m); v != "each.value : number" {
+		t.Fatal(v)
+	}
+	files["vars.tf.json"] = newDocument(`{"variable":{"ports":{"type":"map(string)"}}}`)
+	edited := load(base.With(files))
+	if v := hover(edited); v != "each.value : string" || v != hover(load(newSnapshot().With(files))) || hover(m) != "each.value : number" {
+		t.Fatal(v)
+	}
+}
+
+func TestFileLifecycle(t *testing.T) {
+	root := t.TempDir()
+	uri := func(name string) string { return fileURI(filepath.Join(root, name)) }
+	run := func(steps ...object) (map[string]string, []object) {
+		t.Helper()
+		var input, output bytes.Buffer
+		for _, step := range steps {
+			body, _ := json.Marshal(step)
+			fmt.Fprintf(&input, "Content-Length: %d\r\n\r\n%s", len(body), body)
+		}
+		var last map[string]string
+		err := Serve(&input, &output, func(dir string, files map[string][]byte) []Diagnostic {
+			if dir == root {
+				last = map[string]string{}
+				for name, src := range files {
+					last[filepath.ToSlash(name)] = string(src)
+				}
+			}
+			return []Diagnostic{{File: "a.tfvars.json", LinkInput: true, Code: "preview"}}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(&output)
+		var messages []object
+		for {
+			b, err := readFrame(r)
+			if err == io.EOF {
+				break
+			}
+			var msg object
+			if err != nil || json.Unmarshal(b, &msg) != nil || msg["error"] != nil {
+				t.Fatal(err, string(b))
+			}
+			messages = append(messages, msg["params"].(object))
+		}
+		return last, messages
+	}
+	open := func(name, text string) object {
+		return object{"method": "textDocument/didOpen", "params": object{"textDocument": object{"uri": uri(name), "text": text, "version": 1}}}
+	}
+	fileOp := func(method string, file object) object {
+		return object{"method": "workspace/" + method, "params": object{"files": []object{file}}}
+	}
+	main := open("main.tf", "parent")
+	child := open("child/a.tf.json", "{}")
+	input := open("a.tfvars.json", `{"n":1}`)
+	changeInput := object{"method": "textDocument/didChange", "params": object{"textDocument": object{"uri": uri("a.tfvars.json"), "version": 2}, "contentChanges": []change{{Range: &span{position{0, 5}, position{0, 6}}, Text: "2"}}}}
+	rename := fileOp("didRenameFiles", object{"oldUri": uri("child/a.tf.json"), "newUri": uri("child/b.tf.json")})
+	remove := fileOp("didDeleteFiles", object{"uri": uri("child/b.tf.json")})
+	closeInput := object{"method": "textDocument/didClose", "params": object{"textDocument": object{"uri": uri("a.tfvars.json")}}}
+	edited, msgs := run(main, child, input, changeInput, rename)
+	fresh, _ := run(main, open("a.tfvars.json", `{"n":2}`), open("child/b.tf.json", "{}"))
+	if !reflect.DeepEqual(edited, fresh) || !reflect.DeepEqual(fresh, map[string]string{"main.tf": "parent", "child/b.tf.json": "{}", "a.tfvars.json": `{"n":2}`}) {
+		t.Fatal(edited, fresh)
+	}
+	diagnosed, cleared := false, false
+	for _, params := range msgs {
+		if params["uri"] == uri("a.tfvars.json") && params["version"] == float64(2) && len(params["diagnostics"].([]any)) == 1 {
+			diagnosed = true
+		}
+		if params["uri"] == uri("child/a.tf.json") && len(params["diagnostics"].([]any)) == 0 {
+			cleared = true
+		}
+	}
+	if !diagnosed || !cleared {
+		t.Fatal(msgs)
+	}
+	deleted, _ := run(main, child, input, rename, remove, closeInput)
+	if !reflect.DeepEqual(deleted, map[string]string{"main.tf": "parent"}) {
+		t.Fatal(deleted)
+	}
+}
+
+func checkSymbolRanges(t *testing.T, src string) {
+	for _, name := range []string{"main.tf", "main.tf.json", "dev.tfvars", "dev.tfvars.json"} {
+		idx := parse(name, newDocument(src))
+		last := 0
+		for _, s := range idx.symbols {
+			if s.start < last || s.end <= s.start || s.end > len(src) || !strings.HasSuffix(s.name, "."+src[s.start:s.end]) {
+				t.Fatalf("%s: invalid symbol range", name)
+			}
+			last = s.end
+		}
+	}
+}

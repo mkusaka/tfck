@@ -1,4 +1,5 @@
 """Exercise the queue example over real LSP stdio, without provider execution."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
@@ -59,22 +60,10 @@ def exchange(binary, source, target="each.value.seconds", expect="each.value.sec
     return diagnostics
 
 
-def edit_parity(binary):
-    """Compare the same editor process with fresh analysis after every edit."""
-    uri = EXAMPLE.as_uri()
-    template = """variable "config" {
-  type = object({label = optional(string)})
-  default = {}
-  nullable = FLAG
-}
-locals {
-  original = var.config
-  result = try(var.config.label, "fallback")
-}
-"""
-    source = template.replace("FLAG", "true")
+@contextmanager
+def session(binary, *options):
     server = subprocess.Popen(
-        [binary, "lsp", "--offline"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        [binary, "lsp", "--offline", *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
     timeout = threading.Timer(60, server.kill)
     timeout.start()
@@ -102,6 +91,33 @@ locals {
         send("initialize", {"capabilities": CAPABILITIES}, 1)
         assert receive()["id"] == 1
         send("initialized", {})
+        yield send, receive
+        send("shutdown", {}, 9)
+        assert receive()["id"] == 9
+        send("exit", {})
+        assert server.wait(timeout=5) == 0
+    finally:
+        timeout.cancel()
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+
+
+def edit_parity(binary):
+    """Compare the same editor process with fresh analysis after every edit."""
+    uri = EXAMPLE.as_uri()
+    template = """variable "config" {
+  type = object({label = optional(string)})
+  default = {}
+  nullable = FLAG
+}
+locals {
+  original = var.config
+  result = try(var.config.label, "fallback")
+}
+"""
+    source = template.replace("FLAG", "true")
+    with session(binary) as (send, receive):
         previous = ""
         for version, flag in enumerate(("true", "false", "true"), 1):
             source = template.replace("FLAG", flag)
@@ -134,15 +150,64 @@ locals {
             assert update["diagnostics"] == exchange(binary, source, "var.config", expect)
             codes = {d["code"] for d in update["diagnostics"]}
             assert ("TFCK_TRY" in codes) == (flag == "false")
-        send("shutdown", {}, 9)
-        assert receive()["id"] == 9
-        send("exit", {})
-        assert server.wait(timeout=5) == 0
-    finally:
-        timeout.cancel()
-        if server.poll() is None:
-            server.kill()
-            server.wait()
+
+
+def overlay_parity(binary):
+    """Exercise independently edited input files and parent/child overlays."""
+    with tempfile.TemporaryDirectory() as temporary, session(binary) as (send, receive):
+        root = Path(temporary).resolve()
+
+        def document(name, version=1):
+            return {"uri": (root / name).as_uri(), "version": version}
+
+        def opened(name, text):
+            send("textDocument/didOpen", {"textDocument": {**document(name), "text": text}})
+
+        def changed(name, text):
+            send("textDocument/didChange", {
+                "textDocument": document(name, 2), "contentChanges": [{"text": text}]
+            })
+
+        def reports(*names):
+            results = {}
+            for _ in names:
+                msg = receive()
+                assert msg["method"] == "textDocument/publishDiagnostics"
+                params = msg["params"]
+                results[params["uri"]] = {d["code"] for d in params["diagnostics"]}
+            assert set(results) == {document(name)["uri"] for name in names}
+            return [results[document(name)["uri"]] for name in names]
+
+        config, left, right = "main.tf.json", "dev.tfvars", "prod.tfvars.json"
+        # Disk contents disagree with the editor in all three files.
+        (root / config).write_text('{"variable":{"n":{"type":"string"}}}', encoding="utf-8")
+        (root / left).write_text('n = 1', encoding="utf-8")
+        (root / right).write_text('{"n":"bad"}', encoding="utf-8")
+        opened(config, '{"variable":{"n":{"type":"number"}}}')
+        reports(config)
+        opened(left, 'n = "bad"')
+        assert "TFCK_TYPE" in reports(config, left)[1]
+        opened(right, '{"n":2}')
+        _, dev, prod = reports(config, left, right)
+        assert "TFCK_TYPE" in dev and "TFCK_TYPE" not in prod
+        changed(left, 'n = 1')
+        assert "TFCK_TYPE" not in reports(config, left, right)[1]
+        changed(right, '{"n":"bad"}')
+        _, dev, prod = reports(config, left, right)
+        assert "TFCK_TYPE" not in dev and "TFCK_TYPE" in prod
+        changed(config, '{"variable":{"n":{"type":"string"}}}')
+        assert all("TFCK_TYPE" not in codes for codes in reports(config, left, right))
+
+        child = "child/vars.tf.json"
+        (root / "child").mkdir()
+        (root / child).write_text('{"variable":{"arg":{"type":"string"}}}', encoding="utf-8")
+        opened("call.tf", 'module "test" {\n  source = "./child"\n  arg = "bad"\n}')
+        names = (config, left, right, "call.tf")
+        assert "TFCK_TYPE" not in reports(*names)[-1]
+        opened(child, '{"variable":{"arg":{"type":"number"}}}')
+        assert "TFCK_TYPE" in reports(*names, child)[3]
+        send("textDocument/didClose", {"textDocument": document(child)})
+        assert "TFCK_TYPE" not in reports(*names, child)[3]
 
 
 def main(binary):
@@ -193,7 +258,8 @@ locals {
     exchange(binary, fixture, "var.options.description", "optional, nullable")
     exchange(binary, fixture, "var.options.enabled", "missing or null uses the default")
     edit_parity(binary)
-    print("Queue projection, unsaved correction, dead fallback and nullability hints passed")
+    overlay_parity(binary)
+    print("Queue projection, nullable fallbacks, JSON, input and child overlays passed")
 
 
 if __name__ == "__main__":

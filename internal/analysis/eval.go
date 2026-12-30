@@ -312,13 +312,16 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	d.val = v
 	d.done = true
 	before := m.report.Errors
-	m.conditions(b.Body, "validation", nil)
+	m.checkConditions(b.Body, "validation", nil, b.Labels[0])
 	if before == m.report.Errors {
 		m.acceptedInputs(b, d)
 	}
 	return d.val
 }
 func (m *module) conditions(body hcl.Body, name string, vars bindings) {
+	m.checkConditions(body, name, vars, "")
+}
+func (m *module) checkConditions(body hcl.Body, name string, vars bindings, variable string) {
 	for _, b := range blocks(body, name) {
 		a := attributes(b.Body)["condition"]
 		if a == nil {
@@ -335,7 +338,26 @@ func (m *module) conditions(body hcl.Body, name string, vars bindings) {
 			if name == "assert" {
 				level = "warning"
 			}
-			m.add("TFCK_CONDITION", level, "Failed "+name, a.Expr.Range())
+			if in, ok := m.inputs[variable]; variable != "" && ok && referencesInput(a.Expr, variable) {
+				m.add("TFCK_CONDITION", level, "Failed "+name, in.r, a.Expr.Range())
+			} else {
+				m.add("TFCK_CONDITION", level, "Failed "+name, a.Expr.Range())
+			}
 		}
 	}
+}
+
+// Cross-input predicates cannot blame a single assignment.
+func referencesInput(expr hcl.Expression, name string) bool {
+	refs := expr.Variables()
+	for _, ref := range refs {
+		if len(ref) < 2 || ref.RootName() != "var" {
+			return false
+		}
+		a, ok := ref[1].(hcl.TraverseAttr)
+		if !ok || a.Name != name {
+			return false
+		}
+	}
+	return len(refs) > 0
 }

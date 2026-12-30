@@ -35,10 +35,14 @@ func TestUTF16(t *testing.T) {
 func FuzzPosition(f *testing.F) {
 	f.Add("🐧a\r\nb")
 	f.Add("a\rb\nc")
+	for _, s := range []string{`{"variable":{"ports":{"type":"map(number)"}}}`, `{"locals":{"a":"😀 ${var.target}","b":"\\n${var.x}"}}`, `{"variable":`, `{"a":1}`, "locals { x=var.y }"} {
+		f.Add(s)
+	}
 	f.Fuzz(func(t *testing.T, text string) {
 		if !utf8.ValidString(text) || len(text) > 2048 {
 			return
 		}
+		checkSymbolRanges(t, text)
 		d := newDocument(text)
 		for i, c := range text {
 			if c == '\n' && i > 0 && text[i-1] == '\r' {

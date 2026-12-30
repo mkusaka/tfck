@@ -3,8 +3,8 @@ package lsp
 import (
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -18,17 +18,17 @@ type contract struct {
 	fallback   string
 }
 
-func variable(b *hclsyntax.Block, s *symbol) {
+func variable(attrs hcl.Attributes, s *symbol) {
 	c := &contract{nullable: true}
 	s.contract = c
-	if t := b.Body.Attributes["type"]; t != nil {
+	if t := attrs["type"]; t != nil {
 		if typ, defs, ds := typeexpr.TypeConstraintWithDefaults(t.Expr); !ds.HasErrors() {
 			c.constraint = typ
 			c.defaults = defs
 			s.typ = typ.WithoutOptionalAttributesDeep()
 		}
 	}
-	if attr := b.Body.Attributes["nullable"]; attr != nil {
+	if attr := attrs["nullable"]; attr != nil {
 		v, ds := attr.Expr.Value(nil)
 		if !ds.HasErrors() {
 			flag, err := convert.Convert(v, cty.Bool)
@@ -37,7 +37,7 @@ func variable(b *hclsyntax.Block, s *symbol) {
 			}
 		}
 	}
-	if val := b.Body.Attributes["default"]; val != nil {
+	if val := attrs["default"]; val != nil {
 		s.expr = val.Expr
 		v, ds := val.Expr.Value(nil)
 		switch {

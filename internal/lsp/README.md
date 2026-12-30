@@ -1,18 +1,18 @@
 # Editor protocol and cache boundaries
 
-Start `tfck lsp` over stdio. Protocol messages use JSON-RPC and UTF-16 character positions. The CLI analyzer runs in static mode. Each open file belongs to the module in its own directory. A module overlays open buffers on sibling native `.tf` files, reloads closed files on save or watcher notifications and clears diagnostics on close. The server registers `**/*.tf` watchers when the client supports dynamic registration.
+Start `tfck lsp` over stdio. Protocol messages use JSON-RPC and UTF-16 character positions. The CLI analyzer runs in static mode. Each open file belongs to the module in its own directory. A module overlays open buffers on sibling `.tf` and `.tf.json` files, reloads closed files on save or watcher notifications and clears diagnostics on close. The server registers watchers for both configuration formats and both input formats when the client supports dynamic registration.
 
-Editor requests support hover, completion, document symbols, definitions, references, prepareRename and rename. Rename covers declarations and direct traversal references inside a module. It does not rewrite dynamic string keys, external call sites, provider schemas or JSON configuration. Type hints cover declarations, local aliases, typed variables and `each` on maps, homogeneous objects and sets. Heterogeneous object values degrade to dynamic. The editor returns type names without evaluating file functions or displaying literal values. Protocol locations and edits use file URIs as required by LSP. Keep protocol traces private.
+Editor requests support hover, completion, document symbols, definitions, references, prepareRename and rename. Rename covers declarations, direct traversal references inside a module and keys in open variable files. Edits require matching raw source spans. Dynamic keys, external call sites and provider schemas remain outside the rename scope. Type hints cover declarations, local aliases, typed variables and `each` on maps, homogeneous objects and sets. Heterogeneous object values degrade to dynamic. The editor returns type names without evaluating file functions or displaying literal values. Protocol locations and edits use file URIs as required by LSP. Keep protocol traces private.
 
 ## Editor support matrix
 
 | Area | Implemented behavior | Fallback and limitations |
 | --- | --- | --- |
-| Transport | JSON-RPC over stdio, UTF-16 positions, full and ranged changes, versioned diagnostics | Native local `.tf` files with file URIs. No virtual documents, remote URI schemes or live JSON buffers |
-| Modules | Each directory has independent open buffers. Sibling files load from disk. Dynamic watcher registration covers create, edit, rename and deletion notifications | Clients without dynamic watchers refresh on save or reopen. A child module in another directory sees its own editor overlay, while parent analysis loads that child from disk |
+| Transport | JSON-RPC over stdio, UTF-16 positions, full and ranged changes, versioned diagnostics | Local `.tf`, `.tf.json`, `.tfvars` and `.tfvars.json` documents with file URIs. No virtual documents or remote URI schemes |
+| Modules | Each directory has independent open buffers. Sibling files load from disk. Dynamic watcher registration covers create, edit, rename and deletion notifications | Clients without dynamic watchers refresh on save or reopen. Parent diagnostics follow descendant module source edits. Child input files remain scoped to their own directory |
 | Hover | Variable and local types, variable null policy, direct optional object attributes, representative `each.key` and `each.value` types | Complex indexing, provider results, branch-dependent validation facts and heterogeneous values may return dynamic or no hint |
 | Completion | Builtins, declaration names, nested object fields and `each` attributes, with direct variable contract details | Best effort during incomplete edits. No provider argument completion or automatic schema download |
-| Navigation and rename | Direct declaration and traversal references within a module, collision checks, workspace edits | Dynamic keys, external consumers, JSON references and state addresses are excluded. Review edits before applying |
+| Navigation and rename | Direct declaration and traversal references within a module, collision checks, workspace edits | Dynamic keys, external consumers, escaped JSON offsets without source matches and state addresses are excluded. Review edits before applying |
 | Fallback diagnostics | CLI rules for `try`, `can`, `coalesce`, and nullable inputs run on every settled revision | The short hover description covers declared inputs. It does not reproduce every checker proof or print default values |
 | Cancellation | Requests accept `$/cancelRequest`. Superseded diagnostics are canceled and checked before publication | Cancellation is cooperative. A parse or builtin call already running may finish first |
 | Output | Each diagnostic has a code, message, severity and range. The data field carries the stable ID, certainty and any applicable address and provider metadata | Deferred checks appear as information. Diagnostics without an open primary or related range remain available through the CLI |
@@ -23,7 +23,15 @@ The end-to-end editor check changes `nullable` from true to false and back in on
 
 When the original diagnostic falls on an unopened file, tfck anchors it to the first related range in an open module file. The diagnostic keeps its CLI ID and carries `data.relocated = true`. For clients supporting related information, the first link points back to the original input when its source is available under the module root. Further links identify the related expressions. Explicit input files outside the module and symlinked inputs do not receive file links. Related locations use the same UTF-16 conversion as the main range.
 
-For example, with the queue schema, catalog and `--var-file sample.inputs`, a delay beyond the allowed range is shown on the resource assignment. The editor links back to the failing input and the local projection. The server reads the input file from disk. It does not track unsaved input edits.
+For example, with the queue schema, catalog and `--var-file sample.inputs`, a delay beyond the allowed range is shown on the resource assignment. The editor links back to the failing input and the local projection. The custom extension in this example is read from disk.
+
+## Input previews and file operations
+
+An opened `.tfvars` or `.tfvars.json` document overrides its on-disk contents. The selected CLI mode and explicit variable files determine diagnostics for configuration files. Each unselected environment file receives its own concrete preview, restricted to diagnostics on that input. Terraform automatic inputs share the usual precedence order. Opening development and production inputs together does not make one override the other. Hover on an assignment key shows the declared type and nullability. Go to definition links the key to its variable declaration.
+
+Explicit file renames move editor buffers and clear stale diagnostics. Explicit deletions retire the buffer. Watcher events refresh disk data while preserving unsaved buffers. Closing a child source drops its overlay and rechecks any open ancestors against disk. Parent diagnostics can reference descendant configurations without merging their declarations into parent completion or rename.
+
+The stdio suite opens documents whose disk contents disagree with their buffers. It edits both input formats, changes a JSON variable type, and checks that closing a child restores the parent call diagnostics. Unit tests compare fresh and edited snapshots across file renames and deletes. Position fuzzing checks that symbols point at their raw source spelling.
 
 ## Architecture review
 
@@ -39,7 +47,7 @@ Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process 
 
 ## Go 1.27.5 verification
 
-The final Linux amd64 development run used two Go workers and 30 samples per measurement on 10,000 synthetic declarations. The full diagnostics timing includes the edit debounce. The run passed the scripted performance checks.
+A Linux amd64 development run used two Go workers and 30 samples per measurement on 10,000 synthetic declarations. The full diagnostics timing includes the edit debounce. The run passed the scripted performance checks.
 
 | Measurement | Observed |
 | --- | ---: |
@@ -47,6 +55,8 @@ The final Linux amd64 development run used two Go workers and 30 samples per mea
 | Edit to hover p95 | 16.1 ms |
 | Edit to full diagnostics p95 | 90.4 ms |
 | Peak child RSS | 45.3 MiB |
+
+A subsequent run with JSON and input overlays enabled passed all three budgets. Its cold p95 was 1282 ms, edit-to-hover p95 was 20.1 ms, full diagnostics p95 was 220.1 ms and peak child RSS was 44.8 MiB. Full diagnostics latency is reported separately from the interactive budget.
 
 The measurements below document earlier experiments. Host load and toolchain changes affect these results.
 

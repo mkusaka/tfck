@@ -62,9 +62,11 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 	primary := Location{di.File, di.Line, di.Column, di.EndLine, di.EndColumn}
 	target := primary
 	anchor := -1
-	if _, ok := w.open[di.File]; !ok {
+	// An external --var-file may have the same basename as an open input.
+	ambiguous := IsInput(di.File) && !di.LinkInput
+	if _, ok := w.open[di.File]; !ok || ambiguous {
 		for i, loc := range di.Related {
-			if _, ok := w.open[loc.File]; ok {
+			if _, ok := w.open[loc.File]; ok && (!ambiguous || loc.File != di.File) {
 				anchor, target = i, loc
 				break
 			}
@@ -115,14 +117,14 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 			}
 			links = append(links, object{"location": object{"uri": uri, "range": location(d, loc)}, "message": message})
 		}
-		if anchor >= 0 {
+		if anchor >= 0 && !ambiguous {
 			if _, loaded := w.docs[primary.File]; !loaded && di.LinkInput {
 				w.docs[primary.File] = inputDocument(root, primary.File)
 			}
 			link(primary, "Original diagnostic location")
 		}
 		for i, loc := range di.Related {
-			if i != anchor {
+			if i != anchor && (!ambiguous || loc.File != di.File) {
 				link(loc, "Related expression")
 			}
 		}

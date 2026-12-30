@@ -29,6 +29,7 @@ type params struct {
 		Version int
 	}
 	Changes        []struct{ URI string }
+	Files          []fileChange
 	ContentChanges []change
 	Position       position
 	NewName        string
@@ -110,7 +111,7 @@ func filePath(uri string) string {
 		path = strings.TrimPrefix(path, "/")
 	}
 	path = filepath.FromSlash(path)
-	if !filepath.IsAbs(path) || filepath.Ext(path) != ".tf" {
+	if !filepath.IsAbs(path) || (!isConfig(path) && !IsInput(path)) || strings.ContainsRune(path, 0) {
 		return ""
 	}
 	return filepath.Clean(path)
@@ -142,7 +143,7 @@ func (w *workspace) refresh(root string) {
 	items, _ := os.ReadDir(root)
 	for _, item := range items {
 		name := item.Name()
-		if _, ok := w.open[name]; ok || !item.Type().IsRegular() || !strings.HasSuffix(name, ".tf") || strings.HasPrefix(name, ".") {
+		if _, ok := w.open[name]; ok || !item.Type().IsRegular() || !isConfig(name) || strings.HasPrefix(name, ".") {
 			continue
 		}
 		if b, e := os.ReadFile(filepath.Join(root, name)); e == nil {
@@ -187,6 +188,7 @@ func (w *workspace) publish(ctx context.Context, s *stream, root string, analyze
 func capabilities() object {
 	return object{"capabilities": object{
 		"positionEncoding": "utf-16",
+		"workspace":        fileOperations(),
 		"textDocumentSync": object{"openClose": true, "change": 2, "save": true},
 		"hoverProvider":    true, "definitionProvider": true, "referencesProvider": true,
 		"documentSymbolProvider": true, "renameProvider": object{"prepareProvider": true},
@@ -218,7 +220,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 	var wg sync.WaitGroup
 	var mu, analysis sync.Mutex
 	active := map[string]context.CancelFunc{}
-	workspaces := map[string]*workspace{}
+	workspaces := projects{}
 	shutdown := false
 	dynamicWatch := false
 	relatedInformation := false
@@ -230,7 +232,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 		ctx, cancel := context.WithCancel(parent)
 		w.cancel = cancel
 		related := relatedInformation
-		copy := workspace{docs: maps.Clone(w.docs), open: maps.Clone(w.open)}
+		revision := workspaces.overlay(root)
 		wg.Go(func() {
 			// Let interactive requests run before a full analysis. A short burst
 			// of keystrokes produces diagnostics for only the last revision.
@@ -244,7 +246,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			analysis.Lock()
 			defer analysis.Unlock()
 			if ctx.Err() == nil {
-				copy.publish(ctx, s, root, analyze, related)
+				revision.publish(ctx, s, root, analyze, related)
 			}
 		})
 	}
@@ -278,8 +280,11 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			continue // client response to capability registration
 		case "initialized":
 			if dynamicWatch {
-				watcher := object{"globPattern": "**/*.tf", "kind": 7}
-				registration := object{"id": "tfck-watch", "method": "workspace/didChangeWatchedFiles", "registerOptions": object{"watchers": []object{watcher}}}
+				var watchers []object
+				for _, glob := range patterns {
+					watchers = append(watchers, object{"globPattern": glob, "kind": 7})
+				}
+				registration := object{"id": "tfck-watch", "method": "workspace/didChangeWatchedFiles", "registerOptions": object{"watchers": watchers}}
 				s.send(object{"id": "tfck-register", "method": "client/registerCapability", "params": object{"registrations": []object{registration}}})
 			}
 			continue
@@ -325,18 +330,14 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			}
 			continue
 		}
-		if msg.Method == "workspace/didChangeWatchedFiles" {
-			dirs := map[string]bool{}
-			for _, c := range p.Changes {
-				if path := filePath(c.URI); path != "" {
-					dirs[filepath.Dir(path)] = true
-				}
-			}
-			for dir := range dirs {
-				if w := workspaces[dir]; w != nil {
+		switch msg.Method {
+		case "workspace/didChangeWatchedFiles", "workspace/didCreateFiles", "workspace/didDeleteFiles", "workspace/didRenameFiles":
+			dirs := workspaces.fileChanges(s, msg.Method, p)
+			for dir, w := range workspaces.affected(dirs) {
+				if dirs[dir] {
 					w.refresh(dir)
-					schedule(w, dir, false)
 				}
+				schedule(w, dir, false)
 			}
 			continue
 		}
@@ -352,10 +353,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 		if id == nil {
 			switch msg.Method {
 			case "textDocument/didOpen":
-				if w == nil {
-					w = &workspace{docs: map[string]*document{}, open: map[string]buffer{}}
-					workspaces[root] = w
-				}
+				w = workspaces.get(root)
 				w.docs[name] = newDocument(p.TextDocument.Text)
 				w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
 				w.refresh(root)
@@ -375,23 +373,20 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 				}
 				w.refresh(root)
 			case "textDocument/didClose":
-				if w == nil {
+				if d, _ := workspaces.closeFile(s, path); d == nil {
 					continue
 				}
-				if w.cancel != nil {
-					w.cancel()
+				if workspaces[root] != nil {
+					w.refresh(root)
 				}
-				delete(w.open, name)
-				s.send(object{"method": "textDocument/publishDiagnostics", "params": object{"uri": p.TextDocument.URI, "diagnostics": []object{}}})
-				if len(w.open) == 0 {
-					delete(workspaces, root)
-					continue
-				}
-				w.refresh(root)
 			default:
 				continue
 			}
-			schedule(w, root, msg.Method == "textDocument/didChange")
+			for dir, target := range workspaces.affected(map[string]bool{root: true}) {
+				if dir == root || isConfig(name) {
+					schedule(target, dir, msg.Method == "textDocument/didChange")
+				}
+			}
 			continue
 		}
 		if w == nil || w.docs[name] == nil {
@@ -467,7 +462,7 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 		a := len(strings.TrimRightFunc(idx.text[:pos], func(c rune) bool { return !separator(c) }))
 		b := pos + len(idx.text[pos:]) - len(strings.TrimLeftFunc(idx.text[pos:], func(c rune) bool { return !separator(c) }))
 		path := idx.text[a:b]
-		if target.decl {
+		if target.decl || idx.input && target.name != "" {
 			path = target.name
 			a = target.start
 			b = target.end

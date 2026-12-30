@@ -25,7 +25,8 @@ type symbol struct {
 type index struct {
 	*document
 	symbols      []symbol
-	scopes       []*hclsyntax.Block
+	scopes       []eachScope
+	input        bool
 	declarations map[string]*symbol
 }
 type snapshot = query.Snapshot[string, any]
@@ -65,90 +66,36 @@ func newSnapshot() *snapshot {
 		if err != nil {
 			return nil, err
 		}
-		return parse(src.(*document)), nil
+		return parse(strings.TrimPrefix(k, parseKey), src.(*document)), nil
 	}, func(a, b any) bool { return a == b })
 }
-func parse(d *document) *index {
-	idx := &index{document: d}
-	f, _ := hclsyntax.ParseConfig([]byte(d.text), "", hcl.InitialPos)
-	if f == nil {
-		return idx
-	}
-	body := f.Body.(*hclsyntax.Body)
-	for _, b := range body.Blocks {
-		if b.Body.Attributes["for_each"] != nil {
-			idx.scopes = append(idx.scopes, b)
-		}
-		var prefix string
-		n := 0
-		switch b.Type {
-		case "locals":
-			for _, a := range b.Body.Attributes {
-				idx.symbols = append(idx.symbols, symbol{name: "local." + a.Name, start: a.NameRange.Start.Byte, end: a.NameRange.End.Byte, decl: true, expr: a.Expr})
-			}
-			continue
-		case "variable":
-			prefix = "var."
-		case "module", "output":
-			prefix = b.Type + "."
-		case "resource", "data", "ephemeral":
-			if len(b.Labels) != 2 {
-				continue
-			}
-			n = 1
-			if b.Type != "resource" {
-				prefix = b.Type + "."
-			}
-			prefix += b.Labels[0] + "."
-		default:
+func (idx *index) references(e hcl.Expression) {
+	for _, t := range e.Variables() {
+		name := t.RootName()
+		n := 1
+		switch name {
+		case "data", "ephemeral":
+			n = 2
+		case "each", "count", "self", "path", "terraform":
 			continue
 		}
-		if len(b.Labels) != n+1 || !hclsyntax.ValidIdentifier(b.Labels[n]) || !hclsyntax.ValidIdentifier(b.Labels[0]) {
-			continue
-		}
-		label := b.LabelRanges[n]
-		a, z := label.Start.Byte, label.End.Byte
-		if z-a >= 2 && d.text[a] == '"' {
-			a++
-			z--
-		}
-		s := symbol{name: prefix + b.Labels[n], start: a, end: z, decl: true}
-		if b.Type == "variable" {
-			variable(b, &s)
-		}
-		if b.Type == "output" && b.Body.Attributes["value"] != nil {
-			s.expr = b.Body.Attributes["value"].Expr
-		}
-		idx.symbols = append(idx.symbols, s)
-	}
-	hclsyntax.VisitAll(body, func(node hclsyntax.Node) hcl.Diagnostics {
-		a, ok := node.(*hclsyntax.Attribute)
-		if !ok {
-			return nil
-		}
-		for _, t := range a.Expr.Variables() {
-			name := t.RootName()
-			n := 1
-			switch name {
-			case "data", "ephemeral":
-				n = 2
-			case "each", "count", "self", "path", "terraform":
-				continue
+		for j := 1; j <= n && j < len(t); j++ {
+			attr, ok := t[j].(hcl.TraverseAttr)
+			if !ok {
+				break
 			}
-			for j := 1; j <= n && j < len(t); j++ {
-				attr, ok := t[j].(hcl.TraverseAttr)
-				if !ok {
-					break
-				}
-				name += "." + attr.Name
-				if j == n {
-					end := attr.SrcRange.End.Byte
-					idx.symbols = append(idx.symbols, symbol{name: name, start: end - len(attr.Name), end: end})
+			name += "." + attr.Name
+			if j == n {
+				end := attr.SrcRange.End.Byte
+				start := end - len(attr.Name)
+				if start >= 0 && end <= len(idx.text) && idx.text[start:end] == attr.Name {
+					idx.symbols = append(idx.symbols, symbol{name: name, start: start, end: end})
 				}
 			}
 		}
-		return nil
-	})
+	}
+}
+func (idx *index) finish() *index {
 	slices.SortFunc(idx.symbols, func(a, b symbol) int { return a.start - b.start })
 	idx.declarations = make(map[string]*symbol)
 	for i := range idx.symbols {
@@ -274,11 +221,11 @@ func (m *module) evaluate(e hcl.Expression) cty.Value {
 }
 func (m *module) each(idx *index, pos int) cty.Type {
 	for _, b := range idx.scopes {
-		if pos < b.OpenBraceRange.End.Byte || pos > b.Range().End.Byte {
+		if pos < b.start || pos > b.end {
 			continue
 		}
-		arg := b.Body.Attributes["for_each"]
-		if pos >= arg.Range().Start.Byte && pos <= arg.Range().End.Byte {
+		arg := b.arg
+		if pos >= arg.Range.Start.Byte && pos <= arg.Range.End.Byte {
 			continue
 		}
 		t := m.evaluate(arg.Expr).Type()
@@ -331,7 +278,14 @@ func (m *module) completion(idx *index, pos int) any {
 	prefix := idx.text[len(strings.TrimRightFunc(idx.text[:pos], func(c rune) bool { return !separator(c) })):pos]
 	root, partial, ok := strings.Cut(prefix, ".")
 	candidates := map[string]bool{}
-	if !ok {
+	if idx.input {
+		root, partial, ok = "var", prefix, true
+		for k := range m.addresses {
+			if name, found := strings.CutPrefix(k, "var."); found {
+				candidates[name] = true
+			}
+		}
+	} else if !ok {
 		partial = prefix
 		for k := range builtin.Functions("") {
 			candidates[k] = true

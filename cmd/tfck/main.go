@@ -132,28 +132,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 
 		opt.Cache = new(analysis.SyntaxCache)
 		err := lsp.ServeContext(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
-			cfg := opt
-			cfg.Root = root
-			cfg.Files = files
-			report, err := analysis.Analyze(ctx, cfg)
-			if err != nil {
-				return nil
-			}
-			var ds []lsp.Diagnostic
-			for _, d := range report.Diagnostics {
-				r := d.Range
-				diag := lsp.Diagnostic{
-					File: r.File, Code: d.Code, Severity: d.Severity, Message: d.Message,
-					Line: r.Line, Column: r.Column, EndLine: r.EndLine, EndColumn: r.EndColumn,
-					ID: d.ID, Certainty: d.Certainty, Address: d.Address, Provider: d.Provider, ProviderVersion: d.ProviderVersion,
-					LinkInput: lsp.CanLinkInput(root, r.File, cfg.Vars, cfg.Concrete),
-				}
-				for _, other := range d.Related {
-					diag.Related = append(diag.Related, lsp.Location{File: other.File, Line: other.Line, Column: other.Column, EndLine: other.EndLine, EndColumn: other.EndColumn})
-				}
-				ds = append(ds, diag)
-			}
-			return ds
+			return editorDiagnostics(ctx, opt, root, files)
 		})
 		if err != nil {
 			return fail("LSP transport failed")
