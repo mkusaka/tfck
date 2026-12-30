@@ -2,7 +2,7 @@
 
 Start `tfck lsp` over stdio. Protocol messages use JSON-RPC and UTF-16 character positions. The CLI analyzer runs in static mode. Each open file belongs to the module in its own directory. A module overlays open buffers on sibling `.tf` and `.tf.json` files, reloads closed files on save or watcher notifications and clears diagnostics on close. The server registers watchers for both configuration formats, both input formats and the root `.terraform.lock.hcl` when the client supports dynamic registration. Lock edits update provider pins without contributing Terraform declarations to the module index.
 
-Editor requests support hover, completion, document symbols, definitions, references, prepareRename and rename. Rename covers declarations, direct traversal references inside a module and keys in open variable files. Edits require matching raw source spans. Dynamic keys, external call sites and provider schemas remain outside the rename scope. Type hints cover declarations, local aliases, typed variables and `each` on maps, homogeneous objects and sets. Heterogeneous object values degrade to dynamic. The editor returns type names without evaluating file functions or displaying literal values. Protocol locations and edits use file URIs as required by LSP. Keep protocol traces private.
+Editor requests support hover, completion, document symbols, definitions, references, prepareRename, rename and diagnostic quick fixes. Rename covers declarations, direct traversal references inside a module and keys in open variable files. Edits require matching raw source spans. Dynamic keys, external call sites and provider schemas remain outside the rename scope. Type hints cover declarations, local aliases, typed variables and `each` on maps, homogeneous objects and sets. Heterogeneous object values degrade to dynamic. The editor returns type names without evaluating file functions or displaying literal values. Protocol locations and edits use file URIs as required by LSP. Keep protocol traces private.
 
 ## Editor support matrix
 
@@ -13,11 +13,18 @@ Editor requests support hover, completion, document symbols, definitions, refere
 | Hover | Variable and local types, variable null policy, direct optional object attributes, representative `each.key` and `each.value` types | Complex indexing, provider results, branch-dependent validation facts and heterogeneous values may return dynamic or no hint |
 | Completion | Builtins, declaration names, nested object fields and `each` attributes, with direct variable contract details | Best effort during incomplete edits. No provider argument completion or automatic schema download |
 | Navigation and rename | Direct declaration and traversal references within a module, collision checks, workspace edits | Dynamic keys, external consumers, escaped JSON offsets without source matches and state addresses are excluded. Review edits before applying |
+| Quick fixes | `textDocument/codeAction` offers `quickfix` identifier replacements and honors `context.only`. A single fix is preferred | Requires diagnostic data from the current open buffer and an unambiguous native HCL range. No fixes for JSON or relocated diagnostics |
 | Fallback diagnostics | CLI rules for `try`, `can`, `coalesce`, and nullable inputs run on every settled revision | The short hover description covers declared inputs. It does not reproduce every checker proof or print default values |
 | Cancellation | Requests accept `$/cancelRequest`. Superseded diagnostics are canceled and checked before publication | Cancellation is cooperative. A parse or builtin call already running may finish first |
-| Output | Each diagnostic has a code, message, severity and range. The data field carries the stable ID, certainty and any applicable address and provider metadata | Deferred checks appear as information. Diagnostics without an open primary or related range remain available through the CLI |
+| Output | Diagnostics show the original message followed by short Expected, Actual, Suggestion and Provider message lines when available. The code remains a separate field, and data retains the diagnostic details | Deferred checks appear as information. Diagnostics without an open primary or related range remain available through the CLI |
 
 The end-to-end editor check changes `nullable` from true to false and back in one process. It compares each diagnostic set with a fresh process and verifies that a `try` fallback for an optional attribute becomes unreachable only while the parent is non-nullable.
+
+### Diagnostic quick fixes
+
+A structured suggestion such as `name` can offer **Replace with name**. The edit changes just the identifier, keeping the dot or object-key quotes. A whole traversal targets its final attribute unless `TFCK_REFERENCE` identifies a missing declaration earlier in the traversal. The server reparses the open file and skips stale diagnostics, conflicting replacements and files with syntax errors. Clients must pass back the published diagnostic data with the request.
+
+Clients that support `workspaceEdit.documentChanges` receive an edit tied to the document version. Other clients receive plain `changes`, which cannot enforce the version when the client applies the edit.
 
 ### Related diagnostic locations
 
