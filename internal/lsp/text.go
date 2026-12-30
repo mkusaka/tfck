@@ -10,6 +10,7 @@ import (
 
 type Diagnostic struct {
 	ID, Certainty, Address, Provider, ProviderVersion string
+	Expected, Actual, Suggestion, ProviderMessage     string
 	Related                                           []Location
 	LinkInput                                         bool
 	File, Code, Message, Severity                     string

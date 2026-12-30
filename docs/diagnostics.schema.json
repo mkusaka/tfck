@@ -76,6 +76,18 @@
           },
           "provider_version": {
             "type": "string"
+          },
+          "expected": {
+            "type": "string"
+          },
+          "actual": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          },
+          "provider_message": {
+            "type": "string"
           }
         }
       }

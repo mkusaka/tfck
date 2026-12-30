@@ -47,6 +47,7 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 				File: r.File, Code: d.Code, Severity: d.Severity, Message: d.Message,
 				Line: r.Line, Column: r.Column, EndLine: r.EndLine, EndColumn: r.EndColumn,
 				ID: d.ID, Certainty: d.Certainty, Address: d.Address, Provider: d.Provider, ProviderVersion: d.ProviderVersion,
+				Expected: d.Expected, Actual: d.Actual, Suggestion: d.Suggestion, ProviderMessage: d.ProviderMessage,
 				LinkInput: lsp.CanLinkInput(root, r.File, cfg.Vars, cfg.Concrete),
 			}
 			for _, other := range d.Related {

@@ -297,7 +297,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			}
 		}
 		m.ruleSource = name
-		m.add(d.Code, d.Severity, d.Message, r, rel...)
+		m.addDetails(d.Details, d.Code, d.Severity, d.Message, r, rel...)
 		m.ruleSource = ""
 	}
 	t := m.Provider.Type(name)

@@ -47,6 +47,7 @@ type Diagnostic struct {
 	Range           Location   `json:"range"`
 	Related         []Location `json:"related,omitempty"`
 	ID              string     `json:"id"`
+	provider.Details
 }
 type Node struct {
 	Kind     string `json:"kind"`
@@ -134,14 +135,18 @@ func (s *session) loc(r hcl.Range) Location {
 	return Location{file, max(1, r.Start.Line), col(r.Start), max(1, r.End.Line), col(r.End)}
 }
 func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range) {
+	s.addDetails(provider.Details{}, code, level, msg, r, related...)
+}
+
+// addDetails keeps details out of the ID. A waiver then survives a changed
+// input value, and an ID never encodes one.
+func (s *session) addDetails(details provider.Details, code, level, msg string, r hcl.Range, related ...hcl.Range) {
 	certainty := "definite"
 	if level == "deferred" {
 		certainty = "unknown"
 	} else if s.possible > 0 {
+		// The finding holds for every instance or element, if any exists.
 		certainty = "possible"
-		if level == "error" {
-			level = "warning"
-		}
 	}
 	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
 	if s.ruleSource != "" && strings.HasPrefix(code, "TFCK-V") {
@@ -159,6 +164,7 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 	}
 	s.seen[id] = true
 	d.ID = id
+	d.Details = details
 	if level == "deferred" {
 		s.report.Deferred++
 	}

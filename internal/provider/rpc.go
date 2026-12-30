@@ -137,7 +137,7 @@ func (c *connection) validate(ctx context.Context, resource string, config cty.V
 }
 
 func rpcFailure() []Diagnostic {
-	return []Diagnostic{{"TFCK-V009", "deferred", "", "Provider RPC validation did not complete."}}
+	return []Diagnostic{{Code: "TFCK-V009", Severity: "deferred", Message: "Provider RPC validation did not complete."}}
 }
 
 func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, data bool, config *v5.DynamicValue) []Diagnostic {
@@ -210,7 +210,7 @@ func rpcDiagnostic(warn bool, path *tftypes.AttributePath) Diagnostic {
 	}
 	attr := strings.Join(names, ".")
 	if warn {
-		return Diagnostic{"TFCK-V010", "warning", attr, "Provider returned a configuration warning."}
+		return Diagnostic{Code: "TFCK-V010", Severity: "warning", Attribute: attr, Message: "Provider returned a configuration warning."}
 	}
-	return Diagnostic{"TFCK-V010", "error", attr, "Provider rejected this configuration."}
+	return Diagnostic{Code: "TFCK-V010", Severity: "error", Attribute: attr, Message: "Provider rejected this configuration."}
 }

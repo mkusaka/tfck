@@ -26,6 +26,7 @@ type Registry struct {
 
 type Diagnostic struct {
 	Code, Severity, Attribute, Message string
+	Details
 }
 
 type block struct {
@@ -194,7 +195,7 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 		}
 	}
 	if reason := r.blocked[resource]; reason != "" {
-		ds = append(ds, Diagnostic{"TFCK-V011", "deferred", "", reason})
+		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
 	}
 	for name, rules := range r.rules[resource] {
 		for _, rule := range rules {
@@ -210,11 +211,11 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 type diagnostics []Diagnostic
 
 func (ds *diagnostics) fail(code, name, message string) {
-	*ds = append(*ds, Diagnostic{code, "error", name, message})
+	*ds = append(*ds, Diagnostic{Code: code, Severity: "error", Attribute: name, Message: message})
 }
 
 func (ds *diagnostics) deferCheck(name string) {
-	*ds = append(*ds, Diagnostic{"TFCK-V008", "deferred", name, "A provider constraint depends on an unknown value."})
+	*ds = append(*ds, Diagnostic{Code: "TFCK-V008", Severity: "deferred", Attribute: name, Message: "A provider constraint depends on an unknown value."})
 }
 
 func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnostics, materialize bool) cty.Value {
@@ -253,7 +254,7 @@ func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
 		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.")
 	}
 	if f.deprecated {
-		*ds = append(*ds, Diagnostic{"TFCK-V004", "warning", path, "Deprecated provider attribute."})
+		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute."})
 	}
 	if v.Type().IsPrimitiveType() {
 		v, _ = v.Unmark()

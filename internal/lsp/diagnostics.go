@@ -96,6 +96,11 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 			data["provider"] = di.Provider
 			data["provider_version"] = di.ProviderVersion
 		}
+		for key, value := range map[string]string{"expected": di.Expected, "actual": di.Actual, "suggestion": di.Suggestion, "provider_message": di.ProviderMessage} {
+			if value != "" {
+				data[key] = value
+			}
+		}
 		if anchor >= 0 {
 			data["relocated"] = true
 		}

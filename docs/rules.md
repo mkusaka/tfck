@@ -1,6 +1,6 @@
 # Validation and fallback diagnostics
 
-The validation and fallback rules apply to both profiles. Speculative null-use warnings require strict symbolic mode. A warning does not increment the error count. A possible warning describes a reachable problem under some inputs. A deferred diagnostic identifies a check that needs additional information.
+The validation and fallback rules apply to both profiles. Speculative null-use warnings require strict symbolic mode. A warning does not increment the error count. A finding with possible certainty describes a reachable problem under some inputs. An error inside an instance or comprehension of unknown size is still an error with possible certainty, because every instance or element would fail. A deferred diagnostic identifies a check that needs additional information.
 
 ## Comparing input validation with provider constraints
 

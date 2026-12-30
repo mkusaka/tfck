@@ -186,6 +186,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	default:
 		for _, d := range r.Diagnostics {
 			fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message)
+			for _, extra := range [][2]string{{"expected", d.Expected}, {"actual", d.Actual}, {"suggestion", d.Suggestion}, {"provider", d.ProviderMessage}} {
+				if extra[1] != "" {
+					fmt.Fprintf(out, "  %s: %s\n", extra[0], extra[1])
+				}
+			}
 		}
 		_, err = fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
 	}
