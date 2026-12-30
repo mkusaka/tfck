@@ -170,7 +170,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	m.checkObjectKeys(e, ctx)
 	v, ds := e.Value(ctx)
 	if ds.HasErrors() {
-		m.evalDiags(e, ctx, v, ds)
+		m.evalDiags(e, ctx, v, ds, vars, nil)
 		return cty.DynamicVal
 	}
 	if !v.IsKnown() && v.Type() != cty.DynamicPseudoType {
@@ -245,7 +245,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				var filterMarks, keyMarks cty.ValueMarks
 				if f.CondExpr != nil {
 					cond, ds := f.CondExpr.Value(inner)
-					m.evalDiags(f.CondExpr, inner, cond, ds)
+					m.evalDiags(f.CondExpr, inner, cond, ds, vars, f)
 					if ds.HasErrors() || cond.IsNull() {
 						return v.WithMarks(cond.Marks())
 					}
@@ -260,11 +260,11 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				}
 				if f.KeyExpr != nil {
 					key, ds := f.KeyExpr.Value(inner)
-					m.evalDiags(f.KeyExpr, inner, key, ds)
+					m.evalDiags(f.KeyExpr, inner, key, ds, vars, f)
 					keyMarks = key.Marks()
 				}
 				sample, ds := f.ValExpr.Value(inner)
-				m.evalDiags(f.ValExpr, inner, sample, ds)
+				m.evalDiags(f.ValExpr, inner, sample, ds, vars, f)
 				vt := sample.Type()
 				if f.Group {
 					vt = cty.List(vt)

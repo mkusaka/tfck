@@ -19,6 +19,29 @@ When a dynamic block's collection is unknown, tfck evaluates one representative 
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
+## Automatic fixes
+
+`tfck fix` previews verified edits in native `.tf` files in the root and its local modules. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
+
+| Diagnostic | Safety | When an edit is available |
+| --- | --- | --- |
+| `TFCK_EXPRESSION`, `TFCK_REFERENCE` | Safe | Misspelled object attribute or declaration reference; only one identifier is replaced |
+| `TFCK-V001` | Safe | Unsupported provider argument that maps to a unique source argument, not a block type |
+| `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
+| `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
+| `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |
+| `TFCK_LOOKUP` | Unsafe | Literal object and key with an existing entry, and an unmarked constant fallback; uses indexing to return the entry |
+| `TFCK_NULL_BRANCH` | Unsafe | Constant null test and constant result arms of the same type |
+| `TFCK_CONVERSION` | Unsafe | Identity conversion of a primitive literal or of a local initialized by a conversion of a literal collection |
+| `TFCK_DUPLICATE_KEY` | Unsafe | Removes earlier copies of a literal key only when their discarded values are constant and all keys are static |
+| `TFCK_COERCE` | Unsafe | Makes a strict-mode primitive conversion explicit on a constant expression; conditional arms must be non-null constants whose types unify to string |
+
+`--unsafe` is required for these rewrites. The constant checks exclude references and function calls and require a known, unmarked result without errors. Thus a literal winner in `try` is independent of inputs and any earlier attempts are unchanged. Replacing `lookup` keeps the same object entry, including a typed null, without dropping any marks or errors from the eager arguments. For a null branch, the condition is constant and equal arm types avoid changing unification. An identity conversion keeps an already-known value and has no element marks to lift. A deleted duplicate entry cannot contribute a key, value, mark, error, or dependency to the surviving entry. An explicit conversion uses the same primitive conversion as the receiving context; in a conditional, two non-null constant arms must unify to string. This avoids relying on a type observed for one input or changing numeric bounds on an unknown result.
+
+These guards leave out cases such as `tolist(var.items)` (element marks can move to the whole list) and `lookup` with a marked fallback. Rewrites preserve grouping and do not delete comments. There are no automatic repairs for range mismatches, default/nullable combinations, or other decisions about intent.
+
+The command reanalyzes candidate edits together, in memory. It rejects conflicting edits or edits that leave their finding in place or introduce new errors. Analysis is bounded, so review the skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
+
 ## Comparing input validation with provider constraints
 
 tfck can compare input validation with a catalog, a live provider, or both. A catalog can declare an inclusive integer range or allowed string values for a resource argument. tfck follows direct variable assignments and supported projections of `each.value` from a map of objects. For the latter, it recognizes an unfiltered `alltrue([for item in values(var.items) : ...])` validation or a comprehension over the map itself.
@@ -69,7 +92,7 @@ Strict symbolic mode additionally reports **TFCK_NULL_USE** when an operation ma
 
 ## Limits
 
-These rules inspect native HCL expressions. They skip expanded argument lists and do not infer arbitrary implications from dynamic keys or nested logical expressions. Guard reasoning handles a direct equality or inequality against null and carries its non-null fact to direct object attributes. It does not narrow a whole module or assume that an indexed map member exists. A warning does not autofix a call because fallbacks can influence type conversion, evaluation and value marks.
+These rules inspect native HCL expressions. They skip expanded argument lists and do not infer arbitrary implications from dynamic keys or nested logical expressions. Guard reasoning handles a direct equality or inequality against null and carries its non-null fact to direct object attributes. It does not narrow a whole module or assume that an indexed map member exists. Only the [opt-in subset](#automatic-fixes) of fallback warnings has rewrites; in general, fallbacks can influence type conversion, evaluation and value marks.
 
 ## Terraform 1.15 compatibility probes
 

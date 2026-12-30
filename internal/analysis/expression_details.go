@@ -13,7 +13,7 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 )
 
-func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, ds hcl.Diagnostics) {
+func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, ds hcl.Diagnostics, vars bindings, representative *hclsyntax.ForExpr) {
 	for _, d := range ds {
 		if d.Severity != hcl.DiagError {
 			continue
@@ -21,7 +21,7 @@ func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty
 		if d.Summary == "Inconsistent conditional result types" {
 			if cond, ok := d.Expression.(*hclsyntax.ConditionalExpr); ok {
 				if retry, relaxed := m.conditionalInstanceDiags(cond, d.EvalContext); relaxed {
-					m.evalDiags(expr, ctx, result, retry)
+					m.evalDiags(expr, ctx, result, retry, vars, representative)
 					continue
 				}
 			}
@@ -32,12 +32,62 @@ func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty
 			visible := !result.IsMarked() && diagnosticScopeVisible(expr, ctx, d)
 			if d.Summary == "Unsupported attribute" {
 				msg, details = unsupportedAttribute(d, visible)
+				if m.FixSources && details.Suggestion != "" && !m.fixedAttributeShape(expr, d, vars, representative) {
+					// Keep the display suggestion, but not a repair based on one instance.
+					details.AmbiguousSuggestion = true
+				}
 			} else if visible {
 				details = typeDetails(expr, d)
 			}
 		}
 		m.hclDiagnostic(d, msg, details)
 	}
+}
+
+func (m *module) fixedAttributeShape(expr hcl.Expression, d *hcl.Diagnostic, vars bindings, representative *hclsyntax.ForExpr) bool {
+	scope := m.bindingTypes(vars)
+	bind := func(f *hclsyntax.ForExpr) {
+		scope = forTypes(f, m.exactType(f.CollExpr, scope, 0), scope)
+	}
+	if representative != nil {
+		bind(representative)
+	}
+	if native, ok := expr.(hclsyntax.Expression); ok {
+		_ = hclsyntax.VisitAll(native, func(n hclsyntax.Node) hcl.Diagnostics {
+			if f, ok := n.(*hclsyntax.ForExpr); ok && f.Range().ContainsPos(d.Subject.Start) && !f.CollExpr.Range().ContainsPos(d.Subject.Start) {
+				bind(f)
+			}
+			return nil
+		})
+	}
+	var steps hcl.Traversal
+	var t cty.Type
+	switch e := d.Expression.(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		t, steps = m.exactRoot(e.Traversal, scope)
+		if t == cty.DynamicPseudoType && scope[e.Traversal.RootName()] == cty.NilType {
+			if item := m.items[referenceKey(e.Traversal)]; item != nil && item.block != nil {
+				// A resource's direct attributes are shared across its instances.
+				// Do not extrapolate to arbitrary object values within them.
+				i := 2
+				if item.block.Type != "resource" {
+					i = 3
+				}
+				if (item.block.Type == "resource" || item.block.Type == "data" || item.block.Type == "ephemeral") && len(e.Traversal) > i {
+					return e.Traversal[i].SourceRange() == *d.Subject
+				}
+			}
+		}
+	case *hclsyntax.RelativeTraversalExpr:
+		t, steps = m.exactType(e.Source, scope, 0), e.Traversal
+	}
+	for _, step := range steps {
+		if a, ok := step.(hcl.TraverseAttr); ok && a.SrcRange == *d.Subject {
+			return t.IsObjectType() && !t.HasAttribute(a.Name)
+		}
+		t = traversedType(t, hcl.Traversal{step})
+	}
+	return false
 }
 
 // The representative type is useful for checking an instance, but cannot
