@@ -28,14 +28,22 @@ func (r *Registry) Probe(ctx context.Context, resource, attribute string, attrs 
 	rejected := func(d Diagnostic) bool {
 		return d.Severity == "error" && !d.Possible && d.topLevel && d.Attribute == attribute
 	}
+	incomplete := func(d Diagnostic) bool { return d.Code == "TFCK-V009" }
+	var baselineRejected, baselineIncomplete bool
 	for _, d := range baseline {
+		baselineRejected = rejected(d)
 		// Schema errors prevent baseline RPC dispatch. Catalog failures do not.
-		if d.Code == "TFCK-V009" || rejected(d) || d.Severity == "error" && d.Code != "TFCK-V010" && d.Code != "TFCK-V007" {
-			return false
+		baselineIncomplete = incomplete(d) || d.Severity == "error" && d.Code != "TFCK-V010" && d.Code != "TFCK-V007"
+		if baselineRejected || baselineIncomplete {
+			break
 		}
 	}
-	candidate := maps.Clone(attrs)
-	candidate[attribute] = witness
-	ds := b.validate(ctx, resource, candidate, blocks)
-	return ctx.Err() == nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Code == "TFCK-V009" }) && slices.ContainsFunc(ds, rejected)
+	var ds diagnostics
+	if !baselineRejected && !baselineIncomplete {
+		candidate := maps.Clone(attrs)
+		candidate[attribute] = witness
+		ds = b.validate(ctx, resource, candidate, blocks)
+	}
+	cancelled := ctx.Err() != nil
+	return shouldWarnProbe(baselineRejected, baselineIncomplete, slices.ContainsFunc(ds, incomplete), slices.ContainsFunc(ds, rejected), cancelled)
 }

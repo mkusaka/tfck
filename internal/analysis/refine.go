@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"fmt"
-	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -78,7 +77,7 @@ func (m *module) refine(e hcl.Expression) scalarDomain {
 }
 
 func newDomain(path string) scalarDomain {
-	return scalarDomain{path: path, lower: math.MinInt64, upper: math.MaxInt64}
+	return scalarDomain{path: path, lower: minInt64, upper: maxInt64}
 }
 
 type validationWitness struct {
@@ -95,11 +94,12 @@ func (d scalarDomain) catalogMismatch(rules []provider.Constraint) validationWit
 	for _, rule := range rules {
 		switch rule.Kind {
 		case "integer_range":
-			if d.upperAt.Filename != "" && d.upper > rule.Max {
-				return validationWitness{cty.NumberIntVal(d.upper), d.upperAt}
-			}
-			if d.lowerAt.Filename != "" && d.lower < rule.Min {
-				return validationWitness{cty.NumberIntVal(d.lower), d.lowerAt}
+			if n, fromUpper, found := integerRangeWitness(d.lower, d.upper, rule.Min, rule.Max, d.lowerAt.Filename != "", d.upperAt.Filename != ""); found {
+				at := d.lowerAt
+				if fromUpper {
+					at = d.upperAt
+				}
+				return validationWitness{cty.NumberIntVal(n), at}
 			}
 		case "enum":
 			for _, choice := range sorted(d.choices) {
@@ -258,23 +258,16 @@ func (d *scalarDomain) bound(x *hclsyntax.BinaryOpExpr) bool {
 		less, more = more, less
 	}
 	strict := x.Op == hclsyntax.OpLessThan || x.Op == hclsyntax.OpGreaterThan
-	if strict && less {
-		if n == math.MinInt64 {
-			return false
-		}
-		n--
+	lower, upper, setLower, setUpper, ok := tightenBounds(d.lower, d.upper, n, less, more, equal, strict)
+	if !ok {
+		return false
 	}
-	if strict && more {
-		if n == math.MaxInt64 {
-			return false
-		}
-		n++
+	d.lower, d.upper = lower, upper
+	if setLower {
+		d.lowerAt = x.Range()
 	}
-	if (more || equal) && n >= d.lower {
-		d.lower, d.lowerAt = n, x.Range()
-	}
-	if (less || equal) && n <= d.upper {
-		d.upper, d.upperAt = n, x.Range()
+	if setUpper {
+		d.upperAt = x.Range()
 	}
 	return true
 }
