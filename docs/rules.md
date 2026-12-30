@@ -6,12 +6,12 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 - **TFCK_COUNT** is deferred if tfck cannot prove an unknown count is a non-negative integer, as with an unconstrained `var.n`. The proof handles non-negative integer literals, conditionals, `length`, `min` and `max`, local aliases, addition and multiplication.
 - **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown input maps or sets of strings and key-preserving projections need no deferral. Unknown map values do not determine instance keys.
-- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. Data sources, missing schema information and ambiguous dependencies stay deferred.
+- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent.
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided.
 
 ## Dynamic blocks
 
-When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known, and provider cardinality checks defer only when the actual count could violate a limit.
+When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
 
 ## Repair details
 

@@ -31,7 +31,7 @@ func (r discoveryReason) Error() string { return string(r) }
 const (
 	unreadableLock    discoveryReason = "Cannot read provider lockfile" + initProvider
 	invalidLock       discoveryReason = "Invalid provider lockfile" + initProvider
-	unreadablePackage discoveryReason = "cannot verify installed package" + initProvider
+	unreadablePackage discoveryReason = unverifiedPackage + initProvider
 )
 
 type discoveryWarning struct {
@@ -170,8 +170,9 @@ func (f packageFile) Read(b []byte) (int, error) {
 }
 
 func verifiedProvider(ctx context.Context, dir, name string, hashes []string) (string, error) {
-	if !slices.ContainsFunc(hashes, func(h string) bool { return strings.HasPrefix(h, "h1:") }) {
-		return "", discoveryReason("lockfile has no h1 package hash" + initProvider)
+	hasH1 := slices.ContainsFunc(hashes, func(h string) bool { return strings.HasPrefix(h, "h1:") })
+	if !hasH1 {
+		return "", discoveryReason(noPackageHash + initProvider)
 	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -220,14 +221,8 @@ func verifiedProvider(ctx context.Context, dir, name string, hashes []string) (s
 		}
 		return packageFile{f, ctx}, nil
 	})
-	if err != nil {
-		return "", unreadablePackage
-	}
-	if !slices.Contains(hashes, hash) {
-		return "", discoveryReason("installed package does not match any locked h1 hash" + initProvider)
-	}
-	if len(binaries) != 1 {
-		return "", discoveryReason("installed package does not contain exactly one matching executable" + initProvider)
+	if reason := providerPackageFailure(hasH1, slices.Contains(hashes, hash), len(binaries) == 1, err == nil); reason != "" {
+		return "", discoveryReason(reason + initProvider)
 	}
 	return binaries[0], nil
 }

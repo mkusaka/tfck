@@ -92,6 +92,47 @@ func TestNested(t *testing.T) {
 	}
 }
 
+func TestBlockCardinalityDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		min, max     uint64
+		unknownCount bool
+		onlySample   bool
+		want         string
+	}{
+		{"minimum met with no maximum", 1, 0, true, false, ""},
+		{"both limits met", 1, 1, false, false, ""},
+		{"potential excess", 1, 1, true, false, "TFCK-V008"},
+		{"minimum not met", 2, 0, false, false, "TFCK-V005"},
+		{"no count can meet both limits", 2, 1, true, false, "TFCK-V005"},
+		{"no count can meet both limits without static blocks", 2, 1, true, true, "TFCK-V005"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{
+				"rule": {NestingMode: "list", Block: &tfjson.SchemaBlock{}, MinItems: tc.min, MaxItems: tc.max},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			group := BlockGroup{UnknownCount: tc.unknownCount}
+			if !tc.onlySample {
+				group.Instances = []BlockInstance{{Value: cty.EmptyObjectVal}}
+			}
+			if tc.unknownCount {
+				group.Instances = append(group.Instances, BlockInstance{Value: cty.EmptyObjectVal, Sample: true})
+			}
+			var ds diagnostics
+			b.normalizeBlocks("", map[string]cty.Value{"rule": cty.DynamicVal}, NestedBlocks{"rule": group}, &ds, false, nil)
+			if tc.want == "" && len(ds) == 0 {
+				return
+			}
+			if len(ds) != 1 || ds[0].Code != tc.want || ds[0].Possible {
+				t.Fatalf("got %v; want %q", ds, tc.want)
+			}
+		})
+	}
+}
+
 func TestCatalogParsing(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "fixture.json")
 	for _, tc := range []struct {

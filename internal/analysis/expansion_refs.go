@@ -9,14 +9,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-type expansionDependency int
-
-const (
-	expansionPlan expansionDependency = iota
-	expansionApply
-	expansionUnknown // Ambiguity takes precedence over an apply dependency.
-)
-
 // Bound expression and reference work, including cycles and repeated aliases.
 type expansionWalk int
 
