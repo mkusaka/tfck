@@ -57,7 +57,7 @@ type literalBinding struct {
 	value decl
 }
 
-func literal(e hclsyntax.Expression) *hclsyntax.LiteralValueExpr {
+func literal(e hcl.Expression) *hclsyntax.LiteralValueExpr {
 	if s, ok := e.(*hclsyntax.TemplateExpr); ok && s.IsStringLiteral() {
 		e = s.Parts[0]
 	}
@@ -88,7 +88,7 @@ func indexLiterals(f *hcl.File) map[*hclsyntax.Body][]literalBinding {
 			if literals == nil {
 				literals = make([]literalBinding, 0, min(len(attrs), 16))
 			}
-			literals = append(literals, literalBinding{key: "local." + name, value: decl{expr: a.Expr, pos: a.Expr.Range(), val: lit.Val, done: true}})
+			literals = append(literals, literalBinding{key: "local." + name, value: decl{expr: a.Expr, pos: a.Expr.Range(), val: lit.Val, done: true, exact: lit.Val.Type()}})
 		}
 		if len(literals) != 0 {
 			if index == nil {

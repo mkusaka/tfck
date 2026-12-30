@@ -1,12 +1,13 @@
 package analysis
 
 import (
+	"strings"
+
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
-	"strings"
 )
 
 type bindings map[string]cty.Value
@@ -103,11 +104,9 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		}
 	}
 	ctx := m.context(e, vars)
-	m.fallback(e, ctx)
+	m.fallback(e, ctx, vars)
 	m.checkNullUse(e, ctx)
-	if m.Strict {
-		strictKeys(m, e, ctx)
-	}
+	m.checkObjectKeys(e, ctx)
 	v, ds := e.Value(ctx)
 	if ds.HasErrors() {
 		for _, d := range ds {
@@ -204,7 +203,14 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	}
 	return v
 }
-func strictKeys(m *module, e hcl.Expression, ctx *hcl.EvalContext) {
+func (m *module) checkObjectKeys(e hcl.Expression, ctx *hcl.EvalContext) {
+	e = unparen(e)
+	if tuple, ok := e.(*hclsyntax.TupleConsExpr); ok {
+		for _, item := range tuple.Exprs {
+			m.checkObjectKeys(item, ctx)
+		}
+		return
+	}
 	obj, ok := e.(*hclsyntax.ObjectConsExpr)
 	if !ok {
 		return
@@ -216,10 +222,10 @@ func strictKeys(m *module, e hcl.Expression, ctx *hcl.EvalContext) {
 			continue
 		}
 		if seen[k.AsString()] {
-			m.add("TFCK_DUPLICATE_KEY", "error", "Duplicate object key", item.KeyExpr.Range())
+			m.add("TFCK_DUPLICATE_KEY", m.keySeverity(), "Duplicate object key", item.KeyExpr.Range())
 		}
 		seen[k.AsString()] = true
-		strictKeys(m, item.ValueExpr, ctx)
+		m.checkObjectKeys(item.ValueExpr, ctx)
 	}
 }
 func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
@@ -250,6 +256,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	nullable := flag("nullable", true)
 	d.defaults = defs
+	d.exact = typ.WithoutOptionalAttributesDeep()
 	d.nonNull = !nullable
 	coerce := func(in input) cty.Value {
 		v := in.v
@@ -257,15 +264,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.add("TFCK_NULL", "error", "Variable cannot be null", in.r)
 			return cty.UnknownVal(typ)
 		}
-		if m.Strict && typ.IsObjectType() && v.Type().IsObjectType() {
-			if _, ok := in.expr.(*hclsyntax.ObjectConsExpr); ok {
-				for key := range v.Type().AttributeTypes() {
-					if !typ.HasAttribute(key) {
-						m.add("TFCK_EXTRA", "error", "Unexpected literal object attribute", in.r)
-					}
-				}
-			}
-		}
+		m.checkLiteralExtras(in.expr, typ)
 		if defs != nil && !v.IsNull() {
 			m.checkOptional(in.expr, defs)
 			v = defs.Apply(v)
@@ -275,8 +274,8 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.add("TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
 			return cty.UnknownVal(typ)
 		}
-		if m.Strict && v.Type().IsPrimitiveType() && !v.IsNull() && !v.Type().Equals(out.Type()) {
-			m.add("TFCK_COERCE", "warning", "Implicit primitive conversion", in.r)
+		if !v.IsNull() {
+			m.warnCoercion(in.expr, in.r, v.Type(), out.Type())
 		}
 		return out
 	}
@@ -284,6 +283,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	def := attrs["default"]
 	var fallback cty.Value
 	if def != nil {
+		m.checkObjectKeys(def.Expr, nil)
 		val, ds := def.Expr.Value(nil)
 		m.diags(ds)
 		fallback = coerce(input{val, def.Expr.Range(), def.Expr})

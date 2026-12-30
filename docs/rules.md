@@ -13,7 +13,7 @@ These checks intersect supported validations for the same input. They skip impos
 
 ## Redundant fallbacks
 
-The expression walker uses facts about runtime errors, type and nullability. It does not invoke functions to test whether a fallback is selected. It skips scoped comprehension bodies when the binding could shadow a name.
+The expression walker uses facts about runtime errors, type and nullability. It does not invoke functions to test whether a fallback is selected. Redundancy checks skip scoped comprehension bodies; the hidden-attribute check uses the types of their loop bindings.
 
 | Diagnostic | Condition | Example |
 | --- | --- | --- |
@@ -22,6 +22,7 @@ The expression walker uses facts about runtime errors, type and nullability. It 
 | TFCK_COALESCE | A non-null, nonempty first value wins and later arguments are safe and have the same primitive type | `coalesce("fixed", "fallback")` |
 | TFCK_COALESCELIST | A tuple has a known length, proving that an empty argument is skipped or a nonempty argument wins | `coalescelist([], ["fixed"])` |
 | TFCK_LOOKUP | A non-null object already declares the requested key | `lookup({a=1}, "a", 0)` |
+| TFCK_HIDDEN_ATTRIBUTE | `try`, `can`, or a literal-key `lookup` probes for an attribute an exact object type cannot have | `try(var.owner.nmae, null)` when the type declares only `name` |
 | TFCK_NULL_BRANCH | A null comparison cannot select one branch | `var.n == null ? 0 : var.n` when `nullable = false` |
 | TFCK_CONVERSION | The input already has the requested primitive or collection type | `tolist(var.items)` for `list(string)` |
 
@@ -32,6 +33,14 @@ A condition such as `var.config != null ? try(var.config.name, "default") : "off
 For a declared optional object key, input conversion supplies either the configured value, a default, or null. In each case a subsequent `lookup` on that key returns the supplied value. tfck requires a proven non-null object and a literal key before warning.
 
 Strict symbolic mode additionally reports **TFCK_NULL_USE** when an operation may consume a nullable variable where a non-null value is expected. Treat this as a contract review. Nullability alone does not establish that the problematic path executes.
+
+## Hidden attributes and implicit conversions
+
+**TFCK_HIDDEN_ATTRIBUTE** is a warning in both profiles. It points to the missing attribute or literal key and suggests the closest declared name when one is close. An object type constraint is exact because conversion drops extra attributes. Local values, unexpanded module outputs, `each.value`, and comprehension bindings can also carry a proven shape. The rule skips `any`, maps, decoded JSON, conditionals with different object shapes, and heterogeneous iteration bindings rather than assuming a shape from one instance.
+
+**TFCK_COERCE** warns only in strict mode. It reports implicit primitive conversions on `count`, input assignments (including module arguments), top-level provider arguments with a known schema, and conditional arms with different primitive types. For example, `count = "1"` converts a string to a number, and `var.enabled ? 123 : "x"` converts `123` to a string. The diagnostic lists the source and destination types. It skips null, unknown dynamic types, explicit `tostring`/`tonumber`/`tobool`, and number-to-string template interpolation.
+
+**TFCK_DUPLICATE_KEY** and **TFCK_EXTRA** are warnings in compatible mode and errors in strict mode. Terraform keeps the last duplicate literal key and discards extra keys when converting to a declared object type. `TFCK_EXTRA` points to the discarded key, including in nested object literals, and suggests a close declared name when available.
 
 ## When a fallback cannot help
 

@@ -2,12 +2,12 @@ package analysis
 
 import (
 	"maps"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
-	"strings"
 )
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
@@ -60,6 +60,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.add("TFCK_COUNT", "error", "Invalid count", x.Range)
 			return cty.DynamicVal
 		}
+		m.warnCoercion(x.Expr, x.Expr.Range(), n.Type(), v.Type())
 		at := func(i cty.Value) cty.Value { return one(bindings{"count": cty.ObjectVal(bindings{"index": i})}) }
 		if !v.IsKnown() {
 			m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
@@ -111,6 +112,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		m.add("TFCK_EACH", "error", "Expected a map, object or set of strings", x.Range)
 		return cty.DynamicVal
 	}
+	m.current.eachType = cty.Object(map[string]cty.Type{
+		"key": cty.String, "value": iteratedType(m.exactType(x.Expr, nil, 0)),
+	})
 	at := func(k, item cty.Value) cty.Value {
 		return one(bindings{"each": cty.ObjectVal(bindings{"key": k, "value": item})})
 	}
@@ -242,7 +246,14 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			k, v := it.Element()
 			item := cty.ObjectVal(bindings{"key": k, "value": v}).WithMarks(marks)
 			inner := iteratorScope(scope, iter, item)
-			add(name, contents[0].Body, inner)
+			if iter == "each" && m.current != nil {
+				outer := m.current.eachType
+				m.current.eachType = cty.NilType
+				add(name, contents[0].Body, inner)
+				m.current.eachType = outer
+			} else {
+				add(name, contents[0].Body, inner)
+			}
 		}
 	}
 	for k, list := range grouped {
@@ -257,6 +268,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	if b.Type == "data" {
 		name = "data." + name
 	}
+	t := m.Provider.Type(name)
 	vals := bindings{}
 	for _, k := range sorted(attrs) {
 		switch k {
@@ -269,6 +281,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			continue
 		}
 		v := m.eval(a.Expr, scope)
+		m.checkResourceCoercion(t, k, a.Expr, v)
 		if m.Trace {
 			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps))
 			node.Kind = "assignment"
@@ -300,7 +313,6 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		m.addDetails(d.Details, d.Code, d.Severity, d.Message, r, rel...)
 		m.ruleSource = ""
 	}
-	t := m.Provider.Type(name)
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
