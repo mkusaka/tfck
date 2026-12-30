@@ -5,12 +5,143 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/lsp"
+	"github.com/mkusaka/tfck/internal/provider"
 )
+
+func editorRPC(opt analysis.Options, schema, catalog string, binaries []string) lsp.ProviderSession {
+	return editorProviderSession(len(binaries) > 0, func(ctx context.Context, root string) (lsp.Analyzer, func(), []string) {
+		reg, err := provider.Load(schema, catalog)
+		if err != nil {
+			return nil, nil, []string{"Provider validation unavailable: cannot load schema or catalog"}
+		}
+		var messages []string
+		if root == "" {
+			if err := reg.Attach(ctx, binaries...); err != nil {
+				// An arbitrary executable path carries no trustworthy provider address.
+				messages = append(messages, "Explicit provider unavailable: startup or schema setup failed")
+			}
+		} else {
+			warnings, err := reg.AttachDiscovered(ctx, root)
+			if err != nil {
+				return nil, reg.Close, []string{provider.DiscoveryMessage(err)}
+			}
+			for _, warning := range warnings {
+				messages = append(messages, provider.DiscoveryMessage(warning))
+			}
+		}
+		cfg := opt
+		cfg.Provider = reg
+		return func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
+			// A successful empty result replaces the static set; nil means no pass.
+			ds := editorDiagnostics(ctx, cfg, root, files)
+			if ds == nil {
+				return []lsp.Diagnostic{}
+			}
+			return ds
+		}, reg.Close, messages
+	})
+}
+
+type editorProvider struct {
+	lock     [sha256.Size]byte
+	ready    chan struct{}
+	users    sync.WaitGroup
+	cancel   context.CancelFunc
+	analyze  lsp.Analyzer
+	close    func()
+	messages []string
+}
+
+func editorProviderSession(explicit bool, attach func(context.Context, string) (lsp.Analyzer, func(), []string)) lsp.ProviderSession {
+	return func(session context.Context, log func(string)) (lsp.Analyzer, func()) {
+		var mu sync.Mutex
+		var work sync.WaitGroup
+		var logged sync.Map
+		roots := map[string]*editorProvider{}
+		start := func(root string, lock [sha256.Size]byte) *editorProvider {
+			ctx, cancel := context.WithCancel(session)
+			p := &editorProvider{lock: lock, ready: make(chan struct{}), cancel: cancel}
+			work.Go(func() {
+				p.analyze, p.close, p.messages = attach(ctx, root)
+				close(p.ready)
+			})
+			return p
+		}
+		retire := func(p *editorProvider) {
+			work.Go(func() {
+				p.users.Wait()
+				p.cancel()
+				<-p.ready
+				if p.close != nil {
+					p.close()
+				}
+			})
+		}
+		if explicit {
+			roots[""] = start("", [sha256.Size]byte{})
+		}
+		return func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
+				key := root
+				var lock [sha256.Size]byte
+				if explicit {
+					key = ""
+				} else {
+					// Discovery only trusts the installed package and the on-disk lockfile.
+					path := filepath.Join(root, ".terraform.lock.hcl")
+					if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+						if data, err := os.ReadFile(path); err == nil {
+							lock = sha256.Sum256(data)
+						}
+					}
+				}
+				mu.Lock()
+				if ctx.Err() != nil {
+					mu.Unlock()
+					return nil
+				}
+				p := roots[key]
+				if p == nil || p.lock != lock {
+					if p != nil {
+						retire(p)
+					}
+					p = start(key, lock)
+					roots[key] = p
+				}
+				p.users.Add(1)
+				mu.Unlock()
+				defer p.users.Done()
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-p.ready:
+				}
+				if ctx.Err() != nil {
+					return nil
+				}
+				for _, message := range p.messages {
+					if _, seen := logged.LoadOrStore(message, true); !seen {
+						log(message)
+					}
+				}
+				if p.analyze == nil {
+					return nil
+				}
+				return p.analyze(ctx, root, files)
+			}, func() {
+				for _, p := range roots {
+					retire(p)
+				}
+				work.Wait()
+			}
+	}
+}
 
 // Evaluate each unselected environment independently. Only its own input
 // diagnostics belong in the preview; sibling files keep the selected context.

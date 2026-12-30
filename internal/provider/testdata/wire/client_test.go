@@ -32,7 +32,11 @@ func TestPipe(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.CommandContext(ctx, os.Getenv("TFCK_PIPE_SERVER"), fmt.Sprint(ver))
+			binary := os.Getenv("TFCK_PIPE_SERVER")
+			if binary == "" {
+				t.Skip("run wire.sh for wire validation")
+			}
+			cmd := exec.CommandContext(ctx, binary, fmt.Sprint(ver))
 			in, err := cmd.StdinPipe()
 			must(err)
 			out, err := cmd.StdoutPipe()
@@ -47,7 +51,7 @@ func TestPipe(t *testing.T) {
 			must(err)
 			defer cc.Close()
 			var schema *typ.GetProviderSchemaResponse
-			var check func([]byte) []Diagnostic
+			var check func([]byte, cty.Value) []Diagnostic
 			if ver == 5 {
 				raw, err := (&tf5client.GRPCClientPlugin{}).GRPCClient(ctx, nil, cc)
 				must(err)
@@ -55,8 +59,8 @@ func TestPipe(t *testing.T) {
 				c, err := tf5client.New(nil, rpc, nil)
 				must(err)
 				schema, _ = c.GetProviderSchema()
-				check = func(p []byte) []Diagnostic {
-					return validate5(ctx, rpc, "local_file", false, &v5.DynamicValue{MsgPack: p})
+				check = func(p []byte, v cty.Value) []Diagnostic {
+					return validate5(ctx, rpc, "local_file", false, &v5.DynamicValue{MsgPack: p}, v)
 				}
 			} else {
 				raw, err := (&tf6client.GRPCClientPlugin{}).GRPCClient(ctx, nil, cc)
@@ -65,8 +69,8 @@ func TestPipe(t *testing.T) {
 				c, err := tf6client.New(nil, rpc, nil)
 				must(err)
 				schema, _ = c.GetProviderSchema()
-				check = func(p []byte) []Diagnostic {
-					return validate6(ctx, rpc, "local_file", false, &v6.DynamicValue{MsgPack: p})
+				check = func(p []byte, v cty.Value) []Diagnostic {
+					return validate6(ctx, rpc, "local_file", false, &v6.DynamicValue{MsgPack: p}, v)
 				}
 			}
 			block, err := compile(schema.ResourceTypes["local_file"].Block)
@@ -84,7 +88,7 @@ func TestPipe(t *testing.T) {
 				}
 				p, err := msgpack.Marshal(v, block.ty)
 				must(err)
-				got := check(p)
+				got := check(p, v)
 				t.Logf("version=%d len=%d diagnostics=%v", ver, len(got), got)
 				if len(got) != tc.want || (tc.want == 1 && (got[0].Attribute != "file_permission" || got[0].Severity != "error")) {
 					t.Fatal("mismatched diagnostic")

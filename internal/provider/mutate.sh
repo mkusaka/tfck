@@ -34,6 +34,8 @@ mutate block_policy BlockCardinality \
     '/if maxItems/s/upper < minItems/upper <= minItems/' '/if maxItems/s/!unknownCount && //' \
     '/deferCheck =/s/lower < minItems/lower <= minItems/' '/deferCheck =/s/unknownCount || //' \
     '/deferCheck =/s/upper > maxItems/upper >= maxItems/' '/deferCheck =/s/maxItems != 0/maxItems == 0/'
+mutate details_policy RPCDetailsAllowed \
+    '/return/s/!markedInput/markedInput/' '/return/s/!markedConfig/markedConfig/' '/return/s/&&/||/'
 mutate package_policy ProviderPackageFailure \
     's/if !hasH1/if hasH1/' 's/if !matches/if matches/' \
     's/if !unique/if unique/' 's/if !readable/if readable/'

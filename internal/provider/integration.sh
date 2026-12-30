@@ -41,4 +41,4 @@ install_provider local 2.5.3 "$local_hash" local
 install_provider random 3.7.2 "$random_hash" random
 go build -o "$scratch/fixture" ./fixture
 go build -trimpath -o "$scratch/tfck" ../../cmd/tfck
-TFCK_TEST_SDK="$scratch/sdk" TFCK_TEST_CLI="$scratch/tfck" TFCK_TEST_FIXTURE="$scratch/fixture" TFCK_TEST_LOCAL="$scratch/local" TFCK_TEST_RANDOM="$scratch/random" go test -v -count=1 -run '^Test(LiveProvider|LiveSDK|ProviderCLI)$' .
+TFCK_TEST_SDK="$scratch/sdk" TFCK_TEST_CLI="$scratch/tfck" TFCK_TEST_FIXTURE="$scratch/fixture" TFCK_TEST_LOCAL="$scratch/local" TFCK_TEST_RANDOM="$scratch/random" go test -v -count=1 -run '^Test(LiveProvider|LiveSDK|ProviderCLI|ProviderCLIRPCPrivacy)$' .

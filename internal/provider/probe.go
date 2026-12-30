@@ -14,16 +14,16 @@ func (r *Registry) HasRPC(resource string) bool {
 }
 
 // Probe reports a new RPC error on exactly attribute, keeping the baseline's
-// nested blocks unchanged. Neither provider text nor keys escape.
-func (r *Registry) Probe(ctx context.Context, resource, attribute string, attrs map[string]cty.Value, blocks NestedBlocks, baseline []Diagnostic, witness cty.Value) bool {
+// nested blocks unchanged. Details follow the same redaction as baseline RPC.
+func (r *Registry) Probe(ctx context.Context, resource, attribute string, attrs map[string]cty.Value, blocks NestedBlocks, baseline []Diagnostic, witness cty.Value) (Details, bool) {
 	if ctx.Err() != nil || !r.HasRPC(resource) || witness == cty.NilVal || witness.IsMarked() || !witness.IsKnown() || witness.IsNull() {
-		return false
+		return Details{}, false
 	}
 	b := r.types[resource]
 	f, ok := b.fields[attribute]
 	v := attrs[attribute]
 	if !ok || f.sensitive || v == cty.NilVal || v.IsKnown() || v.ContainsMarked() {
-		return false
+		return Details{}, false
 	}
 	rejected := func(d Diagnostic) bool {
 		return d.Severity == "error" && !d.Possible && d.topLevel && d.Attribute == attribute
@@ -44,6 +44,9 @@ func (r *Registry) Probe(ctx context.Context, resource, attribute string, attrs 
 		candidate[attribute] = witness
 		ds = b.validate(ctx, resource, candidate, blocks)
 	}
-	cancelled := ctx.Err() != nil
-	return shouldWarnProbe(baselineRejected, baselineIncomplete, slices.ContainsFunc(ds, incomplete), slices.ContainsFunc(ds, rejected), cancelled)
+	i := slices.IndexFunc(ds, rejected)
+	if shouldWarnProbe(baselineRejected, baselineIncomplete, slices.ContainsFunc(ds, incomplete), i >= 0, ctx.Err() != nil) {
+		return ds[i].Details, true
+	}
+	return Details{}, false
 }

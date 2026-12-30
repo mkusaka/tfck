@@ -24,22 +24,54 @@ import (
 
 const initProvider = "; run terraform init or pass --provider-bin"
 
+type discoveryReason string
+
+func (r discoveryReason) Error() string { return string(r) }
+
+const (
+	unreadableLock    discoveryReason = "Cannot read provider lockfile" + initProvider
+	invalidLock       discoveryReason = "Invalid provider lockfile" + initProvider
+	unreadablePackage discoveryReason = unverifiedPackage + initProvider
+)
+
+type discoveryWarning struct {
+	address string
+	reason  discoveryReason
+}
+
+func (w discoveryWarning) Error() string { return DiscoveryMessage(w) }
+
+// DiscoveryMessage renders only verified provider addresses and fixed reasons.
+// Do not send arbitrary underlying errors to editor clients.
+func DiscoveryMessage(err error) string {
+	switch e := err.(type) {
+	case discoveryWarning:
+		return fmt.Sprintf("Provider %s: %s", e.address, string(e.reason))
+	case discoveryReason:
+		return string(e)
+	default:
+		return "Provider discovery failed"
+	}
+}
+
 // AttachDiscovered starts verified providers from an initialized root. A bad
 // lockfile prevents discovery; individual package failures leave other providers
 // available. Returned messages never include filesystem paths.
 func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings []error, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	const lock = ".terraform.lock.hcl"
 	lockPath := filepath.Join(root, lock)
 	info, err := os.Lstat(lockPath)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("Cannot read provider lockfile" + initProvider)
+		return nil, unreadableLock
 	}
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
-		return nil, errors.New("Cannot read provider lockfile" + initProvider)
+		return nil, unreadableLock
 	}
 	file, ds := hclsyntax.ParseConfig(data, lock, hcl.InitialPos)
-	invalidLock := errors.New("Invalid provider lockfile" + initProvider)
 	if ds.HasErrors() {
 		return nil, invalidLock
 	}
@@ -53,6 +85,9 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 	var binaries, addresses []string
 	seen := make(map[string]bool)
 	for _, b := range file.Body.(*hclsyntax.Body).Blocks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if b.Type != "provider" {
 			continue
 		}
@@ -78,12 +113,12 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 		}, nil)
 		locked := selection.GetAttr("version")
 		if ds.HasErrors() || locked.IsNull() {
-			warnings = append(warnings, fmt.Errorf("Provider %s: invalid locked version or hashes%s", address, initProvider))
+			warnings = append(warnings, discoveryWarning{address, "invalid locked version or hashes" + initProvider})
 			continue
 		}
 		v, err := version.NewSemver(locked.AsString())
 		if err != nil || v.String() != locked.AsString() {
-			warnings = append(warnings, fmt.Errorf("Provider %s: invalid locked version%s", address, initProvider))
+			warnings = append(warnings, discoveryWarning{address, "invalid locked version" + initProvider})
 			continue
 		}
 		var hashes []string
@@ -95,9 +130,16 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 			}
 		}
 		dir := filepath.Join(dataDir, "providers", addressPath, v.String(), runtime.GOOS+"_"+runtime.GOARCH)
-		binary, err := verifiedProvider(dir, addr.Type, hashes)
+		binary, err := verifiedProvider(ctx, dir, addr.Type, hashes)
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
 		if err != nil {
-			warnings = append(warnings, fmt.Errorf("Provider %s: %w", address, err))
+			reason, ok := err.(discoveryReason)
+			if !ok {
+				reason = unreadablePackage
+			}
+			warnings = append(warnings, discoveryWarning{address, reason})
 			continue
 		}
 		binaries = append(binaries, binary)
@@ -105,28 +147,46 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 	}
 	for i, err := range r.attach(ctx, binaries) {
 		if err != nil {
-			warnings = append(warnings, fmt.Errorf("Provider %s: %w", addresses[i], err))
+			reason := discoveryReason("provider startup or schema retrieval failed")
+			if errors.Is(err, invalidSchema) {
+				reason = "invalid or ambiguous provider schema"
+			}
+			warnings = append(warnings, discoveryWarning{addresses[i], reason})
 		}
 	}
 	return warnings, nil
 }
 
-func verifiedProvider(dir, name string, hashes []string) (string, error) {
+type packageFile struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (f packageFile) Read(b []byte) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.ReadCloser.Read(b)
+}
+
+func verifiedProvider(ctx context.Context, dir, name string, hashes []string) (string, error) {
 	hasH1 := slices.ContainsFunc(hashes, func(h string) bool { return strings.HasPrefix(h, "h1:") })
 	if !hasH1 {
-		return "", errors.New(noPackageHash + initProvider)
+		return "", discoveryReason(noPackageHash + initProvider)
 	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", errors.New("installed package is missing for this platform" + initProvider)
+		return "", discoveryReason("installed package is missing for this platform" + initProvider)
 	}
-	unreadable := errors.New(unreadablePackage + initProvider)
 	if err != nil {
-		return "", unreadable
+		return "", unreadablePackage
 	}
 	files := map[string]string{}
 	var binaries []string
 	err = fs.WalkDir(os.DirFS(dir), ".", func(file string, d fs.DirEntry, err error) error {
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
+		}
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -136,7 +196,7 @@ func verifiedProvider(dir, name string, hashes []string) (string, error) {
 		}
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
-			return unreadable
+			return unreadablePackage
 		}
 		files[file] = path
 		executable := info.Mode().Perm()&0111 != 0
@@ -149,13 +209,20 @@ func verifiedProvider(dir, name string, hashes []string) (string, error) {
 		return nil
 	})
 	if err != nil {
-		return "", unreadable
+		return "", unreadablePackage
 	}
 	hash, err := dirhash.Hash1(slices.Collect(maps.Keys(files)), func(file string) (io.ReadCloser, error) {
-		return os.Open(files[file])
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		f, err := os.Open(files[file])
+		if err != nil {
+			return nil, err
+		}
+		return packageFile{f, ctx}, nil
 	})
 	if reason := providerPackageFailure(hasH1, slices.Contains(hashes, hash), len(binaries) == 1, err == nil); reason != "" {
-		return "", errors.New(reason + initProvider)
+		return "", discoveryReason(reason + initProvider)
 	}
 	return binaries[0], nil
 }

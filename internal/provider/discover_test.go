@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,26 @@ import (
 
 	"golang.org/x/mod/sumdb/dirhash"
 )
+
+func TestCanceledDiscoverySkipsLockfileAndPackageWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reg, err := Load("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings, err := reg.AttachDiscovered(ctx, t.TempDir())
+	if !errors.Is(err, context.Canceled) || len(warnings) != 0 {
+		t.Fatalf("discovery looked for a lockfile after cancellation: %v %v", warnings, err)
+	}
+}
+
+func TestDiscoveryMessageRejectsRawErrors(t *testing.T) {
+	err := &os.PathError{Op: "open", Path: filepath.Join(t.TempDir(), "local-provider"), Err: os.ErrPermission}
+	if got := DiscoveryMessage(err); got != "Provider discovery failed" {
+		t.Fatalf("raw discovery error was not redacted: %q", got)
+	}
+}
 
 func TestVerifyInstalledProvider(t *testing.T) {
 	const binary = "terraform-provider-test_v1.2.3_x5.exe"
@@ -28,7 +50,7 @@ func TestVerifyInstalledProvider(t *testing.T) {
 	} else {
 		t.Logf("could not create a package link: %v", err)
 	}
-	if got, err := verifiedProvider(dir, "test", []string{"h1:other-platform", hash}); err != nil || filepath.Base(got) != binary {
+	if got, err := verifiedProvider(t.Context(), dir, "test", []string{"h1:other-platform", hash}); err != nil || filepath.Base(got) != binary {
 		t.Fatalf("valid package: %q, %v", got, err)
 	}
 	if got, err := verifiedProvider(dir, "absent", []string{hash}); got != "" || err == nil || !strings.Contains(err.Error(), "exactly one") {
@@ -37,7 +59,7 @@ func TestVerifyInstalledProvider(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("modified notice"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := verifiedProvider(dir, "test", []string{hash, "zh:ignored"}); got != "" || err == nil || !strings.Contains(err.Error(), "does not match") {
+	if got, err := verifiedProvider(t.Context(), dir, "test", []string{hash, "zh:ignored"}); got != "" || err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("tampered package: %q, %v", got, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "terraform-provider-test_extra.exe"), []byte("other bytes"), 0700); err != nil {
