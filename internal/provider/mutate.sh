@@ -3,15 +3,29 @@ set -euo pipefail
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-go test -count=1 range.go range_test.go
-for expr in 's/n >= min/n > min/' 's/n <= max/n < max/' '/return n/s/&&/||/' 's/low >= 2/low > 2/' 's/high >= 2/high > 2/' 's/low > 0/low > 1/'; do
-    sed "$expr" range.go > "$scratch/range.go"
-    ! cmp -s range.go "$scratch/range.go" || exit 1
-    printf '{"Replace":{"%s/range.go":"%s/range.go"}}' "$PWD" "$scratch" > "$scratch/overlay.json"
-    if go test -overlay "$scratch/overlay.json" -count=1 range.go range_test.go > "$scratch/test.log" 2>&1; then
-        echo "Surviving mutation: $expr"
-        exit 1
-    fi
-    grep -Eq '^--- FAIL: Test(Range|Cardinality|ConditionalPresence)' "$scratch/test.log" || { cat "$scratch/test.log"; exit 1; }
-    echo "Killed mutation: $expr"
-done
+
+mutate() {
+    local base=$1 expected=$2 expr
+    shift 2
+    go test -count=1 "$base.go" "${base}_test.go"
+    for expr in "$@"; do
+        sed "$expr" "$base.go" > "$scratch/$base.go"
+        ! cmp -s "$base.go" "$scratch/$base.go" || exit 1
+        printf '{"Replace":{"%s/%s.go":"%s/%s.go"}}' "$PWD" "$base" "$scratch" "$base" > "$scratch/overlay.json"
+        if go test -overlay "$scratch/overlay.json" -count=1 "$base.go" "${base}_test.go" > "$scratch/test.log" 2>&1; then
+            echo "Surviving mutation: $expr"
+            exit 1
+        fi
+        grep -Eq "^--- FAIL: Test($expected)" "$scratch/test.log" || { cat "$scratch/test.log"; exit 1; }
+        echo "Killed mutation in $base: $expr"
+    done
+}
+
+mutate range 'Range|Cardinality|ConditionalPresence' \
+    's/n >= min/n > min/' 's/n <= max/n < max/' '/return n/s/&&/||/' \
+    's/lower >= 2/lower > 2/' 's/upper >= 2/upper > 2/' 's/lower > 0/lower > 1/'
+
+cd ../analysis
+mutate default_policy DefaultPolicy \
+    '/return/s/hasDefault/!hasDefault/' '/return/s/!supplied/supplied/' \
+    '/return/s/isNull/!isNull/' '/return/s/!nullable/nullable/'

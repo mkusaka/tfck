@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hjson "github.com/hashicorp/hcl/v2/json"
 	"github.com/mkusaka/tfck/internal/builtin"
@@ -24,6 +25,9 @@ type input struct {
 	expr hcl.Expression
 }
 type decl struct {
+	nonNull      bool
+	defaults     *typeexpr.Defaults
+	invalid      bool
 	block        *hcl.Block
 	expr         hcl.Expression
 	pos          hcl.Range
@@ -137,7 +141,7 @@ func (m *module) read() error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(name, ".") || !(strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")) {
+		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !(strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")) {
 			continue
 		}
 		files[filepath.Join(m.dir, name)] = nil
@@ -197,23 +201,26 @@ func (m *module) read() error {
 	}
 	return nil
 }
+
+// Validate each original label before joining it into a dotted address.
+// In particular, JSON attribute names are arbitrary strings.
 func (m *module) insert(k string, d *decl) {
+	labels := []string{strings.TrimPrefix(k, "local.")}
+	if d.block != nil {
+		labels = d.block.Labels
+	}
+	for _, label := range labels {
+		if !identifier(label) {
+			m.add("TFCK_NAME", "error", "Invalid declaration identifier", d.pos)
+			return
+		}
+	}
 	if prev := m.items[k]; prev != nil {
 		m.add("TFCK_DUPLICATE", "error", "Duplicate declaration", d.pos, prev.pos)
 		return
 	}
 	if m.Trace {
 		d.deps = map[string]bool{}
-	}
-	if d.expr != nil {
-		m.items[k] = d
-		return
-	}
-	for part := range strings.SplitSeq(k, ".") {
-		if !hclsyntax.ValidIdentifier(part) {
-			m.add("TFCK_NAME", "error", "Invalid declaration identifier", d.pos)
-			return
-		}
 	}
 	m.items[k] = d
 }
@@ -261,7 +268,12 @@ func (m *module) resolve(k string) cty.Value {
 	m.address = m.prefix + k
 	prev := m.current
 	m.current = d
+	prior := m.possible
+	if m.parent == nil {
+		m.possible = 0
+	}
 	d.active = true
+	before := m.report.Errors
 	v := cty.DynamicVal
 	if d.expr != nil {
 		v = m.eval(d.expr, nil)
@@ -282,9 +294,11 @@ func (m *module) resolve(k string) cty.Value {
 			v = m.instances(k, b)
 		}
 	}
+	d.invalid = m.report.Errors > before
 	d.val = v
 	d.done = true
 	d.active = false
+	m.possible = prior
 	m.current = prev
 	m.address = address
 	if m.Trace {
@@ -305,7 +319,11 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 				var manifest struct {
 					Modules []struct{ Key, Dir, Source string }
 				}
-				data, _ := os.ReadFile(filepath.Join(m.Root, ".terraform/modules/modules.json"))
+				var data []byte
+				if root, err := os.OpenRoot(m.Root); err == nil {
+					data, _ = root.ReadFile(".terraform/modules/modules.json")
+					root.Close()
+				}
 				if json.Unmarshal(data, &manifest) == nil {
 					for _, entry := range manifest.Modules {
 						if entry.Key == strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0] && entry.Source == path {
@@ -316,7 +334,7 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 			}
 		}
 	}
-	if !filepath.IsLocal(dir) || strings.Count(m.prefix, ".") > 64 {
+	if !filepath.IsLocal(dir) || !safeFile(filepath.ToSlash(dir)) || strings.Count(m.prefix, ".") > 64 {
 		m.add("TFCK_MODULE", "deferred", "Module source is unavailable", b.DefRange)
 		return cty.DynamicVal
 	}
@@ -327,6 +345,9 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 		}
 	}
 	root, _ := filepath.Abs(m.Root)
+	if canonical, err := filepath.EvalSymlinks(root); err == nil {
+		root = canonical
+	}
 	real, err := filepath.EvalSymlinks(filepath.Join(root, dir))
 	if err != nil || real != filepath.Join(root, dir) {
 		m.add("TFCK_MODULE", "deferred", "Module directory unavailable", b.DefRange)

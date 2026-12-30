@@ -50,7 +50,7 @@ def run(args, repository, revision, stage):
             encoding="utf-8",
         )
     result = subprocess.run(
-        [args.binary, "diagnose", "--mode", args.mode, "--format", "json", "--root", str(root)],
+        [args.binary, "diagnose", "--profile", args.profile, "--mode", args.mode, "--format", "json", "--root", str(root)],
         capture_output=True, timeout=60, check=False,
     )
     if result.returncode not in (0, 1):
@@ -74,6 +74,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="tfck", help="path to a built tfck executable")
     parser.add_argument("--sources", type=pathlib.Path, help="use existing source snapshots")
+    parser.add_argument("--profile", choices=("compatible", "strict"), default="compatible")
     parser.add_argument("--mode", choices=("concrete", "symbolic"), default="symbolic")
     parser.add_argument("--mutate", action="store_true", help="inject two errors in temporary copies")
     parser.add_argument("--details", action="store_true")

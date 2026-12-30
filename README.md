@@ -48,3 +48,7 @@ Run `go test ./...` for the offline suite. CI also runs race checks, fuzzing, pr
 For a reviewed exception, use `--suppress FILE` with a JSON object mapping exact diagnostic IDs to nonempty justification strings. Expired IDs do not match a changed diagnostic. Deferred checks remain visible. The JSON report lists applied IDs without the justification text.
 
 [Public project trials](docs/trials.md) record the evaluated revisions and outstanding checks.
+
+## Nullability and fallbacks
+
+Check the [diagnostic rules](docs/rules.md) and [input contracts](docs/nullability.md). For example, run `./tfck debug examples/nulls` and inspect `nodes[].nullability`. A nullable value can be safe to read. In that case `try` returns null and does not select a replacement. A nullable parent can make attribute access fail. tfck distinguishes these cases.

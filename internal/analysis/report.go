@@ -7,11 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -46,6 +49,7 @@ type Diagnostic struct {
 	ID              string     `json:"id"`
 }
 type Node struct {
+	Nullability  string   `json:"nullability"`
 	Address      string   `json:"address"`
 	Type         string   `json:"type"`
 	Known        bool     `json:"known"`
@@ -74,6 +78,40 @@ type session struct {
 	budget   int
 }
 
+// Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
+// to the parser so that declaration and report validation agree.
+func identifier(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c > 127:
+			return hclsyntax.ValidIdentifier(name)
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '_':
+		case i > 0 && (c == '-' || c >= '0' && c <= '9'):
+		default:
+			return false
+		}
+	}
+	return name != ""
+}
+
+func safeAddress(name string) string {
+	if name == "" {
+		return ""
+	}
+	for part := range strings.SplitSeq(name, ".") {
+		if !identifier(part) {
+			return "<redacted>"
+		}
+	}
+	return name
+}
+
+// HCL filenames in reports are slash-separated, relative paths even when
+// the host OS uses a different separator. Reject drive and control syntax.
+func safeFile(name string) bool {
+	return fs.ValidPath(name) && !strings.ContainsAny(name, ":\\") && strings.IndexFunc(name, unicode.IsControl) < 0
+}
 func (s *session) loc(r hcl.Range) Location {
 	src := s.sources[r.Filename]
 	col := func(p hcl.Pos) int {
@@ -84,7 +122,11 @@ func (s *session) loc(r hcl.Range) Location {
 		}
 		return 1 + utf8.RuneCount(b[i:])
 	}
-	return Location{r.Filename, max(1, r.Start.Line), col(r.Start), max(1, r.End.Line), col(r.End)}
+	file := r.Filename
+	if file != "" && !safeFile(file) {
+		file = "<source>"
+	}
+	return Location{file, max(1, r.Start.Line), col(r.Start), max(1, r.End.Line), col(r.End)}
 }
 func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range) {
 	certainty := "definite"
@@ -96,7 +138,7 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 			level = "warning"
 		}
 	}
-	d := Diagnostic{Address: s.address, Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
+	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
 	if s.ruleSource != "" && strings.HasPrefix(code, "TFCK-V") {
 		d.Provider, d.ProviderVersion, _ = s.Provider.Provenance(s.ruleSource)
 	}
@@ -145,7 +187,18 @@ func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Nod
 	} else if u.Type().IsObjectType() || u.Type().IsTupleType() || u.Type().IsCollectionType() {
 		t = shape(u.Type(), 0)
 	}
-	return Node{addr, t, u.IsWhollyKnown(), len(marks) > 0, deps, s.loc(r)}
+	status := "maybe_null"
+	if len(marks) > 0 {
+		status = "redacted"
+	} else if u.IsNull() {
+		status = "null"
+	} else if u.IsKnown() || u.Range().DefinitelyNotNull() {
+		status = "non_null"
+	}
+	for i, name := range deps {
+		deps[i] = safeAddress(name)
+	}
+	return Node{status, safeAddress(addr), t, u.IsWhollyKnown(), len(marks) > 0, deps, s.loc(r)}
 }
 func shape(t cty.Type, depth int) string {
 	if depth > 6 {

@@ -306,3 +306,56 @@ func TestRenameAvoidsStringsAndShadowing(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+func TestVariableHints(t *testing.T) {
+	source := `variable "required" {
+ type = string
+ nullable = false
+ default = "private-example"
+}
+variable "maybe" {
+ type = number
+ default = 7
+}
+variable "cfg" {
+ type = object({
+  enabled = optional(bool, true)
+  description = optional(string)
+  nested = optional(object({ n = optional(number, 9) }))
+ })
+}
+locals {
+ a = var.required
+ b = var.maybe
+ c = var.cfg.enabled
+ d = var.cfg.description
+ e = var.cfg.nested.n
+}`
+	d := newDocument(source)
+	s := newSnapshot().With(map[string]any{"main.tf": d})
+	m, err := loadModule(t.Context(), s, []string{"main.tf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"var.required":        "explicit null uses the default",
+		"var.maybe":           "explicit null overrides the default",
+		"var.cfg.enabled":     "missing or null uses the default",
+		"var.cfg.description": "optional, nullable, missing becomes null",
+		"var.cfg.nested.n":    "missing or null uses the default",
+	} {
+		p := params{Position: d.pos(strings.LastIndex(source, path) + len(path))}
+		result, code := m.request("textDocument/hover", "", "main.tf", nil, p)
+		if code != 0 {
+			t.Fatal(path)
+		}
+		value := result.(object)["contents"].(object)["value"].(string)
+		if !strings.Contains(value, want) || strings.Contains(value, "private-example") {
+			t.Fatal(value)
+		}
+		choices := m.completion(m.files["main.tf"], strings.LastIndex(source, path)+len(path)).([]object)
+		if len(choices) != 1 || !strings.Contains(choices[0]["detail"].(string), want) {
+			t.Fatal(path, choices)
+		}
+	}
+}

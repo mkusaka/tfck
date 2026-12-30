@@ -84,6 +84,8 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		return literal.Val
 	}
 	ctx := m.context(e, vars)
+	m.fallback(e, ctx)
+	m.checkNullUse(e, ctx)
 	if m.Strict {
 		strictKeys(m, e, ctx)
 	}
@@ -109,6 +111,15 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		return cty.DynamicVal
 	}
 	if !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
+		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "try" && !call.ExpandFinal && len(call.Args) > 0 {
+			f := m.fact(call.Args[0], ctx)
+			if f.Safe && f.Type != cty.DynamicPseudoType {
+				u, ds := call.Args[0].Value(ctx)
+				if !ds.HasErrors() {
+					return u.WithMarks(v.Marks())
+				}
+			}
+		}
 		if f, ok := e.(*hclsyntax.ForExpr); ok {
 			coll, _ := f.CollExpr.Value(ctx)
 			u, marks := coll.Unmark()
@@ -183,6 +194,14 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		return fallback
 	}
 	nullable := flag("nullable", true)
+	d.defaults = defs
+	d.nonNull = !nullable
+	if a := attrs["nullable"]; a != nil {
+		raw, ds := a.Expr.Value(nil)
+		if ds.HasErrors() || raw.IsNull() || !raw.IsKnown() || raw.Type() != cty.Bool {
+			m.add("TFCK_NULLABLE", "error", "nullable must be a constant boolean", a.Expr.Range())
+		}
+	}
 	coerce := func(in input) cty.Value {
 		v := in.v
 		if v.IsNull() && !nullable {
@@ -218,16 +237,31 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		val, ds := def.Expr.Value(nil)
 		m.diags(ds)
 		fallback = coerce(input{val, def.Expr.Range(), def.Expr})
+		if !nullable && !val.IsNull() && !ds.HasErrors() && fallback.IsKnown() {
+			m.add("TFCK_DEFAULT_NON_NULL", "warning", "This non-nullable input has a default. Omission and explicit null both select it. Remove the default if callers must supply a value.", def.Expr.Range(), attrs["nullable"].Range)
+		}
 	}
 	in, ok := m.inputs[b.Labels[0]]
-	if ok && !(in.v.IsNull() && !nullable && def != nil) {
-		v = coerce(in)
-	} else if m.Concrete || m.parent != nil || ok {
-		if def != nil {
-			v = fallback
+	if ok && in.v.IsNull() && def != nil && !fallback.IsNull() && fallback.IsKnown() {
+		if nullable {
+			m.add("TFCK_OVERRIDE_DEFAULT", "warning", "Explicit null overrides the declared default", in.r, def.Expr.Range())
 		} else {
+			m.add("TFCK_NULL_DEFAULT", "warning", "Explicit null selects the declared default", in.r, def.Expr.Range())
+		}
+	}
+	if ok || m.Concrete || m.parent != nil {
+		switch {
+		case useDefault(ok, ok && in.v.IsNull(), nullable, def != nil):
+			v = fallback
+		case ok:
+			v = coerce(in)
+		default:
 			m.add("TFCK_REQUIRED", "error", "Missing required input", b.DefRange)
 		}
+	}
+	if !nullable && !v.IsKnown() && v.Type() != cty.DynamicPseudoType {
+		raw, marks := v.Unmark()
+		v = raw.RefineNotNull().WithMarks(marks)
 	}
 	for _, mark := range []string{"sensitive", "ephemeral"} {
 		if flag(mark, false) {

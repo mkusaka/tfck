@@ -1,10 +1,11 @@
 package analysis
 
 import (
+	"strings"
+
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
-	"strings"
 )
 
 // Follow only key-preserving projections. A wrong source location is worse than
@@ -110,63 +111,60 @@ func (m *module) origin(e hcl.Expression, scope bindings) (hcl.Range, []hcl.Rang
 	}
 	return cur.Range(), via, true
 }
-func (m *module) checkBounds(resource, k string, e hcl.Expression, scope bindings) {
-	name, field, via := m.projection(e)
-	d := m.items["var."+name]
-	if d == nil || d.block == nil || len(m.inputs) > 0 {
+
+// checkBounds follows a projected map field through alltrue validations.
+// Each comprehension may bind the same field under a different local name.
+func (m *module) checkBounds(resource, k string, e hcl.Expression, _ bindings) {
+	if m.Concrete || m.parent != nil || m.Provider == nil {
 		return
 	}
+	rules := m.Provider.Constraints(resource, k)
+	if len(rules) == 0 || !strings.HasPrefix(attrPath(e), "each.value.") {
+		return
+	}
+	name, field, via := m.projection(e)
+	if _, set := m.inputs[name]; set {
+		return
+	}
+	d := m.items["var."+name]
+	if d == nil || d.block == nil || !d.done || d.val.IsKnown() || !d.val.Type().IsMapType() {
+		return
+	}
+	typ := d.val.Type().ElementType()
+	for part := range strings.SplitSeq(field, ".") {
+		if !typ.IsObjectType() || !typ.HasAttribute(part) {
+			return
+		}
+		typ = typ.AttributeType(part)
+	}
+	if typ != cty.Number && typ != cty.String {
+		return
+	}
+	domain := newDomain("")
 	for _, b := range blocks(d.block.Body, "validation") {
 		a := attributes(b.Body)["condition"]
 		if a == nil {
-			continue
+			return
 		}
 		call, ok := a.Expr.(*hclsyntax.FunctionCallExpr)
-		if !ok || call.Name != "alltrue" || len(call.Args) != 1 {
-			continue
+		if !ok || call.Name != "alltrue" || call.ExpandFinal || len(call.Args) != 1 {
+			return
 		}
 		f, ok := call.Args[0].(*hclsyntax.ForExpr)
-		if !ok || f.CondExpr != nil {
-			continue
+		if !ok || f.CondExpr != nil || f.KeyExpr != nil {
+			return
 		}
 		src := f.CollExpr
-		if values, ok := src.(*hclsyntax.FunctionCallExpr); ok && values.Name == "values" && len(values.Args) == 1 {
+		if values, ok := src.(*hclsyntax.FunctionCallExpr); ok && values.Name == "values" && !values.ExpandFinal && len(values.Args) == 1 {
 			src = values.Args[0]
 		}
 		if attrPath(src) != "var."+name {
-			continue
+			return
 		}
-		var inspect func(hclsyntax.Expression)
-		inspect = func(x hclsyntax.Expression) {
-			op, ok := x.(*hclsyntax.BinaryOpExpr)
-			if !ok {
-				return
-			}
-			if op.Op == hclsyntax.OpLogicalAnd {
-				inspect(op.LHS)
-				inspect(op.RHS)
-				return
-			}
-			if attrPath(op.LHS) != f.ValVar+"."+field {
-				return
-			}
-			val, ds := op.RHS.Value(nil)
-			if ds.HasErrors() || !val.IsKnown() || val.IsNull() || val.Type() != cty.Number {
-				return
-			}
-			n, acc := val.AsBigFloat().Int64()
-			if acc != 0 {
-				return
-			}
-			for _, c := range m.Provider.Constraints(resource, k) {
-				if c.Kind != "integer_range" {
-					continue
-				}
-				if op.Op == hclsyntax.OpLessThanOrEqual && n > c.Max || op.Op == hclsyntax.OpGreaterThanOrEqual && n < c.Min {
-					m.add("TFCK_RANGE", "warning", "Validation bound extends beyond provider range", op.Range(), append(via, e.Range())...)
-				}
-			}
+		domain.path = f.ValVar + "." + field
+		if !domain.intersect(f.ValExpr, typ) {
+			return
 		}
-		inspect(f.ValExpr)
 	}
+	m.compareDomain(domain, rules, append(via, e.Range())...)
 }

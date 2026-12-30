@@ -202,11 +202,16 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			continue
 		}
 		a := attrs[k]
+		if !identifier(k) {
+			m.add("TFCK_NAME", "error", "Invalid resource attribute identifier", a.NameRange)
+			continue
+		}
 		v := m.eval(a.Expr, scope)
 		if m.Trace {
 			m.report.Nodes = append(m.report.Nodes, m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps)))
 		}
 		vals[k] = v
+		m.refine(name, k, a.Expr)
 		if m.possible > 0 {
 			m.checkBounds(name, k, a.Expr, scope)
 		}

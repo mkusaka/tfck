@@ -33,7 +33,7 @@ The magodo client handles plugin startup, schema and identity discovery. A raw p
 - `go test ./internal/provider` includes boundary, property, nested wire shape and enumeration tests.
 - `go test ./internal/provider -fuzz '^FuzzConstraint$' -fuzztime=20s` exercises numeric conversion.
 - `bash internal/provider/mutate.sh` applies Go overlays to production comparisons and requires each mutant to fail a named test. Build failures are rejected.
-- `bash internal/provider/prove.sh` runs Gobra on annotated production functions from range.go. It checks inclusive bounds and interval classification under the stated count invariant. JSON decoding, cty, count construction and external plugins are outside this proof.
+- `bash internal/provider/prove.sh` runs Gobra on annotated production functions in range.go and the analyzer’s default_policy.go. It checks input default selection, inclusive bounds and interval classification under the stated count invariant. JSON decoding, cty, count construction and external plugins are outside this proof.
 - `bash internal/provider/integration.sh` requires network access and plugin sockets.
 - `go test ./internal/provider -bench BenchmarkValidate -benchmem` measures repeated offline checks without schema I/O.
 
@@ -50,3 +50,18 @@ Sensitive and write-only schema fields receive a `sensitive` cty mark on resourc
 The initial offline pass scanned every field, including absent optional fields. The registry now indexes fields with a presence requirement once, then checks supplied values and that index. A short Linux amd64 run of BenchmarkValidate on the two-argument SQS fixture measured 5.12 µs before this change and 2.79 µs after, both at 56 B and two allocations per operation. These single 100 ms samples on a shared machine are exploratory. Repeat with longer samples on a stable runner before drawing conclusions about latency.
 
 The official provider server and the client each register protobuf descriptors under the same names. Linking both into one Go test binary caused an initialization panic. The integration test now builds a separate fixture executable. Offline tests use typed protocol adapters and decode cty MessagePack with tftypes, including typed null and unknown values. This checks serialization independently of the plugin handshake.
+
+## Proof reproducibility
+
+The verifier image is pinned by its manifest digest from [the upstream build](https://github.com/viperproject/gobra/actions/runs/50107929674). To use the same binaries without Docker, set `GOBRA_JAR` and `Z3_EXE` to absolute locations for the trusted Gobra assembly and Z3 4.16.0, then run `bash internal/provider/prove.sh` with Java 21. The script extracts the annotations from Go and requires the verifier to report zero errors.
+
+| Function | Verified contract | Assumptions |
+| --- | --- | --- |
+| `useDefault` | Omission selects a declared default. Explicit null selects it only on a non-nullable input. A supplied non-null value always wins. | The caller distinguishes a supplied null from an unknown value |
+| `inRange` | Both endpoints are included | Signed 64-bit arguments |
+| `cardinality` | Classifies exactly-one and at-least-one counts as definite error, deferred or valid | Non-negative ordered count interval |
+| `conditionalPresence` | Classifies conflicts and conditional requirements for a subject and its peers | Definite presence implies possible presence, peer count interval is ordered and non-negative |
+
+The interval tests independently enumerate concrete outcomes on small domains. They complement the proofs by checking how the predicates correspond to concrete valid and invalid combinations. The mutation suite perturbs both range endpoints, the range conjunction, three count comparisons and each of the four input default flags. The default test enumerates all sixteen combinations, including both values of the null flag for an omitted argument.
+
+The local Java 21 verification run against the pinned assembly and Z3 4.16.0 reported zero errors for all four functions. The first attempt exposed a Gobra keyword collision in the Go parameter name `low`. Renaming the interval parameters to `lower` and `upper` kept the verifier input aligned with production. After the rename, all ten mutations were killed and the provider unit tests passed.

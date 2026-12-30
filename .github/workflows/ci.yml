@@ -46,6 +46,8 @@ jobs:
           terraform_wrapper: false
       - run: TFCK_TERRAFORM=terraform go test -count=1 -run '^TestTerraformDifferential$' ./internal/builtin
       - run: go test -run '^$' -bench . -benchmem -benchtime=200ms ./internal/...
+      - run: python3 scripts/nullability.py
+      - run: python3 scripts/lsp_queue.py
       - run: bash scripts/performance.sh
   proof:
     runs-on: ubuntu-latest

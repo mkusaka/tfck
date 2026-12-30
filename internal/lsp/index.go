@@ -8,7 +8,6 @@ import (
 	"unicode"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/query"
@@ -21,11 +20,13 @@ type symbol struct {
 	decl       bool
 	expr       hcl.Expression
 	typ        cty.Type
+	contract   *contract
 }
 type index struct {
 	*document
-	symbols []symbol
-	scopes  []*hclsyntax.Block
+	symbols      []symbol
+	scopes       []*hclsyntax.Block
+	declarations map[string]*symbol
 }
 type snapshot = query.Snapshot[string, any]
 
@@ -45,7 +46,7 @@ func newSnapshot() *snapshot {
 				names = nil
 			}
 			all := &symbols{files: make(map[string]*index, len(names)), names: names}
-			estimate := 0
+
 			for _, name := range names {
 				v, err := read(parseKey + name)
 				if err != nil {
@@ -53,17 +54,7 @@ func newSnapshot() *snapshot {
 				}
 				idx := v.(*index)
 				all.files[name] = idx
-				estimate += len(idx.symbols)
-			}
-			all.declarations = make(map[string]*symbol, estimate)
-			for _, name := range names {
-				idx := all.files[name]
-				for i := range idx.symbols {
-					decl := &idx.symbols[i]
-					if decl.decl {
-						all.declarations[decl.name] = decl
-					}
-				}
+
 			}
 			return all, nil
 		}
@@ -93,7 +84,7 @@ func parse(d *document) *index {
 		switch b.Type {
 		case "locals":
 			for _, a := range b.Body.Attributes {
-				idx.symbols = append(idx.symbols, symbol{"local." + a.Name, a.NameRange.Start.Byte, a.NameRange.End.Byte, true, a.Expr, cty.NilType})
+				idx.symbols = append(idx.symbols, symbol{name: "local." + a.Name, start: a.NameRange.Start.Byte, end: a.NameRange.End.Byte, decl: true, expr: a.Expr})
 			}
 			continue
 		case "variable":
@@ -112,7 +103,7 @@ func parse(d *document) *index {
 		default:
 			continue
 		}
-		if len(b.Labels) != n+1 {
+		if len(b.Labels) != n+1 || !hclsyntax.ValidIdentifier(b.Labels[n]) || !hclsyntax.ValidIdentifier(b.Labels[0]) {
 			continue
 		}
 		label := b.LabelRanges[n]
@@ -123,14 +114,7 @@ func parse(d *document) *index {
 		}
 		s := symbol{name: prefix + b.Labels[n], start: a, end: z, decl: true}
 		if b.Type == "variable" {
-			if t := b.Body.Attributes["type"]; t != nil {
-				if typ, _, diags := typeexpr.TypeConstraintWithDefaults(t.Expr); !diags.HasErrors() {
-					s.typ = typ.WithoutOptionalAttributesDeep()
-				}
-			}
-			if val := b.Body.Attributes["default"]; val != nil {
-				s.expr = val.Expr
-			}
+			variable(b, &s)
 		}
 		if b.Type == "output" && b.Body.Attributes["value"] != nil {
 			s.expr = b.Body.Attributes["value"].Expr
@@ -166,14 +150,41 @@ func parse(d *document) *index {
 		return nil
 	})
 	slices.SortFunc(idx.symbols, func(a, b symbol) int { return a.start - b.start })
+	idx.declarations = make(map[string]*symbol)
+	for i := range idx.symbols {
+		decl := &idx.symbols[i]
+		if decl.decl {
+			idx.declarations[decl.name] = decl
+		}
+	}
 	return idx
 }
 
 type symbols struct {
-	files        map[string]*index
-	names        []string
-	declarations map[string]*symbol
+	files map[string]*index
+	names []string
 }
+
+// Keep declaration maps on file indexes. An edit to a small document
+// should not copy a whole module's declaration table on every keystroke.
+func (s *symbols) lookup(name string) (*symbol, bool) {
+	for _, file := range slices.Backward(s.names) {
+		if decl := s.files[file].declarations[name]; decl != nil {
+			return decl, true
+		}
+	}
+	return nil, false
+}
+func (s *symbols) addresses(yield func(string) bool) {
+	for _, file := range s.names {
+		for name := range s.files[file].declarations {
+			if !yield(name) {
+				return
+			}
+		}
+	}
+}
+
 type module struct {
 	*symbols
 	ctx    context.Context
@@ -199,7 +210,7 @@ func (m *module) value(name string) cty.Value {
 		return v
 	}
 	m.values[name] = cty.DynamicVal
-	s, ok := m.declarations[name]
+	s, ok := m.lookup(name)
 	if !ok {
 		return cty.DynamicVal
 	}
@@ -226,6 +237,38 @@ func (m *module) evaluate(e hcl.Expression) cty.Value {
 	v, d := e.Value(ctx)
 	if d.HasErrors() || v == cty.NilVal {
 		return cty.DynamicVal
+	}
+	// An unknown collection has no concrete iteration count. Type-check the
+	// projection once using the declared element and key types.
+	if f, ok := e.(*hclsyntax.ForExpr); ok && !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
+		source, ds := f.CollExpr.Value(ctx)
+		if ds.HasErrors() || !source.Type().IsCollectionType() {
+			return v
+		}
+		inner := ctx.NewChild()
+		inner.Variables = map[string]cty.Value{f.ValVar: cty.UnknownVal(source.Type().ElementType())}
+		if f.KeyVar != "" {
+			key := cty.String
+			if source.Type().IsListType() {
+				key = cty.Number
+			}
+			if source.Type().IsSetType() {
+				key = source.Type().ElementType()
+			}
+			inner.Variables[f.KeyVar] = cty.UnknownVal(key)
+		}
+		item, ds := f.ValExpr.Value(inner)
+		if ds.HasErrors() {
+			return v
+		}
+		elem := item.Type()
+		if f.Group {
+			elem = cty.List(elem)
+		}
+		if f.KeyExpr != nil {
+			return cty.UnknownVal(cty.Map(elem))
+		}
+		return cty.UnknownVal(cty.List(elem))
 	}
 	return v
 }
@@ -293,7 +336,7 @@ func (m *module) completion(idx *index, pos int) any {
 		for k := range builtin.Functions("") {
 			candidates[k] = true
 		}
-		for k := range m.declarations {
+		for k := range m.addresses {
 			r, _, _ := strings.Cut(k, ".")
 			candidates[r] = true
 		}
@@ -303,7 +346,7 @@ func (m *module) completion(idx *index, pos int) any {
 	} else {
 		i := strings.LastIndexByte(prefix, '.')
 		root, partial = prefix[:i], prefix[i+1:]
-		for k := range m.declarations {
+		for k := range m.addresses {
 			if tail, ok := strings.CutPrefix(k, root+"."); ok {
 				part, _, _ := strings.Cut(tail, ".")
 				candidates[part] = true
@@ -312,6 +355,9 @@ func (m *module) completion(idx *index, pos int) any {
 		t := m.describe(idx, pos, root)
 		if t.IsObjectType() {
 			for n := range t.AttributeTypes() {
+				if !hclsyntax.ValidIdentifier(n) {
+					continue
+				}
 				candidates[n] = true
 			}
 		}
@@ -319,7 +365,13 @@ func (m *module) completion(idx *index, pos int) any {
 	result := []object{}
 	for _, name := range slices.Sorted(maps.Keys(candidates)) {
 		if strings.HasPrefix(name, partial) {
-			result = append(result, object{"label": name})
+			item := object{"label": name}
+			if ok {
+				if detail := m.metadata(root + "." + name); detail != "" {
+					item["detail"] = detail
+				}
+			}
+			result = append(result, item)
 		}
 	}
 	return result

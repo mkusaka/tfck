@@ -471,14 +471,18 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 		}
 		if target.decl && target.expr != nil || strings.HasPrefix(path, "local.") || strings.HasPrefix(path, "var.") || strings.HasPrefix(path, "each.") {
 			t := m.describe(idx, pos, path)
-			return object{"range": idx.extent(a, b), "contents": object{"kind": "plaintext", "value": path + " : " + t.FriendlyName()}}, 0
+			value := path + " : " + t.FriendlyName()
+			if detail := m.metadata(path); detail != "" {
+				value += "\n" + detail
+			}
+			return object{"range": idx.extent(a, b), "contents": object{"kind": "plaintext", "value": value}}, 0
 		}
 		return nil, 0
 	}
 	if target.name == "" {
 		return nil, 0
 	}
-	if _, ok := m.declarations[target.name]; !ok {
+	if _, ok := m.lookup(target.name); !ok {
 		return nil, 0
 	}
 	if method == "textDocument/prepareRename" {
@@ -486,7 +490,7 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 	}
 	if method == "textDocument/rename" {
 		next := target.name[:strings.LastIndexByte(target.name, '.')+1] + p.NewName
-		if _, exists := m.declarations[next]; !hclsyntax.ValidIdentifier(p.NewName) || exists && next != target.name {
+		if _, exists := m.lookup(next); !hclsyntax.ValidIdentifier(p.NewName) || exists && next != target.name {
 			return nil, -32602
 		}
 	}

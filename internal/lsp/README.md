@@ -23,3 +23,11 @@ On a shared Linux amd64 worker with Go 1.25.6, an initial single-worker run reac
 A second 30-sample run with two Go workers measured 2255 ms cold p95, 32 ms edit-to-hover p95 and 40.3 MiB peak RSS. Full diagnostics took 1498 ms p95 before the analyzer syntax cache was connected. Changing CPU allocation and shared host load prevent attributing these differences to code changes alone. Repeat on the reference CI runner and real modules for release decisions.
 
 A separate one-worker in-process benchmark with 100 files measured 142 microseconds per edit. Verified query hits allocated zero bytes and took about 79 ns per lookup.
+
+The subsequent syntax-cache run exposed a remaining cost in rebuilding a whole-module declaration map on each edit. File indexes now retain their own declaration maps. The module query links these immutable indexes, and an individual hover looks up only the requested names. With two workers, the next 30-sample run measured 1051 ms cold p95, 23.8 ms edit-to-hover p95, 208 ms full diagnostics p95 and 43 MiB peak RSS. The full diagnostics path still exceeds 100 ms on this host.
+
+## Nulls, optional attributes and fallback diagnostics
+
+Hover and completion details describe variable contracts independently of their display type. For a variable with a non-null default, `nullable = false` makes an explicit null select the default. A nullable variable accepts an explicit null even when its default is non-null. For object members, `optional(T)` without a non-null default allows a null result. With `optional(T, default)` and a non-null default, both omission and explicit null select that default when the parent object exists. Nullability of the parent remains independent. Hints do not print default values.
+
+A successful `try` argument can return null. In that case the later arguments are unused. Run `python3 scripts/lsp_queue.py` for real stdio diagnostics and hover checks. Run `python3 scripts/nullability.py` with Terraform on PATH or set `TFCK_TERRAFORM` to compare the concrete behavior with Terraform console and validate on isolated, provider-free inputs.

@@ -5,38 +5,38 @@ func inRange(n, min, max int64) (result bool) {
 	return n >= min && n <= max
 }
 
-// @ requires 0 <= low && low <= high
-// @ ensures bad == (high < 1 || (exact && low > 1))
-// @ ensures !bad ==> (maybe == (low == 0 || (exact && high > 1)))
+// @ requires 0 <= lower && lower <= upper
+// @ ensures bad == (upper < 1 || (exact && lower > 1))
+// @ ensures !bad ==> (maybe == (lower == 0 || (exact && upper > 1)))
 // @ ensures !(bad && maybe)
-func cardinality(low, high int, exact bool) (bad, maybe bool) {
-	if high == 0 || (exact && low >= 2) {
+func cardinality(lower, upper int, exact bool) (bad, maybe bool) {
+	if upper == 0 || (exact && lower >= 2) {
 		return true, false
 	}
-	return false, low < 1 || (exact && high >= 2)
+	return false, lower < 1 || (exact && upper >= 2)
 }
 
-// @ requires always ==> possible
-// @ requires 0 <= low && low <= high
-// @ ensures bad == (low > 0 && ((requireSubject && !possible) || (!requireSubject && always)))
-// @ ensures maybe == (!bad && high > 0 && ((requireSubject && !always) || (!requireSubject && possible)))
+// @ requires definite ==> possible
+// @ requires 0 <= lower && lower <= upper
+// @ ensures bad == (lower > 0 && ((requireSubject && !possible) || (!requireSubject && definite)))
+// @ ensures maybe == (!bad && upper > 0 && ((requireSubject && !definite) || (!requireSubject && possible)))
 // @ ensures !(bad && maybe)
-func conditionalPresence(always, possible bool, low, high int, requireSubject bool) (bad, maybe bool) {
-	if high == 0 {
+func conditionalPresence(definite, possible bool, lower, upper int, requireSubject bool) (bad, maybe bool) {
+	if upper == 0 {
 		return false, false
 	}
 	if requireSubject {
-		if always {
+		if definite {
 			return false, false
 		}
-		if low > 0 && !possible {
+		if lower > 0 && !possible {
 			return true, false
 		}
 	} else {
 		if !possible {
 			return false, false
 		}
-		if low > 0 && always {
+		if lower > 0 && definite {
 			return true, false
 		}
 	}

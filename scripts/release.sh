@@ -3,7 +3,8 @@
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")/.."
-targets=${TARGETS:-"linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"}
+platforms="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
+targets=${TARGETS:-"$platforms"}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p dist "$stage/files"
@@ -16,12 +17,14 @@ notices="$stage/files/THIRD_PARTY_NOTICES.txt"
   cat "$(go env GOROOT)/LICENSE"
 } > "$notices"
 
-# Use the transitive runtime dependencies of every target, including forks.
 for target in $targets; do
-  case "$target" in
-    linux/amd64|linux/arm64|darwin/amd64|darwin/arm64|windows/amd64|windows/arm64) ;;
-    *) echo 'Unknown release target' >&2; exit 1 ;;
-  esac
+  if [[ " $platforms " != *" $target "* ]]; then
+    echo 'Unknown release target' >&2
+    exit 1
+  fi
+done
+# Use the same notices for standalone builds and the complete release matrix.
+for target in $platforms; do
   GOOS=${target%/*} GOARCH=${target#*/} go list -mod=readonly -deps -f \
     '{{with .Module}}{{if not .Main}}{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}} {{.Replace.Dir}}{{else}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}{{end}}' ./cmd/tfck
 done | LC_ALL=C sort -u > "$stage/modules"
