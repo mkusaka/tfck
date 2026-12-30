@@ -77,6 +77,11 @@ func (all projects) closeFile(s *stream, path string) (*document, buffer) {
 	d := w.docs[name]
 	delete(w.open, name)
 	delete(w.docs, name)
+	if s.history != nil {
+		s.mu.Lock()
+		delete(s.history, b.uri)
+		s.mu.Unlock()
+	}
 	s.send(object{"method": "textDocument/publishDiagnostics", "params": object{"uri": b.uri, "diagnostics": []object{}}})
 	if len(w.open) == 0 {
 		delete(all, dir)
