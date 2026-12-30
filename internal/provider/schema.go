@@ -353,7 +353,13 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 			}
 		}
 		if len(*ds) > start && group.UnknownCount && !slices.ContainsFunc(group.Instances, func(i BlockInstance) bool { return !i.Sample }) {
-			ds.possibleSince(start)
+			for i := start; i < len(*ds); i++ {
+				d := &(*ds)[i]
+				// A group cardinality error applies even if no representative exists.
+				if d.Attribute != path || d.Code != "TFCK-V005" {
+					d.Possible = true
+				}
+			}
 		}
 	}
 	for _, name := range b.required {
@@ -481,10 +487,10 @@ func (f field) coerceBlocks(path string, group BlockGroup, ds *diagnostics, unkn
 			}
 		}
 	}
-	switch {
-	case !group.UnknownCount && upper < minItems || maxItems != 0 && lower > maxItems:
+	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, group.UnknownCount); {
+	case fail:
 		ds.fail("TFCK-V005", path, "Incorrect number of provider blocks.")
-	case lower < minItems || maxItems != 0 && (group.UnknownCount || upper > maxItems):
+	case deferCheck:
 		ds.deferCheck(path)
 	}
 	if len(group.Instances) == 0 && group.UnknownCount {

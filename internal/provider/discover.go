@@ -112,14 +112,15 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 }
 
 func verifiedProvider(dir, name string, hashes []string) (string, error) {
-	if !slices.ContainsFunc(hashes, func(h string) bool { return strings.HasPrefix(h, "h1:") }) {
-		return "", errors.New("lockfile has no h1 package hash" + initProvider)
+	hasH1 := slices.ContainsFunc(hashes, func(h string) bool { return strings.HasPrefix(h, "h1:") })
+	if !hasH1 {
+		return "", errors.New(noPackageHash + initProvider)
 	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("installed package is missing for this platform" + initProvider)
 	}
-	unreadable := errors.New("cannot verify installed package" + initProvider)
+	unreadable := errors.New(unreadablePackage + initProvider)
 	if err != nil {
 		return "", unreadable
 	}
@@ -153,14 +154,8 @@ func verifiedProvider(dir, name string, hashes []string) (string, error) {
 	hash, err := dirhash.Hash1(slices.Collect(maps.Keys(files)), func(file string) (io.ReadCloser, error) {
 		return os.Open(files[file])
 	})
-	if err != nil {
-		return "", unreadable
-	}
-	if !slices.Contains(hashes, hash) {
-		return "", errors.New("installed package does not match any locked h1 hash" + initProvider)
-	}
-	if len(binaries) != 1 {
-		return "", errors.New("installed package does not contain exactly one matching executable" + initProvider)
+	if reason := providerPackageFailure(hasH1, slices.Contains(hashes, hash), len(binaries) == 1, err == nil); reason != "" {
+		return "", errors.New(reason + initProvider)
 	}
 	return binaries[0], nil
 }
