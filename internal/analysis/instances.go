@@ -13,6 +13,7 @@ import (
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	a := attributes(b.Body)
+	m.dependsOn(a)
 	instance := 0
 	one := func(scope bindings) cty.Value {
 		if len(scope) > 0 {
@@ -36,16 +37,16 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		if b.Type == "module" {
-			args := map[string]input{}
-			for _, k := range sorted(a) {
-				switch k {
-				case "source", "version", "providers", "for_each", "count", "depends_on":
-					continue
-				}
-				e := a[k].Expr
-				args[k] = input{m.eval(e, scope), e.Range(), e}
+			call := m.calls[b.Labels[0]]
+			child := m.child(b, a, scope)
+			if child == nil {
+				call.unavailable = append(call.unavailable, scope)
+				return cty.DynamicVal
 			}
-			return m.child(b, a, args)
+			index := len(call.instances)
+			call.instances = append(call.instances, child)
+			m.children = append(m.children, child)
+			return cty.NumberIntVal(int64(index))
 		}
 		return m.resource(key, b, a, scope, instance)
 	}
@@ -78,10 +79,17 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			if deferred {
 				m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
 			}
+			m.current.virtual = true
 			m.possible++
 			sample := at(cty.UnknownVal(cty.Number).RefineNotNull())
 			m.possible--
-			return cty.UnknownVal(cty.List(sample.Type()))
+			result := cty.UnknownVal(cty.List(sample.Type()))
+			if lower, _ := v.Range().NumberLowerBound(); lower.IsKnown() {
+				if n, acc := lower.AsBigFloat().Int64(); acc == 0 && n > 0 && n <= int64(m.budget) {
+					result = result.Refine().CollectionLengthLowerBound(int(n)).NewValue()
+				}
+			}
+			return result
 		}
 		size, acc := v.AsBigFloat().Int64()
 		if acc != 0 || size < 0 {
@@ -150,6 +158,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if t.IsCollectionType() {
 			item = cty.UnknownVal(t.ElementType())
 		}
+		m.current.virtual = true
 		m.possible++
 		key := cty.UnknownVal(cty.String).RefineNotNull()
 		if t.IsSetType() {

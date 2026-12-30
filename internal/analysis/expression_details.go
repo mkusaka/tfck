@@ -13,10 +13,18 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 )
 
-func (s *session) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, ds hcl.Diagnostics) {
+func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, ds hcl.Diagnostics) {
 	for _, d := range ds {
 		if d.Severity != hcl.DiagError {
 			continue
+		}
+		if d.Summary == "Inconsistent conditional result types" {
+			if cond, ok := d.Expression.(*hclsyntax.ConditionalExpr); ok {
+				if retry, relaxed := m.conditionalInstanceDiags(cond, d.EvalContext); relaxed {
+					m.evalDiags(expr, ctx, result, retry)
+					continue
+				}
+			}
 		}
 		var msg string
 		var details provider.Details
@@ -28,8 +36,124 @@ func (s *session) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result ct
 				details = typeDetails(expr, d)
 			}
 		}
-		s.hclDiagnostic(d, msg, details)
+		m.hclDiagnostic(d, msg, details)
 	}
+}
+
+// The representative type is useful for checking an instance, but cannot
+// establish a conditional type mismatch that depends on the instance existing.
+func (m *module) conditionalInstanceDiags(cond *hclsyntax.ConditionalExpr, ctx *hcl.EvalContext) (hcl.Diagnostics, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	walk := expansionWalkBudget
+	inner := m.withoutOptionalInstances(ctx, &walk, map[*decl]cty.Value{}, cond.TrueResult, cond.FalseResult)
+	if inner == ctx {
+		return nil, false
+	}
+	_, ds := cond.Value(inner)
+	for _, d := range ds {
+		if d.Summary == "Inconsistent conditional result types" && d.Context != nil && *d.Context == cond.Range() {
+			return nil, false
+		}
+	}
+	return ds, true
+}
+
+func (m *module) withoutOptionalInstances(ctx *hcl.EvalContext, walk *expansionWalk, locals map[*decl]cty.Value, exprs ...hcl.Expression) *hcl.EvalContext {
+	inner := ctx.NewChild()
+	inner.Variables = bindings{}
+	for _, expr := range exprs {
+		var projected map[hcl.Range]hcl.Traversal
+		for _, tr := range expr.Variables() {
+			if !walk.step() {
+				return ctx
+			}
+			d := m.items[referenceKey(tr)]
+			root, base := tr.RootName(), 2
+			if d == nil || !d.virtual && (root != "local" || !d.done || d.invalid || d.expr == nil) {
+				continue
+			}
+			if root == "data" || root == "ephemeral" {
+				base = 3
+			}
+			path := tr[base:]
+			if root != "local" {
+				if len(path) == 0 {
+					if projected == nil {
+						projected = indexedTraversals(expr)
+					}
+					path = projected[tr.SourceRange()]
+				}
+				if len(path) == 0 {
+					continue
+				}
+			}
+			v := inner.Variables[root]
+			for c := ctx; v == cty.NilVal && c != nil; c = c.Parent() {
+				v = c.Variables[root]
+			}
+			var replace func(cty.Value, hcl.Traversal) cty.Value
+			replace = func(v cty.Value, steps hcl.Traversal) cty.Value {
+				if len(steps) > 0 {
+					name := traversalName(steps[0])
+					if v == cty.NilVal || !v.IsKnown() || v.IsNull() || !v.Type().IsObjectType() || !v.Type().HasAttribute(name) {
+						return v
+					}
+					u, marks := v.Unmark()
+					attrs := u.AsValueMap()
+					attrs[name] = replace(attrs[name], steps[1:])
+					return cty.ObjectVal(attrs).WithMarks(marks)
+				}
+				if root == "local" {
+					if !v.RawEquals(d.val) {
+						return v
+					}
+					alt, seen := locals[d]
+					if !seen {
+						locals[d] = cty.NilVal
+						// The local is already resolved; this replay is only a type check.
+						prev := m.current
+						m.current = nil
+						local := m.context(d.expr, nil)
+						m.current = prev
+						if adjusted := m.withoutOptionalInstances(local, walk, locals, d.expr); adjusted != local {
+							alt = diagnosticValue(d.expr, adjusted)
+							locals[d] = alt
+						}
+					}
+					if alt != cty.NilVal {
+						return alt
+					}
+					return v
+				}
+				t := v.Type()
+				if t.IsListType() {
+					ix, ok := path[0].(hcl.TraverseIndex)
+					if !ok {
+						return v
+					}
+					if nonnegativeInteger(ix.Key) {
+						u, _ := v.Unmark()
+						if i, acc := ix.Key.AsBigFloat().Int64(); acc == 0 && i < int64(u.Range().LengthLowerBound()) {
+							return v
+						}
+					}
+				} else if !t.IsMapType() {
+					return v
+				}
+				_, marks := v.UnmarkDeep()
+				return cty.DynamicVal.WithMarks(marks)
+			}
+			if relaxed := replace(v, tr[1:base]); !v.RawEquals(relaxed) {
+				inner.Variables[root] = relaxed
+			}
+		}
+	}
+	if len(inner.Variables) == 0 {
+		return ctx
+	}
+	return inner
 }
 
 // HCL drops a collection's outer marks when binding comprehension variables.

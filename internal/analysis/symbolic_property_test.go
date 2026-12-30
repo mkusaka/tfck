@@ -23,6 +23,7 @@ const propertyChild = `variable "label" {
   nullable = false
 }
 output "label" { value = upper(var.label) }
+output "independent" { value = "feedback" }
 `
 
 const propertyInputs = `variable "items" {
@@ -79,12 +80,14 @@ type propertyModule struct {
 	strict       bool
 }
 
-func (m propertyModule) valid() bool { return m.kind == "clean" || m.kind == "dead filter" }
+func (m propertyModule) valid() bool {
+	return m.kind == "clean" || m.kind == "dead filter" || m.kind == "module feedback"
+}
 
 // The non-empty samples exercise both arms, all dynamic levels and a grouped
 // duplicate key. The empty sample skips all collection-driven instances.
 func generatePropertyModule(r *rand.Rand) propertyModule {
-	kinds := []string{"clean", "clean", "clean", "dead filter", "attribute typo", "dynamic typo", "provider typo", "child typo", "count typo", "invalid count", "invalid each", "null set key", "nullable each"}
+	kinds := []string{"clean", "clean", "clean", "dead filter", "attribute typo", "dynamic typo", "provider typo", "child typo", "count typo", "invalid count", "invalid each", "null set key", "nullable each", "module feedback"}
 	kind := kinds[r.IntN(len(kinds))]
 	nullable := kind == "nullable each" || r.IntN(2) == 0
 	items := "local.alias"
@@ -128,6 +131,10 @@ func generatePropertyModule(r *rand.Rand) propertyModule {
 		tags = "var.tags"
 	}
 
+	childLabel := "var.active ? local.settings.label : var.pair[0]"
+	if kind == "module feedback" {
+		childLabel = "var.active ? module.child.independent : var.pair[0]"
+	}
 	module := propertyModule{kind: kind, strict: r.IntN(2) == 0}
 	module.source = fmt.Sprintf(propertyInputs, nullable, items, groupValue, groupFilter, r.IntN(3)) + fmt.Sprintf(`
 resource "fixture_rules" "item" {
@@ -160,11 +167,11 @@ resource "terraform_data" "tagged" {
 }
 module "child" {
   source = "./child"
-  label = var.active ? local.settings.label : var.pair[0]
+  label = %s
 }
 output "result" { value = %s }
 output "groups" { value = local.groups }
-`, each, arg, label, part, count, countArg, tags, out)
+`, each, arg, label, part, count, countArg, tags, childLabel, out)
 	word := fmt.Sprintf("item-%x", r.Uint32())
 	key := fmt.Sprintf("key_%x", r.Uint32())
 	nonempty := fmt.Sprintf(`{%s = { label = %q }, another = { label = "other", group = "common" }, filtered = { label = "skip" }}`, key, word)

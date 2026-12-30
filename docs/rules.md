@@ -9,6 +9,7 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent for these expansion checks.
 - **TFCK_NULL_META** warns in strict symbolic mode about nullable inputs used directly for expansion or potentially null elements in a plan-known string set. A possibly null set element does not defer the key check. Concrete null keys still fail in both profiles.
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
+- A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
 
 ## Dynamic blocks
 
@@ -88,6 +89,8 @@ The oracle also accepts `nullable` written as a convertible constant string. Wit
 
 ## Module call sites
 
+Reading an output pulls in the inputs and declarations that output uses. A caller can feed an independent output back into another input without creating a cycle. `count`, `for_each`, and `depends_on` apply to the whole call. tfck still reports **TFCK_CYCLE** for a circular value or ordering dependency and checks declarations that no output references.
+
 A successfully analyzed single module call exports its declared outputs as attributes. For a declared output named `owner`, a caller's `try(module.worker.owner, "unknown")` returns the output even when the value is null. Likewise, `can(module.worker.owner)` cannot distinguish a null output from a populated one. These warnings refer to the caller. Warnings for fallback logic in the child still refer to its own expressions.
 
 The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
@@ -99,5 +102,5 @@ Output existence and value precision are independent. For unknown input objects,
 - A failed single-input validation points to the actual assignment and links the condition. A condition using other inputs stays at the condition.
 - If a configured input disappears while editing, the editor emits `TFCK_INPUT_UNAVAILABLE` and preserves symbolic findings. The CLI returns exit 2 for a missing explicit input.
 - A resource, data source, or ephemeral resource uses the local name and optional alias from `provider`, or the name before the first underscore in its type. Each module maps local names through `required_providers` (otherwise `hashicorp/NAME`), and a module call can remap configurations with `providers`. Terraform's built-in provider is `terraform.io/builtin/terraform`.
-- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. tfck does not check against a schema known to belong to a different source, even if it exports the same type.
+- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.

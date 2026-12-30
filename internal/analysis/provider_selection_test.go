@@ -66,6 +66,17 @@ resource "sample_item" "test" {
  source = "./child"
  providers = { sample = preview.selected }
 }`, child: `resource "sample_item" "test" { preview = true }`},
+		{name: "remap before a feedback output is demanded", schemas: stable + "," + preview, config: `module "child" {
+ source = "./child"
+ providers = { sample = preview.selected }
+ feedback = module.child.independent
+}
+locals { early = module.child.used }
+`, child: `variable "feedback" { type = bool }
+resource "sample_item" "test" { preview = true }
+output "independent" { value = sample_item.test.preview }
+output "used" { value = var.feedback }
+`},
 		{name: "data and ephemeral categories", schemas: stable + "," + preview, config: `data "sample_item" "test" {
  provider = preview.selected
  preview = true
@@ -105,6 +116,22 @@ locals { selected = ephemeral.sample_item.test.preview }
 				t.Fatalf("unexpected finding: %+v", d)
 			}
 		})
+	}
+}
+
+func TestEphemeralExpansionKeepsMark(t *testing.T) {
+	for _, meta := range []string{"count = var.pick ? 1 : 0", "for_each = var.items"} {
+		opt := snapshot(t, `variable "pick" { type = bool }
+variable "items" { type = map(string) }
+ephemeral "sample_item" "test" {
+ `+meta+`
+}
+`)
+		opt.Query = "ephemeral.sample_item.test"
+		r := check(t, opt)
+		if r.Errors != 0 || r.Answer == nil || !r.Answer.Sensitive || r.Answer.Type != "redacted" {
+			t.Fatalf("%s: answer %+v, findings %+v", meta, r.Answer, r.Diagnostics)
+		}
 	}
 }
 
