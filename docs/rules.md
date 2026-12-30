@@ -15,6 +15,8 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
 
+Attribute repairs and `TFCK_HIDDEN_ATTRIBUTE` use the collection's exact element shape when it is known, including with custom iterators and nested dynamic blocks. They do not infer a shape from one element of a heterogeneous collection.
+
 ## Repair details
 
 Provider diagnostics name identifier-only paths such as `ingress.from_portt`, without indices, labels or values. Native HCL uses the argument name for unsupported or computed arguments, the expression (or its traceable input) for a rejected value, and a block header for missing arguments or block counts. If an RPC path cannot identify a single block, tfck uses the closest unambiguous header. JSON retains expression-level ranges for nested values.
@@ -30,7 +32,7 @@ Unsupported object attributes name the requested attribute and list up to eight 
 | Diagnostic | Safety | When an edit is available |
 | --- | --- | --- |
 | `TFCK_EXPRESSION`, `TFCK_REFERENCE` | Safe | Misspelled object attribute or declaration reference; only one identifier is replaced |
-| `TFCK-V001` | Safe | Unsupported provider argument that maps to a unique source argument, not a block type |
+| `TFCK-V001` | Safe | Unsupported provider argument at its name in native HCL, including in static or dynamic nested blocks, not a block type |
 | `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
 | `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
 | `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |

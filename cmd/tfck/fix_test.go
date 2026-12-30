@@ -203,6 +203,85 @@ output "result" { value = var.settings.nmae }
 	}
 }
 
+func TestFixProviderArgumentLocations(t *testing.T) {
+	root := t.TempDir()
+	const source = `resource "fixture_probe" "example" {
+  vaule = true
+  setting { vaule = false }
+  setting { value = true }
+  dynamic "setting" {
+    for_each = [true]
+    content { vaule = setting.value }
+  }
+}
+`
+	fixFixture(t, root, map[string]string{"main.tf": source})
+	code, out, stderr := fixOutput(root, "--schema", "testdata/acceptance/schema.json", "--format", "json", "--write")
+	if code != 0 || stderr != "" || strings.Count(out, `"code":"TFCK-V001"`) != 3 {
+		t.Fatalf("expected three precise argument fixes: exit %d, edits %s, stderr %s", code, out, stderr)
+	}
+	if got := fixRead(t, root, "main.tf"); got != strings.ReplaceAll(source, "vaule =", "value =") {
+		t.Fatalf("changed the wrong argument or block:\n%s", got)
+	}
+}
+
+func TestFixDynamicIteratorTypes(t *testing.T) {
+	root := t.TempDir()
+	const source = `variable "n" { type = map(object({ cidr = string, children = map(object({ label = string })) })) }
+resource "fixture_rules" "example" {
+  dynamic "ingress" {
+    for_each = var.n
+    labels = [ingress.value.cidrr]
+    content {
+      default_name = ingress.value.cidrr
+      dynamic "child" {
+        iterator = entry
+        for_each = ingress.value.children
+        content {
+          custom_name = entry.value.lable
+          hidden = try(entry.value.lable, "fallback")
+          outer = can(ingress.value.cidrr)
+        }
+      }
+      dynamic "child" {
+        iterator = ingress
+        for_each = ingress.value.children
+        content { shadowed = ingress.value.lable }
+      }
+      dynamic "child" {
+        iterator = var
+        for_each = ingress.value.children
+        content { shadowed_root = var.value.lable }
+      }
+      sibling = ingress.value.cidrr
+    }
+  }
+  dynamic "heterogeneous" {
+    for_each = [{ label = "first" }, { lable = "second" }]
+    content { leave_alone = can(heterogeneous.value.lable) }
+  }
+}
+resource "fixture_rules" "shadow_each" {
+  for_each = var.n
+  dynamic "child" {
+    iterator = each
+    for_each = each.value.children
+    content { shadowed_each = each.value.lable }
+  }
+}
+`
+	fixFixture(t, root, map[string]string{"main.tf": source})
+	code, out, stderr := fixOutput(root, "--format", "json", "--write")
+	if code != 0 || stderr != "" || strings.Count(out, `"code":"TFCK_EXPRESSION"`) != 7 || strings.Count(out, `"code":"TFCK_HIDDEN_ATTRIBUTE"`) != 2 {
+		t.Fatalf("expected exact dynamic iterator fixes: exit %d, edits %s, stderr %s", code, out, stderr)
+	}
+	want := strings.NewReplacer("ingress.value.cidrr", "ingress.value.cidr", "entry.value.lable", "entry.value.label",
+		"ingress.value.lable", "ingress.value.label", "var.value.lable", "var.value.label", "each.value.lable", "each.value.label").Replace(source)
+	if got := fixRead(t, root, "main.tf"); got != want {
+		t.Fatalf("incorrect iterator fixes:\n%s", got)
+	}
+}
+
 func TestFixPrivacy(t *testing.T) {
 	root := t.TempDir()
 	fixFixture(t, root, map[string]string{

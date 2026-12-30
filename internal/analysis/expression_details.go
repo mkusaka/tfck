@@ -45,7 +45,7 @@ func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty
 }
 
 func (m *module) fixedAttributeShape(expr hcl.Expression, d *hcl.Diagnostic, vars bindings, representative *hclsyntax.ForExpr) bool {
-	scope := m.bindingTypes(vars)
+	scope := m.bindingTypes(expr, vars)
 	bind := func(f *hclsyntax.ForExpr) {
 		scope = forTypes(f, m.exactType(f.CollExpr, scope, 0), scope)
 	}

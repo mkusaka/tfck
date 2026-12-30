@@ -157,7 +157,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, suppressed map[string]string) ([]*repair, error) {
 	byFile := map[string][]analysis.Diagnostic{}
 	for _, d := range report.Diagnostics {
-		file := evaluatedSite(d).File
+		file := d.Range.File
 		if configPath(file) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
 			byFile[file] = append(byFile[file], d)
 		}
@@ -185,14 +185,14 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 		var names []NameRequest
 		var safe, risky []finding
 		for _, d := range byFile[name] {
-			s, ok := index.span(evaluatedSite(d))
+			s, ok := index.span(d.Range)
 			if !ok || s.Start >= s.End {
 				continue
 			}
 			f := finding{diagnostic: d, site: s}
 			if safeName(d) {
 				safe = append(safe, f)
-				names = append(names, NameRequest{s, d.Code, d.Suggestion, d.RequestedName})
+				names = append(names, NameRequest{s, d.Code, d.Suggestion})
 			} else {
 				risky = append(risky, f)
 			}
@@ -225,13 +225,6 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 		}
 	}
 	return repairs, nil
-}
-
-func evaluatedSite(d analysis.Diagnostic) analysis.Location {
-	if d.Code == "TFCK-V001" && len(d.Related) > 0 {
-		return d.Related[0] // Actual assignment, not the value's traced origin.
-	}
-	return d.Range
 }
 
 func safeName(d analysis.Diagnostic) bool {
