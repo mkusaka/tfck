@@ -29,13 +29,48 @@ type index struct {
 }
 type snapshot = query.Snapshot[string, any]
 
+const (
+	parseKey  = "\x00parse:"
+	moduleKey = "\x00module:"
+)
+
+// All cached query values are immutable pointers. A NUL namespace keeps
+// computed keys disjoint from input filenames on every supported platform.
 func newSnapshot() *snapshot {
 	return query.New(func(ctx context.Context, k string, read query.Read[string, any]) (any, error) {
 		// Every parse query depends only on its own buffer.
-		if !strings.HasPrefix(k, "\x00parse:") {
+		if keys, ok := strings.CutPrefix(k, moduleKey); ok {
+			names := strings.Split(keys, "\x00")
+			if keys == "" {
+				names = nil
+			}
+			all := &symbols{files: make(map[string]*index, len(names)), names: names}
+			estimate := 0
+			for _, name := range names {
+				v, err := read(parseKey + name)
+				if err != nil {
+					return nil, err
+				}
+				idx := v.(*index)
+				all.files[name] = idx
+				estimate += len(idx.symbols)
+			}
+			all.declarations = make(map[string]*symbol, estimate)
+			for _, name := range names {
+				idx := all.files[name]
+				for i := range idx.symbols {
+					decl := &idx.symbols[i]
+					if decl.decl {
+						all.declarations[decl.name] = decl
+					}
+				}
+			}
+			return all, nil
+		}
+		if !strings.HasPrefix(k, parseKey) {
 			return nil, context.Canceled
 		}
-		src, err := read(strings.TrimPrefix(k, "\x00parse:"))
+		src, err := read(strings.TrimPrefix(k, parseKey))
 		if err != nil {
 			return nil, err
 		}
@@ -134,31 +169,28 @@ func parse(d *document) *index {
 	return idx
 }
 
-type module struct {
-	ctx          context.Context
+type symbols struct {
 	files        map[string]*index
 	names        []string
-	declarations map[string]symbol
-	values       map[string]cty.Value
+	declarations map[string]*symbol
+}
+type module struct {
+	*symbols
+	ctx    context.Context
+	values map[string]cty.Value
 }
 
 func loadModule(ctx context.Context, s *snapshot, names []string) (*module, error) {
-	m := &module{ctx: ctx, files: map[string]*index{}, names: names, declarations: map[string]symbol{}, values: map[string]cty.Value{}}
-	for _, name := range names {
-		p, e := s.Get(ctx, "\x00parse:"+name)
-		if e != nil {
-			return nil, e
-		}
-		idx := p.(*index)
-		m.files[name] = idx
-		for _, s := range idx.symbols {
-			if s.decl {
-				m.declarations[s.name] = s
-			}
-		}
+	v, err := s.Get(ctx, moduleKey+strings.Join(names, "\x00"))
+	if err != nil {
+		return nil, err
 	}
-	return m, nil
+	return &module{symbols: v.(*symbols), ctx: ctx, values: map[string]cty.Value{}}, nil
 }
+
+// Builtin functions are immutable. File reads are disabled in the editor.
+var editorFunctions = builtin.Scope("")
+
 func (m *module) value(name string) cty.Value {
 	if m.ctx.Err() != nil {
 		return cty.DynamicVal
@@ -190,7 +222,7 @@ func (m *module) evaluate(e hcl.Expression) cty.Value {
 			vars[root][a.Name] = m.value(root + "." + a.Name)
 		}
 	}
-	ctx := &hcl.EvalContext{Functions: builtin.Functions(""), Variables: map[string]cty.Value{"var": cty.ObjectVal(vars["var"]), "local": cty.ObjectVal(vars["local"])}}
+	ctx := &hcl.EvalContext{Functions: editorFunctions, Variables: map[string]cty.Value{"var": cty.ObjectVal(vars["var"]), "local": cty.ObjectVal(vars["local"])}}
 	v, d := e.Value(ctx)
 	if d.HasErrors() || v == cty.NilVal {
 		return cty.DynamicVal

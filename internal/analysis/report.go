@@ -1,0 +1,163 @@
+// Package analysis evaluates Terraform module snapshots without reading state.
+package analysis
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/zclconf/go-cty/cty"
+)
+
+type Options struct {
+	Trace            bool
+	Root             string
+	Files            map[string][]byte
+	Vars             []string
+	Strict, Concrete bool
+	Provider         *provider.Registry
+	Query            string
+}
+type Location struct {
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Column    int    `json:"column"`
+	EndLine   int    `json:"end_line"`
+	EndColumn int    `json:"end_column"`
+}
+type Diagnostic struct {
+	Address   string     `json:"address,omitempty"`
+	Code      string     `json:"code"`
+	Severity  string     `json:"severity"`
+	Certainty string     `json:"certainty"`
+	Message   string     `json:"message"`
+	Range     Location   `json:"range"`
+	Related   []Location `json:"related,omitempty"`
+	ID        string     `json:"id"`
+}
+type Node struct {
+	Address      string   `json:"address"`
+	Type         string   `json:"type"`
+	Known        bool     `json:"known"`
+	Sensitive    bool     `json:"sensitive"`
+	Dependencies []string `json:"dependencies"`
+	Range        Location `json:"range"`
+}
+type Report struct {
+	Version     string       `json:"schema_version"`
+	Diagnostics []Diagnostic `json:"diagnostics"`
+	Deferred    int          `json:"deferred"`
+	Errors      int          `json:"errors"`
+	Nodes       []Node       `json:"-"`
+	Answer      *Node        `json:"-"`
+}
+type session struct {
+	address string
+	Options
+	ctx      context.Context
+	report   Report
+	sources  map[string][]byte
+	seen     map[string]bool
+	possible int
+	budget   int
+}
+
+func (s *session) loc(r hcl.Range) Location {
+	src := s.sources[r.Filename]
+	col := func(p hcl.Pos) int {
+		b := src[:min(len(src), max(0, p.Byte))]
+		i := len(b)
+		for i > 0 && b[i-1] != '\n' {
+			i--
+		}
+		return 1 + utf8.RuneCount(b[i:])
+	}
+	return Location{r.Filename, max(1, r.Start.Line), col(r.Start), max(1, r.End.Line), col(r.End)}
+}
+func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range) {
+	certainty := "definite"
+	if level == "deferred" {
+		certainty = "unknown"
+	} else if s.possible > 0 {
+		certainty = "possible"
+		if level == "error" {
+			level = "warning"
+		}
+	}
+	d := Diagnostic{Address: s.address, Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
+	for _, rr := range related {
+		if rr.Filename != "" {
+			d.Related = append(d.Related, s.loc(rr))
+		}
+	}
+	raw, _ := json.Marshal(d)
+	id := fmt.Sprintf("%x", sha256.Sum256(raw))[:24]
+	if s.seen[id] {
+		return
+	}
+	s.seen[id] = true
+	d.ID = id
+	if level == "deferred" {
+		s.report.Deferred++
+	}
+	if level == "error" {
+		s.report.Errors++
+	}
+	s.report.Diagnostics = append(s.report.Diagnostics, d)
+}
+func (s *session) diags(ds hcl.Diagnostics) {
+	for _, d := range ds {
+		if d.Severity != hcl.DiagError {
+			continue
+		}
+		var r hcl.Range
+		if d.Subject != nil {
+			r = *d.Subject
+		}
+		msg := "Invalid configuration"
+		switch d.Summary {
+		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call":
+			msg = d.Summary
+		}
+		s.add("TFCK_EXPRESSION", "error", msg, r)
+	}
+}
+func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Node {
+	u, marks := v.UnmarkDeep()
+	t := u.Type().FriendlyName()
+	if len(marks) > 0 {
+		t = "redacted"
+	} else if u.Type().IsObjectType() || u.Type().IsTupleType() || u.Type().IsCollectionType() {
+		t = shape(u.Type(), 0)
+	}
+	return Node{addr, t, u.IsWhollyKnown(), len(marks) > 0, deps, s.loc(r)}
+}
+func shape(t cty.Type, depth int) string {
+	if depth > 6 {
+		return "..."
+	}
+	if t.IsObjectType() {
+		parts := []string{}
+		for _, v := range sorted(t.AttributeTypes()) {
+			parts = append(parts, shape(t.AttributeType(v), depth+1))
+		}
+		return "object(" + strings.Join(parts, ", ") + ")"
+	}
+	if t.IsCollectionType() {
+		return strings.Fields(t.FriendlyName())[0] + "(" + shape(t.ElementType(), depth+1) + ")"
+	}
+	return t.FriendlyName()
+}
+func (s *session) finish() Report {
+	slices.SortFunc(s.report.Diagnostics, func(a, b Diagnostic) int {
+		return cmp.Or(cmp.Compare(a.Range.File, b.Range.File), cmp.Compare(a.Range.Line, b.Range.Line), cmp.Compare(a.Range.Column, b.Range.Column), cmp.Compare(a.ID, b.ID))
+	})
+	return s.report
+}

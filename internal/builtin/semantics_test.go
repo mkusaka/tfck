@@ -108,3 +108,58 @@ func BenchmarkToSet(b *testing.B) {
 		}
 	}
 }
+
+func TestScope(t *testing.T) {
+	m := Scope("")
+	for name := range Functions("") {
+		if _, ok := m["core::"+name]; !ok {
+			t.Errorf("missing alias for %s", name)
+		}
+	}
+	delete(m, "length")
+	if _, ok := Scope("")["length"]; !ok {
+		t.Fatal("mutating a scope affected another module")
+	}
+}
+
+func TestUnknownAndNull(t *testing.T) {
+	m := Functions("")
+	tests := []struct {
+		name string
+		args []value
+		want value
+	}{
+		{"alltrue", []value{cty.ListVal([]value{cty.UnknownVal(boolean), cty.False})}, cty.False},
+		{"anytrue", []value{cty.ListVal([]value{cty.UnknownVal(boolean), cty.True})}, cty.True},
+		{"ephemeralasnull", []value{cty.StringVal("x").Mark("ephemeral")}, cty.NullVal(str)},
+		{"issensitive", []value{cty.UnknownVal(str).Mark("sensitive")}, cty.True},
+		{"lookup", []value{cty.ObjectVal(map[string]value{"a": cty.True}), cty.StringVal("a"), cty.UnknownVal(str)}, cty.True},
+		{"one", []value{cty.ListValEmpty(num)}, cty.NullVal(num)},
+		{"length", []value{cty.UnknownVal(cty.Object(map[string]typ{"a": str}))}, cty.NumberIntVal(1)},
+	}
+	for _, test := range tests {
+		got, e := m[test.name].Call(test.args)
+		if e != nil || !got.RawEquals(test.want) {
+			t.Errorf("%s got %#v, error %v, want %#v", test.name, got, e, test.want)
+		}
+	}
+}
+
+func TestInvalidArguments(t *testing.T) {
+	m := Functions("")
+	tests := map[string][]value{
+		"cidrhost":    {cty.StringVal("192.0.2.0/24"), cty.NumberIntVal(-257)},
+		"cidrsubnet":  {cty.StringVal("192.0.2.0/24"), cty.NumberIntVal(9), cty.Zero},
+		"cidrnetmask": {cty.StringVal("2001:db8::/32")},
+		"sum":         {cty.EmptyTupleVal},
+		"one":         {cty.TupleVal([]value{cty.True, cty.False})},
+		"tonumber":    {cty.StringVal("invalid")},
+		"coalesce":    {cty.NullVal(str), cty.StringVal("")},
+		"lookup":      {cty.EmptyObjectVal, cty.StringVal("missing")},
+	}
+	for name, args := range tests {
+		if _, e := m[name].Call(args); e == nil {
+			t.Errorf("%s unexpectedly succeeded", name)
+		}
+	}
+}
