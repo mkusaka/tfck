@@ -2,12 +2,13 @@ package analysis
 
 import (
 	"maps"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
-	"strings"
 )
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
@@ -173,27 +174,36 @@ func iteratorScope(scope bindings, name string, value cty.Value) bindings {
 	return inner
 }
 
-func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
+func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.NestedBlocks {
 	native, ok := body.(*hclsyntax.Body)
 	if !ok {
-		return
+		return nil
 	}
-	grouped := map[string][]cty.Value{}
+	grouped := provider.NestedBlocks{}
 	for _, block := range native.Blocks {
+		if m.ctx.Err() != nil {
+			break
+		}
 		if block.Type == "lifecycle" {
 			m.conditions(block.Body, "precondition", scope)
 			continue
 		}
-		add := func(name string, b hcl.Body, scope bindings) {
+		add := func(name string, b hcl.Body, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
 			for k, a := range attributes(b) {
 				obj[k] = m.eval(a.Expr, scope)
 			}
-			m.nested(b, scope, obj)
-			grouped[name] = append(grouped[name], cty.ObjectVal(obj))
+			children := m.nested(b, scope, obj)
+			group := grouped[name]
+			group.Instances = append(group.Instances, provider.BlockInstance{Value: cty.ObjectVal(obj), Children: children, Label: label, Sample: sample})
+			grouped[name] = group
 		}
 		if block.Type != "dynamic" {
-			add(block.Type, block.Body, scope)
+			label := cty.NilVal
+			if len(block.Labels) > 0 {
+				label = cty.StringVal(block.Labels[0])
+			}
+			add(block.Type, block.Body, scope, label, false)
 			continue
 		}
 		if len(block.Labels) != 1 {
@@ -214,44 +224,144 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			continue
 		}
 		coll, marks := m.eval(a.Expr, scope).Unmark()
-		if labels := attrs["labels"]; labels != nil {
-			m.checkReferenceExpr(labels.Expr, iteratorScope(scope, iter, cty.DynamicVal))
-		}
-		if !coll.IsKnown() || (!coll.IsNull() && coll.CanIterateElements() && coll.LengthInt() == 0) {
-			m.checkNestedBody(contents[0].Body, iteratorScope(scope, iter, cty.DynamicVal))
-		}
-		if !coll.IsKnown() {
-			vals[name] = cty.DynamicVal
-			m.add("TFCK_DYNAMIC", "deferred", "Unknown dynamic block count", a.Range)
-			continue
-		}
-		if coll.IsNull() || !coll.CanIterateElements() {
+		labels := attrs["labels"]
+		t := coll.Type()
+		if coll.IsNull() || t != cty.DynamicPseudoType && !coll.CanIterateElements() {
 			m.add("TFCK_DYNAMIC", "error", "Invalid dynamic collection", a.Range)
 			continue
 		}
-		for it := coll.ElementIterator(); it.Next(); {
+		at := func(key, value cty.Value, sample bool) {
+			item := cty.ObjectVal(bindings{"key": key, "value": value}).WithMarks(marks)
+			inner := iteratorScope(scope, iter, item)
+			label := cty.NilVal
+			if labels != nil {
+				v, vmarks := m.eval(labels.Expr, inner).Unmark()
+				label = cty.DynamicVal.WithMarks(vmarks)
+				if v.IsKnown() && !v.IsNull() && (v.Type().IsListType() || v.Type().IsTupleType()) {
+					switch v.LengthInt() {
+					case 0:
+						label = cty.NilVal
+					case 1:
+						if converted, err := convert.Convert(v.Index(cty.Zero), cty.String); err == nil {
+							label = converted.WithMarks(vmarks)
+						}
+					}
+				}
+			}
+			add(name, contents[0].Body, inner, label, sample)
+		}
+		unknownCount := func() {
+			group := grouped[name]
+			group.UnknownCount = true
+			grouped[name] = group
+		}
+		reserve := func() bool {
 			if m.ctx.Err() != nil {
-				return
+				unknownCount()
+				return false
 			}
 			m.budget--
 			if m.budget < 0 {
-				vals[name] = cty.DynamicVal
+				unknownCount()
 				m.add("TFCK_LIMIT", "deferred", "Dynamic expansion exceeds budget", a.Range)
-				break
+				return false
 			}
+			return true
+		}
+		empty := t.IsObjectType() && len(t.AttributeTypes()) == 0 || t.IsTupleType() && t.Length() == 0 || t.IsCollectionType() && coll.Range().LengthUpperBound() == 0
+		if !empty && (!coll.IsKnown() || t.IsSetType() && !coll.Length().IsKnown()) {
+			unknownCount()
+			key, value := dynamicElement(t)
+			if value.Type() == cty.DynamicPseudoType {
+				m.add("TFCK_DYNAMIC", "deferred", "Dynamic block element type is unknown", a.Range)
+			}
+			if reserve() {
+				m.possible++
+				at(key, value, true)
+				m.possible--
+			}
+			continue
+		}
+		if empty || coll.LengthInt() == 0 {
+			inner := iteratorScope(scope, iter, cty.DynamicVal)
+			if labels != nil {
+				m.checkReferenceExpr(labels.Expr, inner)
+			}
+			m.checkNestedBody(contents[0].Body, inner)
+			continue
+		}
+		for it := coll.ElementIterator(); it.Next() && reserve(); {
 			k, v := it.Element()
-			item := cty.ObjectVal(bindings{"key": k, "value": v}).WithMarks(marks)
-			inner := iteratorScope(scope, iter, item)
-			add(name, contents[0].Body, inner)
+			at(k, v, false)
 		}
 	}
-	for k, list := range grouped {
-		// An unknown sibling or truncated expansion makes the entire count unknown.
-		if existing := vals[k]; existing == cty.NilVal || existing.IsKnown() {
-			vals[k] = cty.TupleVal(list)
-		}
+	for name, group := range grouped {
+		vals[name] = nestedValue(group)
 	}
+	return grouped
 }
+
+func dynamicElement(t cty.Type) (key, value cty.Value) {
+	kt, vt := cty.String, cty.DynamicPseudoType
+	switch {
+	case t.IsCollectionType():
+		vt = t.ElementType()
+		if t.IsSetType() {
+			kt = vt
+		} else if t.IsListType() {
+			kt = cty.Number
+		}
+	case t.IsTupleType(), t.IsObjectType():
+		var types []cty.Type
+		if t.IsTupleType() {
+			kt = cty.Number
+			types = t.TupleElementTypes()
+		} else {
+			for _, ty := range t.AttributeTypes() {
+				types = append(types, ty)
+			}
+		}
+		if len(types) > 0 {
+			vt = types[0]
+			for _, ty := range types[1:] {
+				if !ty.Equals(vt) {
+					// Heterogeneous entries have no single safe representative type.
+					vt = cty.DynamicPseudoType
+					break
+				}
+			}
+		}
+	default:
+		kt = cty.DynamicPseudoType
+	}
+	key = cty.UnknownVal(kt)
+	if !t.IsSetType() && kt != cty.DynamicPseudoType {
+		key = key.RefineNotNull()
+	}
+	return key, cty.UnknownVal(vt)
+}
+func nestedValue(group provider.BlockGroup) cty.Value {
+	if group.UnknownCount {
+		return cty.DynamicVal
+	}
+	items := make([]cty.Value, 0, len(group.Instances))
+	keyed := bindings{}
+	for _, item := range group.Instances {
+		if label := item.Label; label != cty.NilVal {
+			if !label.IsKnown() || label.IsNull() || label.IsMarked() {
+				return cty.DynamicVal.WithMarks(label.Marks())
+			}
+			keyed[label.AsString()] = item.Value
+		} else {
+			items = append(items, item.Value)
+		}
+	}
+	if len(keyed) != 0 {
+		return cty.ObjectVal(keyed)
+	}
+	return cty.TupleVal(items)
+}
+
 func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {
 	name := b.Labels[0]
 	if b.Type == "data" {
@@ -282,11 +392,11 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			m.checkBounds(name, k, a.Expr, scope)
 		}
 	}
-	m.nested(b.Body, scope, vals)
+	nested := m.nested(b.Body, scope, vals)
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
 	}
-	for _, d := range m.Provider.Validate(m.ctx, name, vals) {
+	for _, d := range m.Provider.ValidateBlocks(m.ctx, name, vals, nested) {
 		r := b.DefRange
 		var rel []hcl.Range
 		if a := attrs[strings.Split(d.Attribute, ".")[0]]; a != nil {
@@ -297,7 +407,13 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			}
 		}
 		m.ruleSource = name
+		if d.Possible {
+			m.possible++
+		}
 		m.addDetails(d.Details, d.Code, d.Severity, d.Message, r, rel...)
+		if d.Possible {
+			m.possible--
+		}
 		m.ruleSource = ""
 	}
 	t := m.Provider.Type(name)

@@ -20,7 +20,7 @@ Catalog rules run on top-level arguments even without a schema. Their names matc
 
 Null counts as absent. A non-null refinement establishes presence even when its concrete value is unknown. Counts span the minimum and maximum number of present arguments. A definite violation is an error. An uncertain violation is deferred. Catalog rules supplement the public schema, which does not encode arbitrary validator code.
 
-The analyzer expands dynamic blocks before validation. Repeated blocks arrive as tuples, and labeled maps require keyed objects. The registry recursively checks block cardinality and attributes, adds typed nulls for omitted arguments in RPC payloads, and preserves typed unknowns. Unknown nested collections can defer cardinality checks. The registry builds its type table once. Offline validation skips materializing the top-level RPC configuration.
+The analyzer expands dynamic blocks before validation. When a collection has an unknown count, the registry checks a representative alongside any real blocks without counting the representative toward minimum or maximum limits. A limit that cannot be decided yields deferred `TFCK-V008`; a minimum already met by real blocks does not. RPC payloads include representatives and typed nulls for omitted arguments. An RPC error with no path or a path ending at a block of unknown count is deferred; an error inside one remains an error with possible certainty. Offline validation skips materializing the top-level RPC configuration.
 
 ## Optional RPC
 
@@ -37,7 +37,7 @@ The magodo client handles plugin startup, schema and identity discovery. A raw p
 - `bash internal/provider/integration.sh` requires network access and plugin sockets. It builds the CLI and invokes `diagnose` against an isolated module with the local provider. The cases require exit 0 for valid permissions, exit 1 and a line-specific `TFCK-V010` for invalid permissions, exit 2 for an unavailable executable and exit 3 under `--require-complete` for a fixture that terminates during validation. The checks reject leaked fixture values, absolute module or executable paths and extra files in the module directory.
 - `go test ./internal/provider -bench BenchmarkValidate -benchmem` measures repeated offline checks without schema I/O.
 
-Cross-provider aliases, provider configuration validators, nested catalog paths, plan modifiers, cloud-side restrictions and unknown dynamic content require additional work. The RPC layer does not claim to prove a plan will succeed.
+Cross-provider aliases, provider configuration validators, nested catalog paths, plan modifiers and cloud-side restrictions require additional work. A single-block RPC field can carry only one instance, so a real block takes precedence over a representative there. RPC paths omit element indices and keys; a finding inside a mixed repeated block can be marked possible even if it came from a real element. The RPC layer does not claim to prove a plan will succeed.
 
 ## Generating catalogs
 
