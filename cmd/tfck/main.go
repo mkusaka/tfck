@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/lsp"
@@ -114,20 +115,21 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if rpc && command == "lsp" {
-		return fail("LSP requires static analysis")
-	}
 	if target != "" && (command == "diagnose" || command == "check" || command == "debug") {
 		*root = target
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	signals := []os.Signal{os.Interrupt}
+	if command == "lsp" {
+		signals = append(signals, syscall.SIGTERM)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), signals...)
 	defer cancel()
 	reg, err := provider.Load(*schema, *catalog)
 	if err != nil {
 		return fail("Cannot load schema or catalog")
 	}
 	defer reg.Close()
-	if rpc {
+	if rpc && command != "lsp" {
 		if len(binaries) == 0 {
 			warnings, err := reg.AttachDiscovered(ctx, *root)
 			if err != nil {
@@ -144,11 +146,14 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	enc := json.NewEncoder(out)
 	switch command {
 	case "lsp":
-
 		opt.Cache = new(analysis.SyntaxCache)
-		err := lsp.ServeContext(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
+		var start lsp.ProviderSession
+		if rpc {
+			start = editorRPC(opt, *schema, *catalog, binaries)
+		}
+		err := lsp.ServeWithProviders(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
 			return editorDiagnostics(ctx, opt, root, files)
-		})
+		}, start)
 		if err != nil {
 			return fail("LSP transport failed")
 		}

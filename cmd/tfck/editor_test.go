@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/lsp"
 )
 
 func TestInputPreviews(t *testing.T) {
@@ -88,5 +92,111 @@ func TestLostInputRetainsSymbolicDiagnostics(t *testing.T) {
 		if d.Code == "TFCK_INPUT_UNAVAILABLE" {
 			t.Fatal("stale input notice")
 		}
+	}
+}
+
+func TestEditorProviderLockChange(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	lock := filepath.Join(root, ".terraform.lock.hcl")
+	writeProviderFixture(t, lock, "# first pin")
+	attached, closed := make(chan string, 8), make(chan string, 8)
+	entered, release := make(chan struct{}), make(chan struct{})
+	attach := func(_ context.Context, root string) (lsp.Analyzer, func(), []string) {
+		data, _ := os.ReadFile(filepath.Join(root, ".terraform.lock.hcl"))
+		pin := string(data)
+		attached <- pin
+		return func(ctx context.Context, _ string, files map[string][]byte) []lsp.Diagnostic {
+			if string(files["main.tf"]) == "in flight" {
+				close(entered)
+				select {
+				case <-release:
+				case <-t.Context().Done():
+				}
+			}
+			return []lsp.Diagnostic{{Message: pin}}
+		}, func() { closed <- pin }, nil
+	}
+	analyze, stop := editorProviderSession(false, attach)(t.Context(), func(string) {})
+	check := func(root, pin string) {
+		t.Helper()
+		if ds := analyze(t.Context(), root, nil); len(ds) != 1 || ds[0].Message != pin {
+			t.Fatalf("unexpected registry: %v", ds)
+		}
+	}
+	check(root, "# first pin")
+	check(root, "# first pin")
+	check(other, "")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		analyze(t.Context(), root, map[string][]byte{"main.tf": []byte("in flight")})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider analysis did not start")
+	}
+	writeProviderFixture(t, lock, "# other pin")
+	check(root, "# other pin")
+	select {
+	case <-closed:
+		t.Fatal("registry closed during in-flight validation")
+	default:
+	}
+	close(release)
+	<-done
+	select {
+	case pin := <-closed:
+		if pin != "# first pin" {
+			t.Fatal("wrong registry was retired")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("old registry was not retired")
+	}
+	stop()
+	if len(attached) != 3 || len(closed) != 2 {
+		t.Fatalf("attach count %d; remaining closes %d", len(attached), len(closed))
+	}
+}
+
+func TestEditorExplicitProvidersStartOnceAndCancelStartup(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	calls, closed := make(chan struct{}, 4), make(chan struct{}, 4)
+	ready := make(chan struct{})
+	attach := func(ctx context.Context, root string) (lsp.Analyzer, func(), []string) {
+		if root != "" {
+			t.Error("explicit providers must not be rooted in a module")
+		}
+		calls <- struct{}{}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+		}
+		return func(context.Context, string, map[string][]byte) []lsp.Diagnostic { return []lsp.Diagnostic{} }, func() { closed <- struct{}{} }, nil
+	}
+	start := editorProviderSession(true, attach)
+	await := func() {
+		t.Helper()
+		select {
+		case <-calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("explicit startup waited for a document")
+		}
+	}
+	analyze, stop := start(t.Context(), func(string) {})
+	await()
+	stop() // Must cancel startup even if no document was analyzed.
+	analyze, stop = start(t.Context(), func(string) {})
+	await()
+	close(ready)
+	for _, dir := range []string{root, other, root} {
+		writeProviderFixture(t, filepath.Join(dir, ".terraform.lock.hcl"), "# changed pin")
+		if ds := analyze(t.Context(), dir, nil); ds == nil {
+			t.Fatal("provider pass did not run")
+		}
+	}
+	stop()
+	if len(calls) != 0 || len(closed) != 2 {
+		t.Fatalf("unexpected startup or cleanup count: %d, %d", len(calls), len(closed))
 	}
 }

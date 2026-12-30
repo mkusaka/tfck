@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mkusaka/tfck/internal/analysis"
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
@@ -39,11 +40,21 @@ func TestProviderDiscoveryCLI(t *testing.T) {
 		{"offline", "diagnose", []string{"--provider-validation", "rpc", "--offline"}, 2, "--offline"},
 		{"explicit opt-in", "diagnose", []string{"--provider-bin", lock}, 2, "--provider-validation rpc"},
 		{"zip hash only", "diagnose", []string{"--provider-validation", "rpc"}, 0, address + ": lockfile has no h1 package hash"},
-		{"editor", "lsp", []string{"--provider-validation", "rpc"}, 2, "requires static"},
+		{"editor", "lsp", []string{"--provider-validation", "rpc"}, 0, ""},
+		{"editor offline", "lsp", []string{"--provider-validation", "rpc", "--offline"}, 2, "--offline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr bytes.Buffer
 			args := append([]string{tc.command, "--root", root}, tc.args...)
+			if tc.command == "lsp" {
+				empty, err := os.Open(os.DevNull)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stdin := os.Stdin
+				os.Stdin = empty
+				t.Cleanup(func() { os.Stdin = stdin; empty.Close() })
+			}
 			got := run(args, &out, &stderr)
 			if got != tc.code || tc.warning == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), tc.warning) || strings.Contains(stderr.String(), root) {
 				t.Fatalf("exit %d, stderr %q", got, stderr.String())
@@ -52,6 +63,71 @@ func TestProviderDiscoveryCLI(t *testing.T) {
 				t.Fatal("missing remediation")
 			}
 		})
+	}
+}
+
+func TestEditorProviderUnavailable(t *testing.T) {
+	const address = "registry.example/test/sample"
+	root := t.TempDir()
+	lock := filepath.Join(root, ".terraform.lock.hcl")
+	writeProviderFixture(t, lock, `provider "`+address+`" {
+ version = "1.2.3"
+ hashes = ["zh:1234"]
+}`)
+	var messages []string
+	analyze, stop := editorRPC(analysis.Options{}, "", "", nil)(t.Context(), func(msg string) { messages = append(messages, msg) })
+	defer stop()
+	files := map[string][]byte{"main.tf": []byte(`locals { n = 1 }`)}
+	for range 2 {
+		if ds := analyze(t.Context(), root, files); len(ds) != 0 {
+			t.Fatalf("unavailable provider added diagnostics: %v", ds)
+		}
+	}
+	const missingHash = "Provider " + address + ": lockfile has no h1 package hash; run terraform init or pass --provider-bin"
+	if len(messages) != 1 || messages[0] != missingHash {
+		t.Fatalf("unexpected provider messages: %q", messages)
+	}
+	writeProviderFixture(t, lock, fmt.Sprintf("provider %q {}", filepath.ToSlash(root)))
+	if ds := analyze(t.Context(), root, files); ds != nil || len(messages) != 2 || messages[1] != "Invalid provider lockfile; run terraform init or pass --provider-bin" {
+		t.Fatalf("malformed provider address was not redacted: %q", messages)
+	}
+}
+
+func TestEditorRPCFixture(t *testing.T) {
+	binary := os.Getenv("TFCK_TEST_FIXTURE")
+	if binary == "" {
+		t.Skip("set TFCK_TEST_FIXTURE for the provider handshake test")
+	}
+	root := t.TempDir()
+	opt := analysis.Options{Cache: new(analysis.SyntaxCache)}
+	analyze, stop := editorRPC(opt, "", "", []string{binary})(t.Context(), func(msg string) { t.Error(msg) })
+	defer stop()
+	files := map[string][]byte{"main.tf": []byte(`resource "fixture_item" "sample" { label = "ok" }`)}
+	if ds := editorDiagnostics(t.Context(), opt, root, files); len(ds) != 1 || ds[0].Code != "TFCK_SCHEMA" {
+		t.Fatalf("static pass unexpectedly used the provider: %v", ds)
+	}
+	if ds := analyze(t.Context(), root, files); ds == nil || len(ds) != 0 {
+		t.Fatalf("provider pass did not clear the schema deferral for valid Terraform: %v", ds)
+	}
+	files["main.tf"] = []byte(`variable "n" { type = number }
+resource "fixture_item" "sample" {
+ count = var.n
+ label = sensitive("private-example")
+}`)
+	found := 0
+	for _, d := range analyze(t.Context(), root, files) {
+		if strings.Contains(fmt.Sprint(d), "private-example") {
+			t.Fatal("marked value reached provider diagnostics")
+		}
+		if d.Code == "TFCK-V010" {
+			found++
+			if d.Severity != "error" || d.Certainty != "possible" || d.Line != 4 || d.Actual != "" || d.ProviderMessage != "" {
+				t.Fatalf("unexpected provider diagnostic: %v", d)
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("want one provider finding, got %d", found)
 	}
 }
 

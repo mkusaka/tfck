@@ -37,7 +37,7 @@ The [JSON contract](docs/diagnostics.schema.json) uses relative filenames, 1-bas
 
 An optional schema snapshot comes from `terraform providers schema -json` in an already initialized, trusted environment. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
 
-`tfck diagnose DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin FILE` to select trusted executables explicitly instead of discovery. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. See [provider limits](internal/provider/README.md).
+`tfck diagnose DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin FILE` to select trusted executables explicitly instead of discovery. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. The language server is also static by default; `tfck lsp --provider-validation rpc` adds [background validation](internal/lsp/README.md#optional-provider-validation) for trusted workspaces. See [provider limits](internal/provider/README.md).
 
 ## Engineering
 
