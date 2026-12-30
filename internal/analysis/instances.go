@@ -160,6 +160,8 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.applyKeys("Instance keys may depend on an attribute computed at apply", x.Range)
 		case dep != expansionPlan || t == cty.DynamicPseudoType || t.IsSetType() && t.ElementType() != cty.String:
 			m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
+		case t.IsSetType() && !nonNullSetKeys(v) && !expansionNonNullElements(m, x.Expr, 0):
+			m.add("TFCK_KEYS", "deferred", "An unknown set may contain a null instance key", x.Range)
 		}
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
@@ -184,6 +186,19 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		out[k.AsString()] = at(k, item)
 	}
 	return cty.ObjectVal(out)
+}
+
+func nonNullSetKeys(v cty.Value) bool {
+	if !v.IsKnown() {
+		return v.Range().LengthUpperBound() == 0
+	}
+	for it := v.ElementIterator(); it.Next(); {
+		key, _ := it.Element()
+		if !key.Range().DefinitelyNotNull() {
+			return false
+		}
+	}
+	return true
 }
 
 func dynamicIterator(name string, attrs hcl.Attributes) string {
@@ -216,8 +231,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.N
 		}
 		add := func(name string, b hcl.Body, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
-			for k, a := range attributes(b) {
-				obj[k] = m.eval(a.Expr, scope)
+			attrs := attributes(b)
+			for _, k := range sorted(attrs) {
+				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
 			children := m.nested(b, scope, obj)
 			group := grouped[name]

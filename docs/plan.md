@@ -35,6 +35,7 @@ The first pass established all seven stages before the [architecture review](arc
 ### Verification
 
 - Run `go test ./...`, `go vet ./...` and `go test -race -shuffle=on ./...` on a runner with a C compiler for the race detector. The CI workflow contains the bounded fuzz targets.
+- Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 synthetic module and input sets across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
 - Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. [Proof scope and limitations](../internal/provider/README.md) describe seven production predicates and 26 postconditions. The mutation suite detects 25 intentional changes.
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
 - Run `bash scripts/performance.sh` on Linux. The 30-sample local run under Go 1.27.5 measured 650.3 ms cold CLI p95, 16.1 ms edit-to-hover p95, 90.4 ms full diagnostics p95 and 45.3 MiB peak RSS. Results are workload-specific.

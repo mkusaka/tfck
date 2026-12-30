@@ -195,6 +195,20 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 					}
 					inner.Variables[f.KeyVar] = cty.UnknownVal(kt)
 				}
+				if f.CondExpr != nil {
+					condition, ds := f.CondExpr.Value(inner)
+					if ds.HasErrors() || condition.IsNull() {
+						return v
+					}
+					raw, filterMarks := condition.Unmark()
+					if include, err := convert.Convert(raw, cty.Bool); err == nil && include.IsKnown() && include.False() {
+						empty := cty.EmptyTupleVal
+						if f.KeyExpr != nil {
+							empty = cty.EmptyObjectVal
+						}
+						return empty.WithMarks(marks, v.Marks(), filterMarks)
+					}
+				}
 				sample, ds := f.ValExpr.Value(inner)
 				m.possible++
 				m.diags(ds)

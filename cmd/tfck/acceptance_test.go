@@ -57,7 +57,7 @@ module "child" {
   for_each = var.items
 }
 output "name" { value = module.child["probe"].settings.nmae }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 6}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 4}, {"TFCK_EXPRESSION", "error", 6}}},
 		{name: "guarded heterogeneous for_each", source: `resource "fixture_probe" "this" {
   for_each = { probe = { enabled = true }, other = { label = "probe" } }
   value    = each.key == "probe" ? each.value.enabled : false

@@ -55,7 +55,7 @@ func TestExpansionChecks(t *testing.T) {
 		{"configured count guard", `count = aws_sqs_queue.app[0].name == "" ? 1 : 0`, ""},
 		{"count ignores splat values", "count = length(aws_sqs_queue.app[*].arn)", ""},
 		{"input map", "for_each = var.items", ""},
-		{"input set", "for_each = toset(var.names)", ""},
+		{"input set with potentially null elements", "for_each = toset(var.names)", "TFCK_KEYS"},
 		{"unknown type", "for_each = var.uncertain", "TFCK_KEYS"},
 		{"resource splat", "for_each = toset(aws_sqs_queue.app[*].arn)", "TFCK_APPLY_KEYS"},
 		{"singleton splat", "for_each = toset(aws_sqs_queue.singleton[*].arn)", "TFCK_APPLY_KEYS"},
@@ -65,10 +65,10 @@ func TestExpansionChecks(t *testing.T) {
 		{"chaining", "for_each = aws_sqs_queue.origin", ""},
 		{"projecting keys", "for_each = toset([for k, v in aws_sqs_queue.origin : k])", ""},
 		{"aliased key projection", "for_each = local.projected", ""},
-		{"unreachable computed attribute", "for_each = local.use_computed ? toset([local.derived]) : toset(var.names)", ""},
+		{"unreachable computed attribute", "for_each = local.use_computed ? toset([local.derived]) : toset(var.names)", "TFCK_KEYS"},
 		{"filtering by resource value", `for_each = { for k, v in aws_sqs_queue.origin : k => v if v.arn != "" }`, "TFCK_APPLY_KEYS"},
-		{"configured splat", "for_each = toset(aws_sqs_queue.app[*].name)", ""},
-		{"configured by iteration", "for_each = toset([for v in aws_sqs_queue.origin : v.name])", ""},
+		{"configured nullable splat", "for_each = toset(aws_sqs_queue.app[*].name)", "TFCK_KEYS"},
+		{"configured nullable iteration", "for_each = toset([for v in aws_sqs_queue.origin : v.name])", "TFCK_KEYS"},
 		{"omitted optional is not computed", "for_each = toset(aws_sqs_queue.app[*].name_prefix)", "TFCK_KEYS"},
 		{"data source", "for_each = tomap(data.sample.remote.items)", "TFCK_KEYS"},
 		{"ambiguous fallback", `for_each = toset([try(var.names[0], local.derived)])`, "TFCK_KEYS"},
@@ -128,7 +128,7 @@ resource "sample" "target" {
 
 func TestExpansionChecksAcrossModule(t *testing.T) {
 	for _, tc := range []struct{ name, source, code string }{
-		{"input list", "var.names", ""},
+		{"input list with potentially null elements", "var.names", "TFCK_KEYS"},
 		{"computed list", "aws_sqs_queue.app[*].arn", "TFCK_APPLY_KEYS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
