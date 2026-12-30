@@ -1,0 +1,110 @@
+package builtin
+
+import (
+	"os"
+	"testing"
+	"testing/quick"
+	"unicode/utf8"
+
+	"github.com/zclconf/go-cty/cty"
+)
+
+func TestSamples(t *testing.T) {
+	for _, sample := range samples {
+		t.Run(sample, func(t *testing.T) { evaluateSample(t, sample) })
+	}
+}
+func TestStaticTypes(t *testing.T) {
+	m := Functions("")
+	cases := []struct {
+		name   string
+		input  value
+		result typ
+	}{
+		{"toset", cty.UnknownVal(cty.List(str)), cty.Set(str)},
+		{"toset", cty.TupleVal([]value{cty.UnknownVal(str), cty.StringVal("a")}), cty.Set(str)},
+		{"tolist", cty.UnknownVal(cty.Set(num)), cty.List(num)},
+		{"one", cty.UnknownVal(cty.List(str)), str},
+		{"length", cty.DynamicVal, num},
+		{"tostring", cty.DynamicVal, str},
+	}
+	for _, c := range cases {
+		got, e := m[c.name].Call([]value{c.input})
+		if e != nil || !got.Type().Equals(c.result) {
+			t.Errorf("%s: got %#v %v, want %#v", c.name, got, e, c.result)
+		}
+	}
+}
+func TestFiles(t *testing.T) {
+	dir := t.TempDir()
+	if e := os.WriteFile(dir+"/a.txt", []byte("Hello ${name}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m := Functions(dir)
+	got, e := m["templatefile"].Call([]value{cty.StringVal("a.txt"), cty.ObjectVal(map[string]value{"name": cty.StringVal("world")})})
+	if e != nil || !got.RawEquals(cty.StringVal("Hello world")) {
+		t.Errorf("render: %#v %v", got, e)
+	}
+	got, e = m["fileset"].Call([]value{cty.StringVal("."), cty.StringVal("*.txt")})
+	if e != nil || !got.RawEquals(cty.SetVal([]value{cty.StringVal("a.txt")})) {
+		t.Errorf("glob: %#v %v", got, e)
+	}
+	for _, s := range []string{"../example", "../a.txt"} {
+		got, e = m["file"].Call([]value{cty.StringVal(s)})
+		if e != nil || got.IsKnown() {
+			t.Error("root escape must yield unknown")
+		}
+	}
+}
+func TestSetIdempotent(t *testing.T) {
+	f := Functions("")["toset"]
+	if e := quick.Check(func(ns []uint8) bool {
+		vals := make([]value, len(ns))
+		for i, n := range ns {
+			vals[i] = cty.NumberIntVal(int64(n))
+		}
+		x, e := f.Call([]value{cty.TupleVal(vals)})
+		if e != nil {
+			return false
+		}
+		y, e := f.Call([]value{x})
+		return e == nil && x.RawEquals(y)
+	}, nil); e != nil {
+		t.Fatal(e)
+	}
+}
+func FuzzBase64RoundTrip(f *testing.F) {
+	f.Add("hello")
+	f.Add("世界")
+	m := Functions("")
+	f.Fuzz(func(t *testing.T, s string) {
+		if !utf8.ValidString(s) {
+			return
+		}
+		v := cty.StringVal(s)
+		b, e := m["base64encode"].Call([]value{v})
+		if e != nil {
+			t.Fatal(e)
+		}
+		got, e := m["base64decode"].Call([]value{b})
+		if e != nil || !v.RawEquals(got) {
+			t.Fatal("round trip failed")
+		}
+	})
+}
+func BenchmarkFunctions(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		Functions("")
+	}
+}
+func BenchmarkToSet(b *testing.B) {
+	f := Functions("")["toset"]
+	args := []value{cty.TupleVal([]value{cty.StringVal("east"), cty.StringVal("west")})}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, e := f.Call(args); e != nil {
+			b.Fatal(e)
+		}
+	}
+}

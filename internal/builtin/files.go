@@ -1,0 +1,138 @@
+package builtin
+
+import (
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+)
+
+const maxFile = 4 << 20
+
+func files(m map[string]fn, root string, aliases bool) {
+	// Avoid constructing a second complete scope unless rendering a template.
+	local := make(map[string]fn, 11)
+	templateScope := sync.OnceValue(func() map[string]fn {
+		scope := maps.Clone(namespacedBase())
+		for name, f := range local {
+			scope[name] = f
+			scope["core::"+name] = f
+		}
+		return scope
+	})
+	for _, name := range []string{"file", "filebase64", "filebase64sha256", "filebase64sha512", "filemd5", "filesha1", "filesha256", "filesha512", "fileexists", "templatefile", "templatestring", "fileset"} {
+		rt := str
+		types := []typ{str}
+		switch name {
+		case "fileexists":
+			rt = boolean
+		case "fileset":
+			rt = cty.Set(str)
+			types = append(types, str)
+		case "templatefile", "templatestring":
+			types = append(types, dyn)
+		}
+		m[name] = fixed(rt, func(a []value) (value, error) {
+			file := a[0].AsString()
+			if name == "templatestring" {
+				return render(templateScope(), []byte(file), a[1])
+			}
+			if root == "" || !filepath.IsLocal(file) {
+				return cty.UnknownVal(rt), nil
+			}
+			r, e := os.OpenRoot(root)
+			if e != nil {
+				return cty.UnknownVal(rt), nil
+			}
+			defer r.Close()
+			if name == "fileset" {
+				d, e := r.OpenRoot(file)
+				if e != nil {
+					return cty.UnknownVal(rt), nil
+				}
+				defer d.Close()
+				paths, e := doublestar.Glob(d.FS(), a[1].AsString(), doublestar.WithFilesOnly(), doublestar.WithNoFollow())
+				if e != nil {
+					return cty.NilVal, invalid
+				}
+				var vals []value
+				for _, p := range paths {
+					info, e := d.Stat(p)
+					if e == nil && info.Mode().IsRegular() {
+						vals = append(vals, cty.StringVal(p))
+					}
+				}
+				if len(vals) == 0 {
+					return cty.SetValEmpty(str), nil
+				}
+				return cty.SetVal(vals), nil
+			}
+			info, e := r.Stat(file)
+			if os.IsNotExist(e) {
+				if name == "fileexists" {
+					return cty.False, nil
+				}
+				return cty.NilVal, invalid
+			}
+			if e != nil || !info.Mode().IsRegular() {
+				return cty.UnknownVal(rt), nil
+			}
+			if name == "fileexists" {
+				return cty.True, nil
+			}
+			if info.Size() > maxFile {
+				return cty.UnknownVal(rt), nil
+			}
+			f, e := r.Open(file)
+			if e != nil {
+				return cty.UnknownVal(rt), nil
+			}
+			defer f.Close()
+			b, e := io.ReadAll(io.LimitReader(f, maxFile+1))
+			if e != nil || len(b) > maxFile {
+				return cty.UnknownVal(rt), nil
+			}
+			if name == "templatefile" {
+				return render(templateScope(), b, a[1])
+			}
+			if name == "file" {
+				if !utf8.Valid(b) {
+					return cty.NilVal, invalid
+				}
+				return cty.StringVal(string(b)), nil
+			}
+			return cty.StringVal(digest(name[4:], b)), nil
+		}, types...)
+		if aliases {
+			m["core::"+name] = m[name]
+		}
+		if name != "templatefile" && name != "templatestring" {
+			local[name] = m[name]
+		}
+	}
+}
+
+func render(m map[string]fn, b []byte, vars value) (value, error) {
+	if !(vars.Type().IsObjectType() || vars.Type().IsMapType()) || !utf8.Valid(b) {
+		return cty.NilVal, invalid
+	}
+	expr, ds := hclsyntax.ParseTemplate(b, "template", hcl.InitialPos)
+	if ds.HasErrors() {
+		return cty.NilVal, invalid
+	}
+	v, ds := expr.Value(&hcl.EvalContext{Variables: vars.AsValueMap(), Functions: m})
+	if ds.HasErrors() {
+		return cty.NilVal, invalid
+	}
+	if !v.Type().Equals(str) {
+		return cty.UnknownVal(str), nil
+	}
+	return v, nil
+}
