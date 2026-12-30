@@ -1,12 +1,14 @@
 package analysis
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // Safety describes evaluation, independently of whether the result can be null.
@@ -213,6 +215,181 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 		return f
 	}
 	return unknown
+}
+
+// exactType uses declarations and syntax, not the shape of the value from one
+// evaluation. In particular, any, jsondecode, and mixed conditional shapes
+// cannot establish that an attribute is absent.
+func (m *module) exactType(e hcl.Expression, scope map[string]cty.Type, depth int) cty.Type {
+	unknown := cty.DynamicPseudoType
+	if depth > 24 {
+		return unknown
+	}
+	sub := func(x hcl.Expression) cty.Type { return m.exactType(x, scope, depth+1) }
+	switch x := unparen(e).(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		t, steps := m.exactRoot(x.Traversal, scope)
+		return traversedType(t, steps)
+	case *hclsyntax.RelativeTraversalExpr:
+		return traversedType(sub(x.Source), x.Traversal)
+	case *hclsyntax.IndexExpr:
+		t := sub(x.Collection)
+		if k := literal(unparen(x.Key)); k != nil {
+			return traversedType(t, hcl.Traversal{hcl.TraverseIndex{Key: k.Val}})
+		}
+		if t.IsMapType() || t.IsListType() {
+			return t.ElementType()
+		}
+	case *hclsyntax.ObjectConsExpr:
+		attrs := make(map[string]cty.Type, len(x.Items))
+		for _, it := range x.Items {
+			k, ok := staticObjectKey(it.KeyExpr.(*hclsyntax.ObjectConsKeyExpr))
+			if !ok {
+				return unknown
+			}
+			attrs[k] = sub(it.ValueExpr)
+		}
+		return cty.Object(attrs)
+	case *hclsyntax.TupleConsExpr:
+		types := make([]cty.Type, len(x.Exprs))
+		for i, item := range x.Exprs {
+			types[i] = sub(item)
+		}
+		return cty.Tuple(types)
+	case *hclsyntax.ForExpr:
+		t := m.exactType(x.ValExpr, forTypes(x, sub(x.CollExpr), scope), depth+1)
+		if x.KeyExpr == nil {
+			return cty.List(t)
+		}
+		if x.Group {
+			t = cty.List(t)
+		}
+		return cty.Map(t)
+	case *hclsyntax.ConditionalExpr:
+		a, b := sub(x.TrueResult), sub(x.FalseResult)
+		if a.Equals(b) && !a.HasDynamicTypes() {
+			return a
+		}
+		if a.IsPrimitiveType() && b.IsPrimitiveType() {
+			if t, _ := convert.UnifyUnsafe([]cty.Type{a, b}); t != cty.NilType {
+				return t
+			}
+		}
+	case *hclsyntax.LiteralValueExpr:
+		if !x.Val.IsNull() {
+			return x.Val.Type()
+		}
+	case *hclsyntax.TemplateExpr:
+		return cty.String
+	case *hclsyntax.TemplateWrapExpr:
+		return sub(x.Wrapped)
+	case *hclsyntax.BinaryOpExpr:
+		return x.Op.Type
+	case *hclsyntax.UnaryOpExpr:
+		return x.Op.Type
+	case *hclsyntax.FunctionCallExpr:
+		if len(x.Args) == 1 && !x.ExpandFinal {
+			if lit := literal(unparen(x.Args[0])); lit != nil && lit.Val.IsNull() {
+				return unknown
+			}
+			switch strings.TrimPrefix(x.Name, "core::") {
+			case "values":
+				return cty.List(iteratedType(sub(x.Args[0])))
+			case "tostring":
+				return cty.String
+			case "tonumber":
+				return cty.Number
+			case "tobool":
+				return cty.Bool
+			}
+		}
+	}
+	return unknown
+}
+
+func (m *module) exactRoot(tr hcl.Traversal, scope map[string]cty.Type) (cty.Type, hcl.Traversal) {
+	root, steps := tr.RootName(), tr[1:]
+	if t, ok := scope[root]; ok {
+		return t, steps
+	}
+	if len(steps) > 0 && (root == "var" || root == "local" || root == "module") {
+		if a, ok := steps[0].(hcl.TraverseAttr); ok {
+			if d := m.items[root+"."+a.Name]; d != nil && d.done && !d.invalid && d.exact != cty.NilType {
+				return d.exact, steps[1:]
+			}
+		}
+	}
+	return cty.DynamicPseudoType, nil
+}
+
+func unparen(e hcl.Expression) hcl.Expression {
+	for {
+		p, ok := e.(*hclsyntax.ParenthesesExpr)
+		if !ok {
+			return e
+		}
+		e = p.Expression
+	}
+}
+
+func traversedType(t cty.Type, tr hcl.Traversal) cty.Type {
+	if t == cty.NilType || t == cty.DynamicPseudoType {
+		return cty.DynamicPseudoType
+	}
+	v, ds := tr.TraverseRel(cty.UnknownVal(t))
+	if ds.HasErrors() {
+		return cty.DynamicPseudoType
+	}
+	return v.Type()
+}
+
+func iteratedType(t cty.Type) cty.Type {
+	if t.IsCollectionType() {
+		return t.ElementType()
+	}
+	elem := cty.NilType
+	accept := func(candidate cty.Type) bool {
+		if elem == cty.NilType {
+			elem = candidate
+		}
+		return elem.Equals(candidate)
+	}
+	if t.IsObjectType() {
+		for _, child := range t.AttributeTypes() {
+			if !accept(child) {
+				return cty.DynamicPseudoType
+			}
+		}
+	} else if t.IsTupleType() {
+		for _, child := range t.TupleElementTypes() {
+			if !accept(child) {
+				return cty.DynamicPseudoType
+			}
+		}
+	}
+	if elem == cty.NilType {
+		return cty.DynamicPseudoType
+	}
+	return elem
+}
+
+func forTypes(x *hclsyntax.ForExpr, t cty.Type, outer map[string]cty.Type) map[string]cty.Type {
+	inner := make(map[string]cty.Type, len(outer)+2)
+	maps.Copy(inner, outer)
+	if x.KeyVar != "" {
+		key := cty.DynamicPseudoType
+		switch {
+		case t.IsTupleType(), t.IsListType():
+			key = cty.Number
+		case t.IsObjectType(), t.IsMapType():
+			key = cty.String
+		case t.IsSetType():
+			key = t.ElementType()
+		}
+		inner[x.KeyVar] = key
+	}
+	inner[x.ValVar] = iteratedType(t)
+	return inner
 }
 
 func staticObjectKey(e *hclsyntax.ObjectConsKeyExpr) (string, bool) {

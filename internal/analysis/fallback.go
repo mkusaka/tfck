@@ -1,27 +1,49 @@
 package analysis
 
 import (
+	"fmt"
 	"strings"
 
+	"github.com/agext/levenshtein"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
 
-// fallback inspects syntax without evaluating calls, including lazy try/can
-// arguments. Never borrow an outer variable's facts inside a comprehension.
-func (m *module) fallback(e hcl.Expression, ctx *hcl.EvalContext) {
+// fallback inspects syntax without evaluating calls, including lazy try/can arguments.
+func (m *module) fallback(e hcl.Expression, ctx *hcl.EvalContext, vars bindings) {
 	if x, ok := e.(hclsyntax.Expression); ok {
-		hclsyntax.Walk(x, &fallbackWalker{module: m, ctx: ctx})
+		w := &fallbackWalker{module: m, ctx: ctx}
+		if len(vars) > 0 {
+			w.types = make(map[string]cty.Type, len(vars))
+			for name := range vars {
+				w.types[name] = cty.DynamicPseudoType
+			}
+			if _, ok := vars["each"]; ok && m.current != nil && m.current.eachType != cty.NilType {
+				w.types["each"] = m.current.eachType
+			}
+		}
+		hclsyntax.Walk(x, w)
 	}
 }
 
 type fallbackWalker struct {
 	*module
 	ctx    *hcl.EvalContext
+	types  map[string]cty.Type
+	loops  []loopTypes
 	nested int
 	guards []branchGuard
+}
+
+type loopTypes struct {
+	outer, body map[string]cty.Type
+}
+
+func (w *fallbackWalker) staticType(e hcl.Expression) cty.Type {
+	return w.exactType(e, w.types, 0)
 }
 
 type branchGuard struct {
@@ -65,9 +87,18 @@ func (w *fallbackWalker) proof(e hcl.Expression) facts {
 }
 
 func (w *fallbackWalker) Enter(n hclsyntax.Node) hcl.Diagnostics {
-	if _, ok := n.(hclsyntax.ChildScope); ok {
+	switch x := n.(type) {
+	case *hclsyntax.ForExpr:
+		w.loops = append(w.loops, loopTypes{w.types, forTypes(x, w.staticType(x.CollExpr), w.types)})
+	case hclsyntax.ChildScope:
+		w.types = w.loops[len(w.loops)-1].body
 		w.nested++
+	case *hclsyntax.FunctionCallExpr:
+		w.checkHiddenCall(x)
+	case *hclsyntax.ConditionalExpr:
+		w.checkConditionalCoercion(x)
 	}
+	// Existing nullability and fallback proofs do not model scoped bindings.
 	if w.nested > 0 {
 		return nil
 	}
@@ -91,10 +122,88 @@ func (w *fallbackWalker) Exit(n hclsyntax.Node) hcl.Diagnostics {
 	if i := len(w.guards) - 1; i >= 0 && w.guards[i].branch == n {
 		w.guards[i].active = false
 	}
-	if _, ok := n.(hclsyntax.ChildScope); ok {
+	switch n.(type) {
+	case hclsyntax.ChildScope:
 		w.nested--
+		w.types = w.loops[len(w.loops)-1].outer
+	case *hclsyntax.ForExpr:
+		w.loops = w.loops[:len(w.loops)-1]
 	}
 	return nil
+}
+
+func (w *fallbackWalker) checkHiddenCall(x *hclsyntax.FunctionCallExpr) {
+	if x.ExpandFinal {
+		return
+	}
+	name := strings.TrimPrefix(x.Name, "core::")
+	switch name {
+	case "try", "can":
+		if name == "can" && len(x.Args) != 1 {
+			return
+		}
+		for _, arg := range x.Args {
+			w.checkHiddenTraversal(arg)
+		}
+	case "lookup":
+		if len(x.Args) == 3 {
+			if key := literal(unparen(x.Args[1])); key != nil && key.Val.Type() == cty.String && !key.Val.IsNull() {
+				w.hiddenAttribute(w.staticType(x.Args[0]), key.Val.AsString(), x.Args[1].Range())
+			}
+		}
+	}
+}
+
+func (w *fallbackWalker) checkHiddenTraversal(e hcl.Expression) {
+	var t cty.Type
+	var tr hcl.Traversal
+	switch x := unparen(e).(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		t, tr = w.exactRoot(x.Traversal, w.types)
+	case *hclsyntax.RelativeTraversalExpr:
+		w.checkHiddenTraversal(x.Source)
+		t, tr = w.staticType(x.Source), x.Traversal
+	case *hclsyntax.IndexExpr:
+		w.checkHiddenTraversal(x.Collection)
+	}
+	for _, step := range tr {
+		switch a := step.(type) {
+		case hcl.TraverseAttr:
+			r := a.SrcRange
+			r.Start = r.End
+			r.Start.Byte -= len(a.Name)
+			if w.hiddenAttribute(t, a.Name, r) {
+				return
+			}
+		case hcl.TraverseIndex:
+			if a.Key.Type() == cty.String && !a.Key.IsNull() && w.hiddenAttribute(t, a.Key.AsString(), a.SrcRange) {
+				return
+			}
+		}
+		t = traversedType(t, hcl.Traversal{step})
+		if t == cty.DynamicPseudoType {
+			return
+		}
+	}
+}
+
+func (w *fallbackWalker) hiddenAttribute(t cty.Type, key string, r hcl.Range) bool {
+	if !t.IsObjectType() || t.HasAttribute(key) {
+		return false
+	}
+	w.addDetails(attributeDetails(t, key), "TFCK_HIDDEN_ATTRIBUTE", "warning", fmt.Sprintf("Attribute %q cannot exist on this object", key), r)
+	return true
+}
+
+func attributeDetails(t cty.Type, key string) provider.Details {
+	d := provider.Details{Actual: key}
+	best := 3
+	for _, name := range sorted(t.AttributeTypes()) {
+		if distance := levenshtein.Distance(key, name, nil); distance < best {
+			best, d.Suggestion = distance, name
+		}
+	}
+	return d
 }
 
 func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
@@ -253,14 +362,7 @@ func (w *fallbackWalker) declaredKey(e hcl.Expression, key string) (declared, op
 }
 
 func (w *fallbackWalker) checkNullBranch(x *hclsyntax.ConditionalExpr) {
-	cond := x.Condition
-	for {
-		paren, ok := cond.(*hclsyntax.ParenthesesExpr)
-		if !ok {
-			break
-		}
-		cond = paren.Expression
-	}
+	cond := unparen(x.Condition)
 	op, ok := cond.(*hclsyntax.BinaryOpExpr)
 	if !ok || op.Op != hclsyntax.OpEqual && op.Op != hclsyntax.OpNotEqual {
 		return

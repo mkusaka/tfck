@@ -67,12 +67,27 @@ func TestLiveProvider(t *testing.T) {
 	if binary == "" {
 		t.Fatal("missing v6 provider fixture")
 	}
-	r, _ := Load("", "")
+	catalog := filepath.Join(t.TempDir(), "catalog.json")
+	f, err := os.Create(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = GenerateCatalog(f, "testdata/aws-manifest.json")
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Load("", catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r.Close()
-	for i, path := range []string{local, random, binary} {
-		if err := r.Attach(t.Context(), path); err != nil {
-			t.Fatalf("plugin %d: %v", i, err)
-		}
+	if err := r.Attach(t.Context(), local, random, binary); err != nil {
+		t.Fatal(err)
+	}
+	view := r.WithProviderPins(map[string]string{"registry.terraform.io/hashicorp/aws": "5.0.0"})
+	if view == r || view.CatalogAvailable("aws_sqs_queue") {
+		t.Fatal("expected a view with a stale catalog")
 	}
 	if r.clients[0].raw.AsV5Client() == nil || r.clients[2].raw.AsV6Client() == nil {
 		t.Fatal("unexpected protocol")
@@ -97,7 +112,7 @@ func TestLiveProvider(t *testing.T) {
 			t.Fatalf("%s positive case: %v", tc.resource, ds)
 		}
 		tc.attrs[tc.field] = tc.invalid
-		ds := r.Validate(t.Context(), tc.resource, tc.attrs)
+		ds := view.Validate(t.Context(), tc.resource, tc.attrs)
 		if len(ds) == 0 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Attribute != tc.field || ds[0].Message != "Provider rejected this configuration." {
 			t.Fatalf("%s negative case: %v", tc.resource, ds)
 		}
@@ -105,6 +120,10 @@ func TestLiveProvider(t *testing.T) {
 	ds := r.Validate(t.Context(), "fixture_item", map[string]cty.Value{"label": cty.StringVal("abort")})
 	if !slices.Equal(ds, rpcFailure()) {
 		t.Fatal("plugin termination must defer validation")
+	}
+	r.Close()
+	if len(r.clients) != 0 || view.types["local_file"].rpc != nil || view.types["random_string"].rpc != nil || view.types["fixture_item"].rpc != nil {
+		t.Fatal("close did not detach every client from the pinned view")
 	}
 }
 
