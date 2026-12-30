@@ -10,6 +10,9 @@ import (
 
 func TestProbeValidation(t *testing.T) {
 	path := tftypes.NewAttributePath().WithAttributeName("delay")
+	possible, deferred := rpcDiagnostic(false, path), rpcDiagnostic(false, path)
+	possible.Possible = true
+	deferred.Severity = "deferred"
 	for _, tc := range []struct {
 		name      string
 		baseline  []Diagnostic
@@ -27,6 +30,8 @@ func TestProbeValidation(t *testing.T) {
 		{name: "cancelled during RPC", candidate: []Diagnostic{rpcDiagnostic(false, path)}, cancel: true},
 		{name: "baseline catalog failure", baseline: []Diagnostic{{Code: "TFCK-V007", Severity: "error", Attribute: "delay"}}, candidate: []Diagnostic{rpcDiagnostic(false, path)}, want: true},
 		{name: "warning", candidate: []Diagnostic{rpcDiagnostic(true, path)}},
+		{name: "representative error", candidate: []Diagnostic{possible}},
+		{name: "deferred block conflict", candidate: []Diagnostic{deferred}},
 		{name: "no path", candidate: []Diagnostic{rpcDiagnostic(false, nil)}},
 		{name: "different path", candidate: []Diagnostic{rpcDiagnostic(false, tftypes.NewAttributePath().WithAttributeName("other"))}},
 		{name: "element path", candidate: []Diagnostic{rpcDiagnostic(false, path.WithElementKeyInt(0))}},
@@ -50,12 +55,12 @@ func TestProbeValidation(t *testing.T) {
 				return tc.candidate
 			}
 			r := &Registry{types: map[string]*block{"queue": b}}
-			if got := r.Probe(ctx, "queue", "delay", attrs, tc.baseline, cty.NumberIntVal(1200)); got != tc.want || (calls == 0) != tc.skip || attrs["delay"].IsKnown() {
+			if got := r.Probe(ctx, "queue", "delay", attrs, nil, tc.baseline, cty.NumberIntVal(1200)); got != tc.want || (calls == 0) != tc.skip || attrs["delay"].IsKnown() {
 				t.Fatalf("rejected = %v, calls = %d", got, calls)
 			}
 			cancel()
 			before := calls
-			if r.Probe(ctx, "queue", "delay", attrs, nil, cty.NumberIntVal(1200)) || calls != before {
+			if r.Probe(ctx, "queue", "delay", attrs, nil, nil, cty.NumberIntVal(1200)) || calls != before {
 				t.Fatal("canceled probe dispatched")
 			}
 		})

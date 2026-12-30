@@ -34,7 +34,7 @@ resource "fixture_probe" "this" {
   for_each = var.items
   value    = each.value.nmae
 }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 3}, {"TFCK_EXPRESSION", "error", 4}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 4}}},
 		{name: "map comprehension typo", source: `variable "items" { type = map(object({name = string})) }
 output "names" { value = { for k, v in var.items : k => v.nmae } }
 `, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 2}}},
@@ -57,7 +57,7 @@ module "child" {
   for_each = var.items
 }
 output "name" { value = module.child["probe"].settings.nmae }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 4}, {"TFCK_EXPRESSION", "error", 6}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 6}}},
 		{name: "guarded heterogeneous for_each", source: `resource "fixture_probe" "this" {
   for_each = { probe = { enabled = true }, other = { label = "probe" } }
   value    = each.key == "probe" ? each.value.enabled : false
@@ -98,10 +98,7 @@ output "names" { value = [for v in var.items : v.name if v.enabled] }
 	}
 }
 
-func TestAcceptanceNext(t *testing.T) {
-	if os.Getenv("TFCK_ACCEPT_NEXT") == "" {
-		t.Skip("set TFCK_ACCEPT_NEXT to test pending behavior")
-	}
+func TestAcceptanceRepairs(t *testing.T) {
 	const duplicate = `locals {
   item = {
     name = "first"

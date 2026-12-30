@@ -23,7 +23,7 @@ type scalarDomain struct {
 	choicesAt        hcl.Range
 }
 
-func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bindings, baseline []provider.Diagnostic) {
+func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic) {
 	if m.Concrete || m.parent != nil || m.ctx.Err() != nil {
 		return
 	}
@@ -40,7 +40,7 @@ func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bin
 			domain, via = m.checkBounds(a.Expr)
 		}
 		if domain.path != "" && domain.lower <= domain.upper {
-			m.compareDomain(domain, rules, resource, k, vals, baseline, live, append(via, a.Expr.Range())...)
+			m.compareDomain(domain, rules, resource, k, vals, nested, baseline, live, append(via, a.Expr.Range())...)
 		}
 	}
 }
@@ -128,7 +128,7 @@ func (d scalarDomain) witnesses() []validationWitness {
 	return out
 }
 
-func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint, resource, attribute string, vals bindings, baseline []provider.Diagnostic, live bool, related ...hcl.Range) {
+func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint, resource, attribute string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, live bool, related ...hcl.Range) {
 	code, catalogMsg := "TFCK_RANGE", "Variable validation permits an integer outside the provider range"
 	if domain.choices != nil {
 		code, catalogMsg = "TFCK_ENUM", "Variable validation permits a value outside the provider enumeration"
@@ -153,7 +153,7 @@ func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint,
 				m.probed = map[probeKey]bool{}
 			}
 			m.probed[key] = true
-			if !m.Provider.Probe(m.ctx, resource, attribute, vals, baseline, w.value) {
+			if !m.Provider.Probe(m.ctx, resource, attribute, vals, nested, baseline, w.value) {
 				continue
 			}
 			details := provider.Details{Actual: actual, Expected: catalogExpectation(rules, code)}

@@ -1,0 +1,192 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"golang.org/x/mod/sumdb/dirhash"
+)
+
+func writeProviderFixture(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProviderDiscoveryCLI(t *testing.T) {
+	const address = "registry.example/test/sample"
+	root := t.TempDir()
+	t.Setenv("TF_DATA_DIR", "plugin-data")
+	writeProviderFixture(t, filepath.Join(root, "main.tf"), `locals { n = 1 }`)
+	lock := filepath.Join(root, ".terraform.lock.hcl")
+	writeProviderFixture(t, lock, `provider "`+address+`" {
+ version = "1.2.3"
+ hashes = ["zh:1234"]
+}`)
+	for _, tc := range []struct {
+		name, command string
+		args          []string
+		code          int
+		warning       string
+	}{
+		{"static", "diagnose", nil, 0, ""},
+		{"offline", "diagnose", []string{"--provider-validation", "rpc", "--offline"}, 2, "--offline"},
+		{"explicit opt-in", "diagnose", []string{"--provider-bin", lock}, 2, "--provider-validation rpc"},
+		{"zip hash only", "diagnose", []string{"--provider-validation", "rpc"}, 0, address + ": lockfile has no h1 package hash"},
+		{"editor", "lsp", []string{"--provider-validation", "rpc"}, 2, "requires static"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			args := append([]string{tc.command, "--root", root}, tc.args...)
+			got := run(args, &out, &stderr)
+			if got != tc.code || tc.warning == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), tc.warning) || strings.Contains(stderr.String(), root) {
+				t.Fatalf("exit %d, stderr %q", got, stderr.String())
+			}
+			if tc.name == "zip hash only" && (!strings.Contains(stderr.String(), "terraform init") || !strings.Contains(stderr.String(), "--provider-bin")) {
+				t.Fatal("missing remediation")
+			}
+		})
+	}
+}
+
+func TestBuiltinProviderCLI(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "main.tf")
+	schema := filepath.Join(root, "schema.json")
+	writeProviderFixture(t, main, `resource "terraform_data" "test" {
+ input = { a = 1 }
+ triggers_replace = ["sample", 1]
+}
+data "terraform_remote_state" "test" {
+ backend = "local"
+ config = { path = "not-a-state-file" }
+ defaults = { a = 1 }
+ workspace = "sample"
+}
+output "id" { value = terraform_data.test.id }
+output "state" { value = data.terraform_remote_state.test.outputs.a }
+`)
+	writeProviderFixture(t, schema, `{"format_version":"1.0","provider_schemas":{"terraform.io/builtin/terraform":{
+ "resource_schemas":{"terraform_data":{"block":{"attributes":{
+  "id":{"type":"string","computed":true},"output":{"type":"dynamic","computed":true},"input":{"type":"dynamic","optional":true},"triggers_replace":{"type":"dynamic","optional":true}
+ }}}},
+ "data_source_schemas":{"terraform_remote_state":{"block":{"attributes":{
+  "backend":{"type":"string","required":true},"workspace":{"type":"string","optional":true},"outputs":{"type":"dynamic","computed":true},"config":{"type":"dynamic","optional":true},"defaults":{"type":"dynamic","optional":true}
+ }}}}
+}}}`)
+	args := []string{"diagnose", root, "--offline", "--require-complete"}
+	for _, extra := range [][]string{nil, {"--schema", schema}} {
+		var out, stderr bytes.Buffer
+		if got := run(append(args, extra...), &out, &stderr); got != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") {
+			t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
+		}
+	}
+	writeProviderFixture(t, main, `resource "terraform_data" "test" { output = "not configurable" }
+data "terraform_remote_state" "test" {}`)
+	var out, stderr bytes.Buffer
+	if got := run(args, &out, &stderr); got != 1 || !strings.Contains(out.String(), "[TFCK-V003]") || !strings.Contains(out.String(), "[TFCK-V002]") || strings.Contains(out.String(), "TFCK_SCHEMA") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
+	}
+}
+
+func TestMultipleProviderCLI(t *testing.T) {
+	aws, google := os.Getenv("TFCK_AWS_PROVIDER"), os.Getenv("TFCK_GOOGLE_PROVIDER")
+	if aws == "" || google == "" {
+		t.Skip("set TFCK_AWS_PROVIDER and TFCK_GOOGLE_PROVIDER for live provider tests")
+	}
+	const missing = "registry.example/test/missing"
+	const broken = "registry.example/test/broken"
+	root := t.TempDir()
+	cache := t.TempDir()
+	platform := runtime.GOOS + "_" + runtime.GOARCH
+	t.Setenv("TF_DATA_DIR", "plugin-data")
+	writeProviderFixture(t, filepath.Join(root, "main.tf"), `resource "aws_sqs_queue" "test" { name = "sample" }
+resource "google_compute_network" "test" { name = "sample" }
+`)
+	var lock strings.Builder
+	for _, p := range []struct{ address, version, intentionalFailure, binary string }{
+		{"registry.terraform.io/hashicorp/aws", "6.75.0", "", aws},
+		{missing, "1.0.0", "missing", ""},
+		{broken, "1.0.0", "bad hash", ""},
+		{"registry.terraform.io/hashicorp/google", "8.12.0", "", google},
+	} {
+		hash := "h1:invalid"
+		if p.intentionalFailure != "missing" {
+			dir := filepath.Join(root, "plugin-data", "providers", filepath.FromSlash(p.address), p.version, platform)
+			if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cached := filepath.Join(cache, filepath.Base(p.address))
+			if err := os.Mkdir(cached, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(cached, dir); err != nil {
+				t.Skipf("cannot create package symlink: %v", err)
+			}
+			if p.binary != "" {
+				abs, err := filepath.Abs(p.binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(abs, filepath.Join(cached, filepath.Base(abs))); err != nil {
+					t.Fatal(err)
+				}
+				hash, err = dirhash.HashDir(cached, "", dirhash.Hash1)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeProviderFixture(t, filepath.Join(cached, "terraform-provider-broken"), "invalid plugin contents")
+			}
+		}
+		fmt.Fprintf(&lock, "provider %q {\nversion=%q\nhashes=[%q]\n}\n", p.address, p.version, hash)
+	}
+	writeProviderFixture(t, filepath.Join(root, ".terraform.lock.hcl"), lock.String())
+	var catalog, stderr bytes.Buffer
+	if run([]string{"catalog", "../../internal/provider/testdata/aws-manifest.json"}, &catalog, &stderr) != 0 {
+		t.Fatal(stderr.String())
+	}
+	catalogPath := filepath.Join(root, "catalog.json")
+	writeProviderFixture(t, catalogPath, catalog.String())
+	base := []string{"diagnose", root, "--provider-validation", "rpc", "--catalog", catalogPath}
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"repeatable", []string{"--provider-bin", aws, "--provider-bin", google}, 0},
+		{"explicit failure", []string{"--provider-bin", aws, "--provider-bin", filepath.Join(root, "absent")}, 2},
+		{"locked", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			got := run(append(base, tc.args...), &out, &stderr)
+			if got != tc.code || strings.Contains(stderr.String(), root) || strings.Contains(stderr.String(), cache) {
+				t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
+			}
+			if tc.code == 0 && (!strings.Contains(out.String(), "TFCK-V011") || strings.Contains(out.String(), "TFCK_SCHEMA")) {
+				t.Fatal(out.String())
+			}
+			switch tc.name {
+			case "locked":
+				if !strings.Contains(stderr.String(), missing+":") || !strings.Contains(stderr.String(), broken+":") || strings.Count(stderr.String(), "\n") != 2 {
+					t.Fatal(stderr.String())
+				}
+			case "repeatable":
+				if stderr.Len() != 0 {
+					t.Fatal(stderr.String())
+				}
+			case "explicit failure":
+				if out.Len() != 0 || stderr.String() != "Provider unavailable\n" {
+					t.Fatalf("unexpected output %q, stderr %q", out.String(), stderr.String())
+				}
+			}
+		})
+	}
+}

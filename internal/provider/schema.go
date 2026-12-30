@@ -10,6 +10,8 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/zclconf/go-cty/cty"
@@ -26,8 +28,24 @@ type Registry struct {
 
 type Diagnostic struct {
 	Code, Severity, Attribute, Message string
+	Possible                           bool
 	Details
 	topLevel bool
+}
+
+// NestedBlocks keeps representative blocks out of expression evaluation and
+// distinguishes them from real blocks when checking cardinality.
+type NestedBlocks map[string]BlockGroup
+
+type BlockGroup struct {
+	Instances    []BlockInstance
+	UnknownCount bool
+}
+
+type BlockInstance struct {
+	Value, Label cty.Value
+	Children     NestedBlocks
+	Sample       bool
 }
 
 type block struct {
@@ -39,11 +57,11 @@ type block struct {
 }
 
 type field struct {
-	ty                                                 cty.Type
-	required, readOnly, deprecated, isBlock, sensitive bool
-	mode                                               string
-	nested                                             *block
-	min, max                                           uint64
+	ty                                                           cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive bool
+	mode                                                         string
+	nested                                                       *block
+	min, max                                                     uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -108,6 +126,25 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 			}
 		}
 	}
+	for name, attrs := range map[string]map[string]*tfjson.SchemaAttribute{
+		"terraform_data": {
+			"id":               {AttributeType: cty.String, Computed: true},
+			"input":            {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"output":           {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"triggers_replace": {AttributeType: cty.DynamicPseudoType, Optional: true},
+		},
+		"data.terraform_remote_state": {
+			"backend":   {AttributeType: cty.String, Required: true},
+			"config":    {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"defaults":  {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"outputs":   {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"workspace": {AttributeType: cty.String, Optional: true},
+		},
+	} {
+		if r.types[name] == nil {
+			r.types[name], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
+		}
+	}
 	if catalogPath != "" {
 		if err := r.loadCatalog(catalogPath); err != nil {
 			return nil, err
@@ -126,7 +163,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
@@ -187,10 +224,20 @@ func (r *Registry) Type(resource string) cty.Type {
 	return cty.DynamicPseudoType
 }
 
+// Computed reports whether the provider can supply an omitted attribute.
+func (r *Registry) Computed(resource, attribute string) bool {
+	b := r.types[resource]
+	return b != nil && b.fields[attribute].computed
+}
+
 func (r *Registry) Validate(ctx context.Context, resource string, attrs map[string]cty.Value) []Diagnostic {
+	return r.ValidateBlocks(ctx, resource, attrs, nil)
+}
+
+func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) []Diagnostic {
 	var ds diagnostics
 	if b := r.types[resource]; b != nil {
-		ds = b.validate(ctx, resource, attrs)
+		ds = b.validate(ctx, resource, attrs, blocks)
 	}
 	if reason := r.blocked[resource]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
@@ -201,7 +248,16 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 		}
 	}
 	slices.SortFunc(ds, func(a, b Diagnostic) int {
-		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message))
+		if order := cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message)); order != 0 {
+			return order
+		}
+		if a.Possible == b.Possible {
+			return 0
+		}
+		if a.Possible {
+			return 1
+		}
+		return -1
 	})
 	// Keep exact-path evidence when collapsing identical redacted diagnostics.
 	n := 0
@@ -221,11 +277,28 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 	return ds[:n]
 }
 
-func (b *block) validate(ctx context.Context, resource string, attrs map[string]cty.Value) diagnostics {
+func (b *block) validate(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) diagnostics {
 	var ds diagnostics
-	config := b.normalize("", attrs, &ds, b.rpc != nil)
+	var unknown map[string]bool
+	if b.rpc != nil && len(blocks) > 0 {
+		unknown = make(map[string]bool)
+	}
+	config := b.normalizeBlocks("", attrs, blocks, &ds, b.rpc != nil, unknown)
 	if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
-		ds = append(ds, b.rpc(ctx, resource, config, b.ty)...)
+		for _, d := range b.rpc(ctx, resource, config, b.ty) {
+			if d.Severity == "error" && (unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
+				d.Severity = "deferred"
+				d.Message = "Provider validation depends on an unknown block count."
+				d.Details = Details{}
+			}
+			for path := range unknown {
+				if strings.HasPrefix(d.Attribute, path+".") {
+					d.Possible = true
+					break
+				}
+			}
+			ds = append(ds, d)
+		}
 	}
 	return ds
 }
@@ -240,15 +313,47 @@ func (ds *diagnostics) deferCheck(name string) {
 	*ds = append(*ds, Diagnostic{Code: "TFCK-V008", Severity: "deferred", Attribute: name, Message: "A provider constraint depends on an unknown value."})
 }
 
+func (ds *diagnostics) possibleSince(start int) {
+	for i := start; i < len(*ds); i++ {
+		(*ds)[i].Possible = true
+	}
+}
+
 func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnostics, materialize bool) cty.Value {
-	// Sparse configurations are common with broad provider schemas. Offline
-	// checks only need supplied values plus fields with a presence constraint.
+	return b.normalizeBlocks(prefix, attrs, nil, ds, materialize, nil)
+}
+
+func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, blocks NestedBlocks, ds *diagnostics, materialize bool, unknown map[string]bool) cty.Value {
+	// Offline checks only need supplied values and fields with a presence constraint.
+	var out map[string]cty.Value
+	if materialize {
+		out = make(map[string]cty.Value, len(b.fields))
+	}
 	for name, v := range attrs {
 		f, ok := b.fields[name]
+		group, blocksSupplied := blocks[name]
+		path, start := prefix+name, len(*ds)
 		if !ok {
-			ds.fail("TFCK-V001", prefix+name, "Unsupported provider argument or block.")
-		} else if !materialize && v != cty.NilVal && !v.IsNull() {
-			f.validate(prefix+name, v, ds)
+			ds.fail("TFCK-V001", path, "Unsupported provider argument or block.")
+		} else {
+			if blocksSupplied {
+				// Some SDK schemas expose blocks as collection-valued attributes.
+				f = f.blockForm()
+			}
+			if blocksSupplied && f.nested != nil {
+				f.checkFlags(path, ds)
+				v = f.coerceBlocks(path, group, ds, unknown)
+			} else if v != cty.NilVal && !v.IsNull() {
+				v = f.validate(path, v, ds)
+			} else if materialize {
+				v = f.empty()
+			}
+			if materialize {
+				out[name] = v
+			}
+		}
+		if len(*ds) > start && group.UnknownCount && !slices.ContainsFunc(group.Instances, func(i BlockInstance) bool { return !i.Sample }) {
+			ds.possibleSince(start)
 		}
 	}
 	for _, name := range b.required {
@@ -259,31 +364,153 @@ func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnos
 	if !materialize {
 		return cty.NilVal
 	}
-	out := make(map[string]cty.Value, len(b.fields))
 	for name, f := range b.fields {
-		v := attrs[name]
-		if v == cty.NilVal || v.IsNull() {
+		if _, ok := out[name]; !ok {
 			out[name] = f.empty()
-		} else {
-			out[name] = f.validate(prefix+name, v, ds)
 		}
 	}
 	return cty.ObjectVal(out)
 }
 
-func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
+func (f field) checkFlags(path string, ds *diagnostics) {
 	if f.readOnly {
 		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.")
 	}
 	if f.deprecated {
 		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute."})
 	}
+}
+
+func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
+	f.checkFlags(path, ds)
 	if v.Type().IsPrimitiveType() {
 		v, _ = v.Unmark()
 	} else {
 		v, _ = v.UnmarkDeep()
 	}
 	return f.coerce(path, v, ds)
+}
+
+func (f field) blockForm() field {
+	if f.nested != nil || !(f.ty.IsListType() || f.ty.IsSetType()) || !f.ty.ElementType().IsObjectType() {
+		return f
+	}
+	ty := f.ty.ElementType()
+	fields := make(map[string]field, len(ty.AttributeTypes()))
+	for name, child := range ty.AttributeTypes() {
+		fields[name] = field{ty: child}
+	}
+	f.nested = &block{fields: fields, ty: ty}
+	f.mode = "list"
+	if f.ty.IsSetType() {
+		f.mode = "set"
+	}
+	return f
+}
+
+func (f field) coerceBlocks(path string, group BlockGroup, ds *diagnostics, unknown map[string]bool) cty.Value {
+	if group.UnknownCount && unknown != nil {
+		unknown[path] = true
+	}
+	one := f.mode == "single" || f.mode == "group"
+	minItems, maxItems := f.min, f.max
+	if one {
+		maxItems = 1
+		if f.required {
+			minItems = max(minItems, 1)
+		}
+	}
+	var list, knownSet, realSet []cty.Value
+	var realCount uint64
+	firstReal := cty.NilVal
+	keyed := map[string]cty.Value{}
+	used := map[string]bool{}
+	if f.mode == "map" {
+		for _, item := range group.Instances {
+			if k := item.Label; !item.Sample && k != cty.NilVal && k.IsKnown() && !k.IsNull() && !k.IsMarked() {
+				used[k.AsString()] = true
+			}
+		}
+	}
+	for i, item := range group.Instances {
+		start := len(*ds)
+		v := f.nested.normalizeBlocks(path+".", item.Value.AsValueMap(), item.Children, ds, true, unknown)
+		if item.Sample {
+			ds.possibleSince(start)
+		} else {
+			realCount++
+			if firstReal == cty.NilVal {
+				firstReal = v
+			}
+			if f.mode == "set" && (minItems > 0 || maxItems > 0) {
+				if item.Value.IsWhollyKnown() && v.IsWhollyKnown() {
+					knownSet = append(knownSet, v)
+					realSet = append(realSet, v)
+				} else {
+					realSet = append(realSet, cty.UnknownVal(f.nested.ty))
+				}
+			}
+		}
+		if f.mode == "map" {
+			// A symbolic label needs a wire key but must not replace a real block.
+			label := item.Label
+			knownLabel := label != cty.NilVal && label.IsKnown() && !label.IsNull() && !label.IsMarked()
+			var key string
+			if knownLabel {
+				key = label.AsString()
+			}
+			if _, exists := keyed[key]; !knownLabel || exists || item.Sample && used[key] {
+				key = strconv.Itoa(i)
+				for used[key] {
+					key += "_"
+				}
+				used[key] = true
+			}
+			keyed[key] = v
+		} else {
+			list = append(list, v)
+		}
+	}
+	lower, upper := realCount, realCount
+	if len(realSet) > 0 {
+		lower = 1
+		if !f.nested.ty.HasDynamicTypes() {
+			upper = uint64(cty.SetVal(realSet).LengthInt())
+			if len(knownSet) > 0 {
+				lower = uint64(cty.SetVal(knownSet).LengthInt())
+			}
+		}
+	}
+	switch {
+	case !group.UnknownCount && upper < minItems || maxItems != 0 && lower > maxItems:
+		ds.fail("TFCK-V005", path, "Incorrect number of provider blocks.")
+	case lower < minItems || maxItems != 0 && (group.UnknownCount || upper > maxItems):
+		ds.deferCheck(path)
+	}
+	if len(group.Instances) == 0 && group.UnknownCount {
+		return cty.UnknownVal(f.ty)
+	}
+	if one {
+		// shortcut: Single RPC fields carry the real block first; validating both would need another payload.
+		if firstReal != cty.NilVal {
+			return firstReal
+		}
+		if len(list) == 0 {
+			return f.empty()
+		}
+		return list[0]
+	}
+	var raw cty.Value
+	if f.mode == "map" {
+		raw = cty.ObjectVal(keyed)
+	} else {
+		raw = cty.TupleVal(list)
+	}
+	result, err := convert.Convert(raw, f.ty)
+	if err != nil {
+		return mismatch(path, f.ty, ds)
+	}
+	return result
 }
 
 func (f field) empty() cty.Value {
