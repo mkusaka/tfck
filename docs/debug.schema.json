@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tfck debug and explain 1.0",
+  "description": "Value-free analysis trace with source ranges and the ordinary diagnostics report.",
+  "type": "object",
+  "required": ["schema_version", "nodes", "query", "report"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "nodes": {
+      "type": ["array", "null"],
+      "description": "Null for a snapshot with no traced declarations.",
+      "items": {"$ref": "#/$defs/node"}
+    },
+    "query": {
+      "description": "The result of explain, or null for debug and invalid queries.",
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/node", "properties": {"kind": {"const": "query"}}}
+      ]
+    },
+    "report": {"$ref": "diagnostics.schema.json"}
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": [
+        "kind", "address", "type", "known", "sensitive", "nullability",
+        "dependencies", "range"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["declaration", "binding", "assignment", "query"]},
+        "address": {"type": "string", "minLength": 1},
+        "instance": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based iteration ordinal within this trace, never an instance key."
+        },
+        "virtual": {
+          "type": "boolean",
+          "description": "True for a representative instance of a collection with unknown membership."
+        },
+        "origin": {
+          "enum": ["symbolic_input", "assignment", "default", "default_on_null", "missing"],
+          "description": "Variable input source. Omitted for sensitive values and non-variable declarations."
+        },
+        "type": {"type": "string", "minLength": 1},
+        "known": {"type": "boolean"},
+        "sensitive": {"type": "boolean"},
+        "nullability": {"enum": ["non_null", "null", "maybe_null", "redacted"]},
+        "dependencies": {
+          "type": ["array", "null"],
+          "items": {"type": "string"},
+          "description": "Referenced declarations in deterministic order."
+        },
+        "range": {"$ref": "diagnostics.schema.json#/$defs/location"}
+      },
+      "if": {"properties": {"sensitive": {"const": true}}},
+      "then": {
+        "properties": {
+          "type": {"const": "redacted"},
+          "nullability": {"const": "redacted"},
+          "origin": false
+        }
+      }
+    }
+  }
+}

@@ -201,7 +201,7 @@ func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnos
 	for name, f := range b.fields {
 		v := attrs[name]
 		if v == cty.NilVal || v.IsNull() {
-			out[name] = f.empty(prefix+name, ds)
+			out[name] = f.empty()
 		} else {
 			out[name] = f.validate(prefix+name, v, ds)
 		}
@@ -224,7 +224,7 @@ func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
 	return f.coerce(path, v, ds)
 }
 
-func (f field) empty(path string, ds *diagnostics) cty.Value {
+func (f field) empty() cty.Value {
 	if f.isBlock {
 		switch f.mode {
 		case "list":
@@ -234,7 +234,13 @@ func (f field) empty(path string, ds *diagnostics) cty.Value {
 		case "set":
 			return cty.SetValEmpty(f.nested.ty)
 		case "group":
-			return f.nested.normalize(path+".", nil, ds, true)
+			// An absent group has a structural default. Its child arguments
+			// become mandatory only if the group itself was supplied.
+			attrs := make(map[string]cty.Value, len(f.nested.fields))
+			for name, child := range f.nested.fields {
+				attrs[name] = child.empty()
+			}
+			return cty.ObjectVal(attrs)
 		}
 	}
 	return cty.NullVal(f.ty)
@@ -243,6 +249,9 @@ func (f field) empty(path string, ds *diagnostics) cty.Value {
 func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 	if f.nested != nil {
 		if !v.IsKnown() {
+			if v.Type().IsPrimitiveType() {
+				return mismatch(path, f.ty, ds)
+			}
 			if f.min > 0 || f.max > 0 {
 				ds.deferCheck(path)
 			}
@@ -266,7 +275,7 @@ func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 			k, x := it.Element()
 			var y cty.Value
 			switch {
-			case !x.IsKnown():
+			case !x.IsKnown() && !x.Type().IsPrimitiveType():
 				y = cty.UnknownVal(f.nested.ty)
 			case !x.IsNull() && (x.Type().IsObjectType() || x.Type().IsMapType()):
 				y = f.nested.normalize(path+".", x.AsValueMap(), ds, true)
@@ -286,7 +295,7 @@ func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 			if len(list) > 1 || f.min > 0 || f.required {
 				ds.fail("TFCK-V005", path, "Incorrect number of provider blocks.")
 			}
-			return cty.NullVal(f.ty)
+			return f.empty()
 		}
 		if mapping {
 			v = cty.ObjectVal(keyed)

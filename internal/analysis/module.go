@@ -25,6 +25,8 @@ type input struct {
 	expr hcl.Expression
 }
 type decl struct {
+	origin       string
+	nonEmpty     bool
 	nonNull      bool
 	defaults     *typeexpr.Defaults
 	invalid      bool
@@ -102,6 +104,10 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		if !ds.HasErrors() {
 			v := m.eval(e, nil)
 			n := s.node("query", v, e.Range(), nil)
+			n.Kind = "query"
+			if !n.Sensitive && m.fact(e, nil).NonNull {
+				n.Nullability = "non_null"
+			}
 			s.report.Answer = &n
 		}
 	}
@@ -302,7 +308,14 @@ func (m *module) resolve(k string) cty.Value {
 	m.current = prev
 	m.address = address
 	if m.Trace {
-		m.report.Nodes = append(m.report.Nodes, m.node(m.prefix+k, v, d.pos, sorted(d.deps)))
+		node := m.node(m.prefix+k, v, d.pos, sorted(d.deps))
+		if !node.Sensitive {
+			node.Origin = d.origin
+			if d.nonNull && !d.invalid {
+				node.Nullability = "non_null"
+			}
+		}
+		m.report.Nodes = append(m.report.Nodes, node)
 	}
 	return v
 }

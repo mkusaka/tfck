@@ -15,16 +15,26 @@ The compatibility profile produced the following results. Counts describe this s
 - The VPC sample exercises 239 input declarations and 84 resource or data blocks. The security group sample adds optional object fields and repeated resources. The network sample includes five local child modules.
 - Symbolic analysis deferred 97 checks for unavailable schemas, 86 for instance counts, 16 for dynamic blocks, nine for instance keys and three for conditions. Input defaults reduce the total from 211 to 12 deferred checks in concrete mode. This comparison exposes how much depends on assumptions about root inputs.
 - The three concrete errors correspond to required inputs `project_id`, `network_name` and `subnets` in the network root. The declarations at lines 17, 22 and 45 of its variables file have no defaults. No false positive was observed among the reported errors. The absence of errors in symbolic mode does not establish that every expression is valid.
-- Each temporary root was also tested with an undeclared variable reference and a numeric set used as a resource's `for_each`. All six seeded errors were detected at their source lines. This small trial does not estimate recall for provider rules, conditional branches or arbitrary modules.
+- Each temporary root was also tested with an undeclared variable reference and a numeric set used as a resource's `for_each`. All six seeded errors were detected at their source lines with codes `TFCK_REFERENCE` and `TFCK_EACH`. This small trial does not estimate recall for provider rules, conditional branches or arbitrary modules.
+
+## Nullability and fallback review
+
+Strict symbolic analysis reported 43 warnings. Of these, 42 were `TFCK_NULL_USE` (28 in VPC, six in security group and eight in network). The remaining `TFCK_NULL_META` concerned `for_each = var.customer_gateways` in VPC. Its default is an empty map, and the declaration permits callers to pass null. No `TFCK_OPTIONAL_DEFAULT` warnings occurred. The warnings concern direct inputs used as conditions, collections and object parents where a caller can explicitly supply null. Multiple expressions may depend on one input. The count measures diagnostic sites. Some share the same underlying cause. Neither compatible mode nor strict concrete mode emitted fallback or nullability warnings on the tested snapshots.
+
+An initial rule also warned about nullable `each.value` in comprehensions returning merged objects. In the network firewall module, successful calls to `merge` already guarantee an object. Restricting speculative null warnings to direct variable uses reduced the strict symbolic count from 101 to 42. Concrete mode also initially flagged a known false boolean inside a default object and guarded branches selected by overridable defaults. We removed these inferences from concrete-mode advice.
+
+Synthetic tests cover lazy fallback behavior and branch-local facts, including negative examples with nullable objects and missing map keys. The public samples did not independently exercise every fallback rule. The remaining possible null uses have not been verified against every caller or execution path.
 
 ## Reproduction
 
 Build the CLI from the repository root and run the following commands. Python fetches only the listed files over HTTPS from the pinned revisions. The analyzer runs locally on each copy.
 
 ```sh
-go build -o tfck ./cmd/tfck
+go build -trimpath -o tfck ./cmd/tfck
 python3 scripts/trials.py --binary ./tfck
 python3 scripts/trials.py --binary ./tfck --mode concrete --details
+python3 scripts/trials.py --binary ./tfck --profile strict --details
+python3 scripts/trials.py --binary ./tfck --profile strict --mode concrete
 python3 scripts/trials.py --binary ./tfck --mutate
 ```
 

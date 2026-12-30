@@ -18,6 +18,14 @@ variable "settings" {
 variable "optional" { type = object({ label=string }) }
 variable "names" { type = map(string) }
 variable "items" { type = list(string) }
+variable "labels" {
+ type = map(string)
+ nullable = false
+}
+variable "ports" {
+ type = map(number)
+ nullable = false
+}
 `
 
 func TestRedundantFallbacks(t *testing.T) {
@@ -34,6 +42,16 @@ func TestRedundantFallbacks(t *testing.T) {
 		{`coalescelist([],["a"])`, "TFCK_COALESCELIST", false},
 		{`coalescelist(["a"],[])`, "TFCK_COALESCELIST", false},
 		{`coalescelist(var.items,["a"])`, "", false},
+		{`can(lookup(var.labels,"missing","other"))`, "TFCK_CAN", false},
+		{`can(lookup(var.labels,"missing",null))`, "TFCK_CAN", false},
+		{`can(lookup(var.names,"missing","other"))`, "", false},
+		{`can(lookup(var.labels,var.maybe,"other"))`, "", false},
+		{`can(lookup(var.ports,"missing",var.maybe))`, "", false},
+		{`can(lookup(var.labels,"missing"))`, "", false},
+		{`coalesce(var.maybe,"")`, "TFCK_COALESCE", true},
+		{`coalesce(var.maybe,null,"")`, "TFCK_COALESCE", true},
+		{`coalesce(var.maybe,"","real")`, "", false},
+		{`try(var.items[0])`, "TFCK_TRY", false},
 		{`can(42)`, "TFCK_CAN", false},
 		{`coalesce(var.n,0)`, "TFCK_COALESCE", false},
 		{`coalesce("ok","unknown")`, "TFCK_COALESCE", false},

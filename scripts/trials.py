@@ -62,7 +62,7 @@ def run(args, repository, revision, stage):
     if args.mutate:
         detected = {(d["range"]["line"], d["code"]) for d in report["diagnostics"]
                     if d["range"]["file"] == "trial.tf" and d["severity"] == "error"}
-        if not {(1, "TFCK_EXPRESSION"), (2, "TFCK_EACH")} <= detected:
+        if not {(1, "TFCK_REFERENCE"), (2, "TFCK_EACH")} <= detected:
             raise SystemExit(f"{name}: a seeded error was missed")
     if args.details:
         for d in report["diagnostics"] or []:

@@ -53,3 +53,32 @@ func TestCatalog(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestReviewedException(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "fixture.tf"), []byte("locals { n = try(null, 0) }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	args := []string{"diagnose", root, "--format", "json", "--fail-on", "warning"}
+	if run(args, &out, &errOut) != 1 {
+		t.Fatal(out.String(), errOut.String())
+	}
+	var raw struct{ Diagnostics []struct{ ID string } }
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil || len(raw.Diagnostics) != 1 {
+		t.Fatal(err, out.String())
+	}
+	path := filepath.Join(root, "waivers.json")
+	args = append(args, "--suppress", path)
+	for _, reason := range []string{"", "fixture-only-exception"} {
+		out.Reset()
+		waiver, _ := json.Marshal(map[string]string{raw.Diagnostics[0].ID: reason})
+		if err := os.WriteFile(path, waiver, 0600); err != nil {
+			t.Fatal(err)
+		}
+		code := run(args, &out, &errOut)
+		if reason == "" && code != 2 || reason != "" && (code != 0 || !strings.Contains(out.String(), "suppressed") || strings.Contains(out.String(), reason)) {
+			t.Fatal(code, out.String())
+		}
+	}
+}

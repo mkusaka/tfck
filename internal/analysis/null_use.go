@@ -4,14 +4,16 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // Check only evaluated operands. Conditional branches, short-circuit RHSs
 // and lazy arguments need path facts, so do not descend into them blindly.
 func (m *module) checkNullUse(e hcl.Expression, ctx *hcl.EvalContext) {
 	warn := func(arg hcl.Expression) {
-		if !m.Strict || !strings.HasPrefix(attrPath(arg), "var.") {
+		if m.Concrete || !m.Strict || !strings.HasPrefix(attrPath(arg), "var.") {
 			return
 		}
 		f := m.fact(arg, ctx)
@@ -67,5 +69,45 @@ func (m *module) checkNullUse(e hcl.Expression, ctx *hcl.EvalContext) {
 		if x.Op != hclsyntax.OpLogicalAnd && x.Op != hclsyntax.OpLogicalOr {
 			warn(x.RHS)
 		}
+	}
+}
+
+// Meta-arguments determine instance addresses. A null count or collection is
+// invalid even when a particular environment usually supplies a value.
+func (m *module) checkMetaNull(e hcl.Expression) {
+	if !m.Strict || m.Concrete || !strings.HasPrefix(attrPath(e), "var.") {
+		return
+	}
+	f := m.fact(e, nil)
+	if f.Safe && !f.NonNull && !f.Null {
+		m.possible++
+		m.add("TFCK_NULL_META", "warning", "A nullable input may produce an invalid instance count or collection", e.Range())
+		m.possible--
+	}
+}
+
+// Surface a supplied null that is consumed by a nested optional default.
+// Inspect only literal assignments. Do not infer caller intent from computed
+// resource objects or disclose object keys in diagnostics.
+func (m *module) checkOptional(e hcl.Expression, defs *typeexpr.Defaults) {
+	if defs == nil || !m.Strict || e == nil {
+		return
+	}
+	pairs, ds := hcl.ExprMap(e)
+	if ds.HasErrors() {
+		return
+	}
+	for _, p := range pairs {
+		k, ds := p.Key.Value(nil)
+		if ds.HasErrors() || k.IsMarked() || k.Type() != cty.String || !k.IsKnown() || k.IsNull() {
+			continue
+		}
+		name := k.AsString()
+		if def, ok := defs.DefaultValues[name]; ok && !def.IsNull() {
+			if literal, ok := p.Value.(*hclsyntax.LiteralValueExpr); ok && literal.Val.IsNull() {
+				m.add("TFCK_OPTIONAL_DEFAULT", "warning", "An explicit null here selects the optional attribute default", p.Value.Range())
+			}
+		}
+		m.checkOptional(p.Value, defs.Children[name])
 	}
 }

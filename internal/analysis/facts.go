@@ -132,6 +132,7 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 			f = valueFacts(d.val)
 			f.defaults = d.defaults
 			f.NonNull = f.NonNull || d.nonNull
+			f.NonEmpty = f.NonEmpty || d.nonEmpty
 			if root == "local" && !d.val.IsKnown() {
 				inner := sub(d.expr)
 				f.NonNull = f.NonNull || inner.NonNull

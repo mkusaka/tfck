@@ -12,12 +12,20 @@ import (
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	a := attributes(b.Body)
+	instance := 0
 	one := func(scope bindings) cty.Value {
+		if len(scope) > 0 {
+			instance++
+		}
 		if m.Trace {
 			for _, id := range sorted(scope) {
 				obj := scope[id]
 				for _, field := range sorted(obj.Type().AttributeTypes()) {
-					m.report.Nodes = append(m.report.Nodes, m.node(m.prefix+key+"."+id+"."+field, obj.GetAttr(field), b.DefRange, sorted(m.current.deps)))
+					node := m.node(m.prefix+key+"."+id+"."+field, obj.GetAttr(field), b.DefRange, sorted(m.current.deps))
+					node.Kind = "binding"
+					node.Instance = instance
+					node.Virtual = m.possible > 0
+					m.report.Nodes = append(m.report.Nodes, node)
 				}
 			}
 		}
@@ -38,7 +46,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			}
 			return m.child(b, a, args)
 		}
-		return m.resource(key, b, a, scope)
+		return m.resource(key, b, a, scope, instance)
 	}
 	if x := a["count"]; x != nil {
 		if a["for_each"] != nil {
@@ -46,6 +54,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		n, _ := m.eval(x.Expr, nil).Unmark()
+		m.checkMetaNull(x.Expr)
 		v, err := convert.Convert(n, cty.Number)
 		if err != nil || v.IsNull() {
 			m.add("TFCK_COUNT", "error", "Invalid count", x.Range)
@@ -55,7 +64,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if !v.IsKnown() {
 			m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
 			m.possible++
-			sample := at(cty.UnknownVal(cty.Number))
+			sample := at(cty.UnknownVal(cty.Number).RefineNotNull())
 			m.possible--
 			return cty.UnknownVal(cty.List(sample.Type()))
 		}
@@ -79,6 +88,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		return one(bindings{})
 	}
 	raw := m.eval(x.Expr, nil)
+	m.checkMetaNull(x.Expr)
 	v, marks := raw.Unmark()
 	t := v.Type()
 	if len(marks) > 0 || t.IsSetType() && raw.ContainsMarked() {
@@ -105,7 +115,11 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			item = cty.UnknownVal(t.ElementType())
 		}
 		m.possible++
-		sample := at(cty.UnknownVal(cty.String), item)
+		key := cty.UnknownVal(cty.String).RefineNotNull()
+		if t.IsSetType() {
+			item = key
+		}
+		sample := at(key, item)
 		m.possible--
 		m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
 		return cty.UnknownVal(cty.Map(sample.Type()))
@@ -190,7 +204,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 		vals[k] = cty.TupleVal(list)
 	}
 }
-func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings) cty.Value {
+func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {
 	name := b.Labels[0]
 	if b.Type == "data" {
 		name = "data." + name
@@ -208,7 +222,11 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		}
 		v := m.eval(a.Expr, scope)
 		if m.Trace {
-			m.report.Nodes = append(m.report.Nodes, m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps)))
+			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps))
+			node.Kind = "assignment"
+			node.Instance = instance
+			node.Virtual = m.possible > 0
+			m.report.Nodes = append(m.report.Nodes, node)
 		}
 		vals[k] = v
 		m.refine(name, k, a.Expr)

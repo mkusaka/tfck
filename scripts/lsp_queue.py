@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/queues/main.tf"
@@ -57,6 +58,92 @@ def exchange(binary, source, target="each.value.seconds", expect="each.value.sec
     return diagnostics
 
 
+def edit_parity(binary):
+    """Compare the same editor process with fresh analysis after every edit."""
+    uri = EXAMPLE.as_uri()
+    template = """variable "config" {
+  type = object({label = optional(string)})
+  default = {}
+  nullable = FLAG
+}
+locals {
+  original = var.config
+  result = try(var.config.label, "fallback")
+}
+"""
+    source = template.replace("FLAG", "true")
+    server = subprocess.Popen(
+        [binary, "lsp", "--offline"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    timeout = threading.Timer(60, server.kill)
+    timeout.start()
+
+    def send(method, params, request_id=None):
+        server.stdin.write(protocol_frame(method, params, request_id))
+        server.stdin.flush()
+
+    def receive():
+        size = None
+        while True:
+            header = server.stdout.readline()
+            assert header, "Unexpected end of server output"
+            if header == b"\r\n":
+                break
+            key, value = header.split(b":", 1)
+            if key.lower() == b"content-length":
+                size = int(value)
+        assert size is not None
+        message = json.loads(server.stdout.read(size))
+        assert "error" not in message
+        return message
+
+    try:
+        send("initialize", {"capabilities": {}}, 1)
+        assert receive()["id"] == 1
+        send("initialized", {})
+        previous = ""
+        for version, flag in enumerate(("true", "false", "true"), 1):
+            source = template.replace("FLAG", flag)
+            document = {"uri": uri, "version": version}
+            if not previous:
+                send("textDocument/didOpen", {"textDocument": {**document, "text": source}})
+            else:
+                col = template.splitlines()[3].index("FLAG")
+                send("textDocument/didChange", {
+                    "textDocument": document,
+                    "contentChanges": [{
+                        "range": {"start": {"line": 3, "character": col},
+                                  "end": {"line": 3, "character": col + len(previous)}},
+                        "text": flag,
+                    }],
+                })
+            previous = flag
+            send("textDocument/hover", {
+                "textDocument": {"uri": uri},
+                "position": {"line": 6, "character": 19},
+            }, version + 1)
+            messages = [receive(), receive()]
+            hover = next(m for m in messages if m.get("id") == version + 1)
+            expect = ("explicit null uses the default" if flag == "false"
+                      else "explicit null overrides the default")
+            assert expect in hover["result"]["contents"]["value"]
+            update = next(m["params"] for m in messages
+                          if m.get("method") == "textDocument/publishDiagnostics")
+            assert update["version"] == version and update["uri"] == uri
+            assert update["diagnostics"] == exchange(binary, source, "var.config", expect)
+            codes = {d["code"] for d in update["diagnostics"]}
+            assert ("TFCK_TRY" in codes) == (flag == "false")
+        send("shutdown", {}, 9)
+        assert receive()["id"] == 9
+        send("exit", {})
+        assert server.wait(timeout=5) == 0
+    finally:
+        timeout.cancel()
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+
+
 def main(binary):
     source = EXAMPLE.read_text(encoding="utf-8")
     warnings = [d for d in exchange(binary, source) if d["code"] == "TFCK_RANGE"]
@@ -88,6 +175,7 @@ locals {
     assert {"TFCK_TRY", "TFCK_DEFAULT_NON_NULL"} <= {d["code"] for d in diagnostics}
     exchange(binary, fixture, "var.options.description", "optional, nullable")
     exchange(binary, fixture, "var.options.enabled", "missing or null uses the default")
+    edit_parity(binary)
     print("Queue projection, unsaved correction, dead fallback and nullability hints passed")
 
 

@@ -49,6 +49,11 @@ type Diagnostic struct {
 	ID              string     `json:"id"`
 }
 type Node struct {
+	Kind     string `json:"kind"`
+	Instance int    `json:"instance,omitempty"`
+	Virtual  bool   `json:"virtual,omitempty"`
+	Origin   string `json:"origin,omitempty"`
+
 	Nullability  string   `json:"nullability"`
 	Address      string   `json:"address"`
 	Type         string   `json:"type"`
@@ -198,7 +203,7 @@ func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Nod
 	for i, name := range deps {
 		deps[i] = safeAddress(name)
 	}
-	return Node{status, safeAddress(addr), t, u.IsWhollyKnown(), len(marks) > 0, deps, s.loc(r)}
+	return Node{Kind: "declaration", Nullability: status, Address: safeAddress(addr), Type: t, Known: u.IsWhollyKnown(), Sensitive: len(marks) > 0, Dependencies: deps, Range: s.loc(r)}
 }
 func shape(t cty.Type, depth int) string {
 	if depth > 6 {

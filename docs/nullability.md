@@ -35,3 +35,13 @@ In [the example](../examples/nulls/main.tf), the parent object always exists. Th
 Avoid rewriting every try to coalesce. The former handles dynamic evaluation errors. The latter evaluates its arguments and also skips empty strings. A conditional with an explicit null test preserves empty strings. Use a guard when accessing an attribute of a potentially null object.
 
 The compatibility job runs `python3 scripts/nullability.py` against Terraform 1.15.0 console and validate. See the [variable reference](https://developer.hashicorp.com/terraform/language/block/variable), [optional attributes](https://developer.hashicorp.com/terraform/language/expressions/type-constraints) and [try semantics](https://developer.hashicorp.com/terraform/language/functions/try).
+
+## Additional edge cases
+
+- A strict symbolic check of a direct nullable input to count or for_each can emit TFCK_NULL_META. An invalid concrete value is an error at evaluation time.
+- A strict literal check of null supplied to a non-null optional attribute default emits TFCK_OPTIONAL_DEFAULT. An omitted optional field alone is expected.
+- Direct input validation of the form `var.name != null && var.name != ""` can refine subsequent coalesce and null checks. An OR cannot establish both facts. The validation is checked before its own postconditions are available.
+- When a null guard selects a branch, the fallback checker uses the guard only in that branch. It does not reuse those facts in siblings, other module instances or later revisions.
+- try and can do not hide references to undeclared variables, locals or modules. A failed lookup of a dynamic map key is a different case.
+- An input flag must be constant and convertible to bool using Terraform conversion rules. A numeric zero and the string "0" have different behavior.
+- A known value from one concrete run is insufficient evidence to remove a guard from the interface. TFCK_NULL_USE is limited to direct symbolic variable traversals in strict mode. Nested expressions and unsupported control flow may remain unclassified.

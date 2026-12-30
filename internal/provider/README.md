@@ -65,3 +65,18 @@ The verifier image is pinned by its manifest digest from [the upstream build](ht
 The interval tests independently enumerate concrete outcomes on small domains. They complement the proofs by checking how the predicates correspond to concrete valid and invalid combinations. The mutation suite perturbs both range endpoints, the range conjunction, three count comparisons and each of the four input default flags. The default test enumerates all sixteen combinations, including both values of the null flag for an omitted argument.
 
 The local Java 21 verification run against the pinned assembly and Z3 4.16.0 reported zero errors for all four functions. The first attempt exposed a Gobra keyword collision in the Go parameter name `low`. Renaming the interval parameters to `lower` and `upper` kept the verifier input aligned with production. After the rename, all ten mutations were killed and the provider unit tests passed.
+
+An additional local transport experiment built the HashiCorp local 2.5.3 provider source using plugin framework 1.16.1 in a separate process. Anonymous pipes connected its gRPC server to each client protocol because the test environment disallowed plugin sockets. Both protocol 5 and 6 retrieved the schema and accepted valid, null and unknown file permissions. Both rejected the invalid octal mode `9999` with the path `file_permission`. The initial experiment used a temporary harness. The reusable wire.sh overlay reproduced all eight cases under Go 1.27.5. The normal executable discovery and handshake still require the integration job.
+
+## Provider acceptance matrix
+
+| Check | What it exercises | What remains outside its scope |
+| --- | --- | --- |
+| Schema unit tests | Required, computed, nested list, map, set, group and single values, typed nulls and sensitivity | Plugin-side validation and configuration |
+| Adapter tests | Protocol 5 and 6 resource and data requests, independent MessagePack decoding, severity and path filtering | Process startup and transport |
+| Optional wire experiment | HashiCorp local 2.5.3 resource validation over gRPC in two processes, with version-specific framework adapters | Stock binary handshake and other providers |
+| Linux amd64 integration | Pinned local and random executables for protocol 5, a controlled test server for protocol 6, actual plugin startup | Real protocol 6 provider binary, non-Linux hosts and cloud APIs |
+
+To rerun the pipe experiment, point `LOCAL_PROVIDER_SOURCE` at a trusted checkout of [local v2.5.3](https://github.com/hashicorp/terraform-provider-local/tree/v2.5.3) and run `bash internal/provider/wire.sh`. It needs Go, Python 3 and the module dependencies. The script uses a Go overlay to replace the upstream entry point during compilation and separate temporary module files. It leaves the provider checkout and tfck module files unchanged. Treat the checkout as executable code. This optional check is separate from normal builds, CI and release packaging.
+
+The production CLI only links client libraries. Neither the framework experiment nor the server fixture runs during release packaging. The release script collects runtime module licenses for all targets, including the terraform-json replacement. Verify the selected provider binary and trust boundary separately. A complete RPC response may omit checks until inputs are known, credentials are configured or planning occurs. An accepted unknown value is not proof of a valid concrete configuration.

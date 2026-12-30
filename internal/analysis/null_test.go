@@ -113,3 +113,52 @@ func TestPrecedence(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestValidateBeforeNarrowing(t *testing.T) {
+	for _, c := range []struct {
+		condition string
+		warn      bool
+	}{
+		{"var.x != null && var.x != \"\"", true},
+		{"var.x != null", false},
+		{"var.x != null || var.x != \"\"", false},
+	} {
+		o := snapshot(t, "variable \"x\" {\n type=string\n validation {\n condition="+c.condition+"\n error_message=\"invalid\"\n }\n}\nlocals { y=coalesce(var.x,\"alternate\") }")
+		r := check(t, o)
+		possible := false
+		for _, d := range r.Diagnostics {
+			if d.Code == "TFCK_NULL_VALIDATION" {
+				t.Fatal("validation assumed itself")
+			}
+			if d.Code == "TFCK_COALESCE" {
+				possible = true
+			}
+		}
+		if possible != c.warn {
+			t.Fatal(c, r)
+		}
+	}
+}
+
+func TestNullEdges(t *testing.T) {
+	for _, tc := range []struct{ src, code string }{
+		{"locals { v=try(var.absent,0) }", "TFCK_REFERENCE"},
+		{"locals { v=can(local.absent) }", "TFCK_REFERENCE"},
+		{"variable \"x\" { type=map(string) }\nresource \"x\" \"y\" { for_each=var.x }", "TFCK_NULL_META"},
+		{"variable \"x\" {\n type=object({a=optional(string,\"x\")})\n default={a=null}\n}", "TFCK_OPTIONAL_DEFAULT"},
+		{"variable \"x\" {\n type=string\n nullable=false\n validation {\n condition=var.x!=null\n error_message=\"error\"\n }\n}", "TFCK_NULL_VALIDATION"},
+	} {
+		o := snapshot(t, tc.src)
+		o.Strict = true
+		r := check(t, o)
+		found := false
+		for _, d := range r.Diagnostics {
+			if d.Code == tc.code {
+				found = true
+			}
+		}
+		if !found {
+			t.Error(tc, r)
+		}
+	}
+}

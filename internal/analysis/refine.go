@@ -40,7 +40,7 @@ func (m *module) refine(resource, k string, e hcl.Expression) {
 		return
 	}
 	d := m.items[path]
-	if d == nil || d.block == nil || !d.done || d.val.IsKnown() {
+	if d == nil || d.block == nil || !d.done || d.invalid || d.val.IsKnown() {
 		return
 	}
 	typ := d.val.Type()
@@ -137,6 +137,15 @@ func (d *scalarDomain) bound(x *hclsyntax.BinaryOpExpr) bool {
 	if call, ok := rhs.(*hclsyntax.FunctionCallExpr); ok && x.Op == hclsyntax.OpEqual && call.Name == "floor" && len(call.Args) == 1 && !call.ExpandFinal && attrPath(call.Args[0]) == d.path {
 		return true
 	}
+	switch expr := rhs.(type) {
+	case *hclsyntax.LiteralValueExpr:
+	case *hclsyntax.UnaryOpExpr:
+		if _, ok := expr.Val.(*hclsyntax.LiteralValueExpr); !ok || expr.Op != hclsyntax.OpNegate {
+			return false
+		}
+	default:
+		return false
+	}
 	v, ds := rhs.Value(nil)
 	if ds.HasErrors() || v.Type() != cty.Number || v.IsNull() || !v.IsKnown() {
 		return false
@@ -209,7 +218,11 @@ func enumChoices(e hcl.Expression, path string, out map[string]bool) bool {
 		return false
 	}
 	for _, expr := range values {
-		v, ds := expr.Value(nil)
+		literal, ok := expr.(*hclsyntax.TemplateExpr)
+		if !ok || !literal.IsStringLiteral() {
+			return false
+		}
+		v, ds := literal.Value(nil)
 		if ds.HasErrors() || v.Type() != cty.String || !v.IsKnown() || v.IsNull() {
 			return false
 		}

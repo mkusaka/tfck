@@ -116,3 +116,19 @@ func TestProjectedValidationIntersection(t *testing.T) {
 		}
 	}
 }
+
+// A filter can remove the explicit witness before it reaches the assignment.
+func TestFilteredValidationProjection(t *testing.T) {
+	reg, e := provider.Load("../provider/testdata/aws-schema.json", "../provider/testdata/aws-catalog.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	opt := snapshot(t, strings.Replace(queues, "seconds = q.delay } }", "seconds = q.delay } if q.delay <= 900 }", 1))
+	opt.Provider = reg
+	r := check(t, opt)
+	for _, d := range r.Diagnostics {
+		if d.Code == "TFCK_RANGE" || d.Severity == "error" {
+			t.Fatalf("filtered witness: %+v", d)
+		}
+	}
+}

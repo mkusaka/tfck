@@ -145,7 +145,7 @@ func collections(m map[string]fn) {
 		}
 		return cty.NilVal, invalid
 	}, dyn, dyn)
-	m["lookup"] = function.New(&function.Spec{Params: []param{arg(dyn), arg(str)}, VarParam: ptr(flexible()), Type: lookupType, Impl: func(a []value, t typ) (value, error) {
+	m["lookup"] = function.New(&function.Spec{Params: []param{arg(dyn), arg(str)}, VarParam: new(flexible()), Type: lookupType, Impl: func(a []value, t typ) (value, error) {
 		v, k := a[0], a[1]
 		if v.Type().IsObjectType() {
 			if v.Type().HasAttribute(k.AsString()) {
@@ -159,7 +159,7 @@ func collections(m map[string]fn) {
 		}
 		return cty.NilVal, invalid
 	}})
-	m["coalesce"] = function.New(&function.Spec{VarParam: ptr(flexible()), Type: func(a []value) (typ, error) {
+	m["coalesce"] = function.New(&function.Spec{VarParam: new(flexible()), Type: func(a []value) (typ, error) {
 		types := make([]typ, len(a))
 		for i, v := range a {
 			types[i] = v.Type()

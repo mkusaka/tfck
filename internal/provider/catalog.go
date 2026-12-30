@@ -23,6 +23,19 @@ type Constraint struct {
 	pattern *regexp.Regexp
 }
 
+// Interval endpoints both matter to machine consumers, including zero.
+func (c Constraint) MarshalJSON() ([]byte, error) {
+	if c.Kind == "integer_range" {
+		return json.Marshal(struct {
+			Kind string `json:"kind"`
+			Min  int64  `json:"min"`
+			Max  int64  `json:"max"`
+		}{c.Kind, c.Min, c.Max})
+	}
+	type raw Constraint
+	return json.Marshal(raw(c))
+}
+
 var invalidCatalog = errors.New("invalid provider constraint catalog")
 
 func (r *Registry) loadCatalog(path string) error {
@@ -110,7 +123,10 @@ func (doc catalog) validate() error {
 
 // Constraints returns the read-only constraints on a provider argument.
 func (r *Registry) Constraints(resource, attribute string) []Constraint {
-	return r.rules[resource][attribute]
+	if rules := r.rules[resource][attribute]; rules != nil {
+		return rules
+	}
+	return []Constraint{}
 }
 
 func presence(x cty.Value) (definite, possible bool) {

@@ -29,3 +29,9 @@ The output protocol is intentionally smaller than the internal representation. I
 ## Verification boundaries
 
 Gobra checks the annotated predicates extracted from production Go. Passing predicates do not establish correctness of the parser, solver, RPC or whole program. Mutation tests require each behavioral change to cause its intended assertion failure. Fuzzing targets parsing, Unicode positions, function evaluation and constraints. Property tests exercise determinism and incremental equivalence. See the [module trials](trials.md), [provider validation notes](../internal/provider/README.md) and [editor measurements](../internal/lsp/README.md).
+
+## Agent inspection
+
+Run `tfck debug DIR` for the internal trace. The result is a snapshot, not a persistent identity service. An address names a declaration, iteration binding or assignment. Repeated assignment and binding nodes share a one-based instance ordinal within that expansion. Virtual representatives are labeled. No key value is serialized. Module invocations can repeat addresses across separate expansions.
+
+Input nodes record whether the source was symbolic, an assignment, an omitted default, a default selected by null, or a missing required value. Nullability and knownness are separate. A non-null string can still have an unknown value. A null string is known. Marked nodes omit their origin and redact the type. An expression query has its own node. Edges represent discovered dependencies. They do not establish path reachability.

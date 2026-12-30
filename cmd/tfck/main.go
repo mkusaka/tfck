@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 
 	"github.com/mkusaka/tfck/internal/analysis"
@@ -22,7 +23,7 @@ func (f *files) String() string     { return "variable files" }
 func (f *files) Set(s string) error { *f = append(*f, s); return nil }
 func main()                         { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const usage = "tfck diagnose|check|debug|type|explain|constraints|catalog|lsp [target] [--root dir] [--format text|json|sarif] [--mode symbolic|concrete] [--var-file file] [--profile compatible|strict] [--schema file] [--catalog file] [--require-complete]"
+const usage = "tfck diagnose|check|debug|type|explain|constraints|catalog|lsp [target] [--root dir] [--format text|json|sarif] [--mode symbolic|concrete] [--var-file file] [--profile compatible|strict] [--schema file] [--catalog file] [--require-complete] [--fail-on error|warning] [--suppress file] [--provider-validation rpc --provider-bin file]"
 
 func run(args []string, out, errOut io.Writer) (exit int) {
 	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
@@ -64,6 +65,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	binary := fs.String("provider-bin", "", "trusted executable")
 	offline := fs.Bool("offline", false, "forbid provider execution")
 	suppress := fs.String("suppress", "", "reviewed diagnostic waivers")
+	failOn := fs.String("fail-on", "error", "failure threshold")
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
 	var vars files
 	fs.Var(&vars, "var-file", "concrete input file")
@@ -72,6 +74,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	if fs.NArg() == 1 {
 		target = fs.Arg(0)
+	}
+	if *failOn != "warning" && *failOn != "error" {
+		return fail(usage)
 	}
 	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && *format != "sarif" {
 		return fail(usage)
@@ -120,10 +125,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		}
 		return 0
 	case "constraints":
-		k, a, ok := strings.Cut(target, ".")
-		if !ok {
+		idx := strings.LastIndexByte(target, '.')
+		if idx <= 0 || idx == len(target)-1 {
 			return fail("Expected resource.attribute")
 		}
+		k, a := target[:idx], target[idx+1:]
 		if enc.Encode(reg.Constraints(k, a)) != nil {
 			return 2
 		}
@@ -165,7 +171,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if err != nil {
 		return 2
 	}
-	if r.Errors > 0 {
+	if r.Errors > 0 || *failOn == "warning" && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" }) {
 		return 1
 	}
 	if r.Deferred > 0 && *complete {

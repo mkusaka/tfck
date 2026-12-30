@@ -105,6 +105,10 @@ func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
 	name := strings.TrimPrefix(x.Name, "core::")
 	switch name {
 	case "try":
+		if len(args) == 1 {
+			w.add("TFCK_TRY", "warning", "try has only one argument and cannot recover from an error", x.Range())
+			return
+		}
 		for i, a := range args[:len(args)-1] {
 			f := w.proof(a)
 			if !f.Safe {
@@ -123,6 +127,10 @@ func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
 		if len(args) != 1 {
 			return
 		}
+		if w.totalLookup(args[0]) {
+			w.add("TFCK_CAN", "warning", "lookup supplies a default for missing keys. can cannot test membership here", x.Range())
+			return
+		}
 		f := w.proof(args[0])
 		if f.Safe {
 			message := "can succeeds whenever this expression resolves"
@@ -136,6 +144,10 @@ func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
 			return
 		}
 		first := w.proof(args[0])
+		if first.Safe && emptyFallbacks(args[1:]) {
+			w.add("TFCK_COALESCE", "warning", "coalesce skips null and empty strings. These arguments cannot supply a fallback", args[1].Range(), args[0].Range())
+			return
+		}
 		if !first.Safe || !first.NonNull || !first.Type.IsPrimitiveType() || first.Type == cty.String && !first.NonEmpty {
 			return
 		}
@@ -291,4 +303,45 @@ func (w *fallbackWalker) checkNullBranch(x *hclsyntax.ConditionalExpr) {
 		unreachable = x.FalseResult
 	}
 	w.add("TFCK_NULL_BRANCH", "warning", "The null test cannot select this branch", unreachable.Range(), cond.Range())
+}
+
+// A default prevents a missing-key error only after all eager arguments
+// succeed and the default is assignable to the map element type.
+func (w *fallbackWalker) totalLookup(e hclsyntax.Expression) bool {
+	call, ok := e.(*hclsyntax.FunctionCallExpr)
+	if !ok || strings.TrimPrefix(call.Name, "core::") != "lookup" || call.ExpandFinal || len(call.Args) != 3 {
+		return false
+	}
+	source := w.proof(call.Args[0])
+	if !source.Safe || !source.NonNull || !source.Type.IsMapType() {
+		return false
+	}
+	key := w.proof(call.Args[1])
+	if !key.Safe || !key.NonNull || key.Type != cty.String {
+		return false
+	}
+	def := w.proof(call.Args[2])
+	return def.Safe && (def.Type.Equals(source.Type.ElementType()) || def.Null && def.Type == cty.DynamicPseudoType)
+}
+
+func emptyFallbacks(args []hclsyntax.Expression) bool {
+	for _, a := range args {
+		switch x := a.(type) {
+		case *hclsyntax.LiteralValueExpr:
+			if !x.Val.IsNull() {
+				return false
+			}
+		case *hclsyntax.TemplateExpr:
+			if !x.IsStringLiteral() {
+				return false
+			}
+			v, ds := x.Value(nil)
+			if ds.HasErrors() || !v.RawEquals(cty.StringVal("")) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

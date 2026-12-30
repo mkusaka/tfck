@@ -49,7 +49,6 @@ func predicate(f func(string, string) bool) fn {
 }
 func unknown([]value) (value, error) { return cty.UnknownVal(str), nil }
 func deferred() fn                   { return fixed(str, unknown) }
-func ptr(p param) *param             { return &p }
 
 // Functions returns an isolated evaluation environment. File access is disabled
 // when root is empty. No function invokes Terraform or a provider.
@@ -152,7 +151,7 @@ var base = sync.OnceValue(func() map[string]fn {
 		"plantimestamp": deferred(),
 		"timestamp":     deferred(),
 		"uuid":          deferred(),
-		"bcrypt": function.New(&function.Spec{Params: []param{arg(str)}, VarParam: ptr(arg(num)), Type: function.StaticReturnType(str), Impl: func(a []value, _ typ) (value, error) {
+		"bcrypt": function.New(&function.Spec{Params: []param{arg(str)}, VarParam: new(arg(num)), Type: function.StaticReturnType(str), Impl: func(a []value, _ typ) (value, error) {
 			if len(a) > 2 {
 				return cty.NilVal, invalid
 			}

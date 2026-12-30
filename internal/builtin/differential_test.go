@@ -1,7 +1,11 @@
 package builtin
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"reflect"
@@ -121,8 +125,16 @@ func TestTerraformDifferential(t *testing.T) {
 		}
 		v, d := x.Value(ctx)
 		var got any
-		if d.HasErrors() || !v.IsKnown() || json.Unmarshal([]byte(v.AsString()), &got) != nil || !reflect.DeepEqual(got, want[i]) {
-			t.Errorf("%s: got %v, want %v, diagnostics %s", sample, got, want[i], d.Error())
+		if d.HasErrors() || !v.IsKnown() || json.Unmarshal([]byte(v.AsString()), &got) != nil {
+			t.Errorf("%s: no result, diagnostics %s", sample, d.Error())
+			continue
+		}
+		if sample == `base64gzip("hello")` {
+			t.Run("base64gzip_wire", func(t *testing.T) { checkGzipWire(t, got, want[i]) })
+			continue
+		}
+		if !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("%s: got %v, want %v", sample, got, want[i])
 		}
 	}
 }
@@ -153,5 +165,39 @@ func evaluateSample(t *testing.T, ctx *hcl.EvalContext, sample string) {
 	v, d := x.Value(ctx)
 	if d.HasErrors() || !v.IsKnown() {
 		t.Fatalf("%#v %s", v, d.Error())
+	}
+}
+
+// The same payload may use different valid DEFLATE blocks across Go releases.
+// Compare exact uncompressed bytes and keep the encoded discrepancy visible.
+func checkGzipWire(t *testing.T, actual, oracle any) {
+	t.Helper()
+	decode := func(encoded any) []byte {
+		t.Helper()
+		text, ok := encoded.(string)
+		if !ok {
+			t.Fatal("expected a base64 string")
+		}
+		data, err := base64.StdEncoding.Strict().DecodeString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		payload, err := io.ReadAll(io.LimitReader(r, 6))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+	got, want := decode(actual), decode(oracle)
+	if !bytes.Equal(got, want) || string(want) != "hello" {
+		t.Fatal("gzip payload mismatch")
+	}
+	if actual != oracle {
+		t.Logf("base64gzip wire bytes differ for the hello fixture: tfck=%s terraform=%s", actual, oracle)
 	}
 }

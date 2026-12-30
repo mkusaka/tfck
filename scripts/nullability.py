@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,8 +46,11 @@ CASES = [
 
 
 def main(folder):
-    binary = folder / "tfck"
-    subprocess.run(["go", "build", "-o", binary, "./cmd/tfck"], cwd=ROOT, check=True)
+    if len(sys.argv) == 2:
+        binary = Path(sys.argv[1]).resolve()
+    else:
+        binary = folder / "tfck"
+        subprocess.run(["go", "build", "-o", binary, "./cmd/tfck"], cwd=ROOT, check=True)
     config = folder / "main.tf"
     inputs = folder / "case.inputs"
     env = {"PATH": os.environ["PATH"], "HOME": str(folder), "CHECKPOINT_DISABLE": "1"}
@@ -85,6 +89,11 @@ def main(folder):
         assert {"TFCK_DEFAULT_NON_NULL", "TFCK_TRY"} <= codes, codes
         if index == 1:
             assert {"TFCK_NULL_DEFAULT", "TFCK_OVERRIDE_DEFAULT"} <= codes, codes
+        if index == 0:
+            # Ensure a deliberately unequal observation would fail this comparison.
+            config.write_text(config.read_text().replace("local.required == 7", "local.required == 8"))
+            _, mismatched = analyze()
+            assert "TFCK_CONDITION" in mismatched
         nodes = {n["address"]: n for n in payload["nodes"]}
         for field, value in zip(FIELDS, observed):
             node = nodes["local." + field]

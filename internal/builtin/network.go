@@ -19,7 +19,7 @@ func network(m map[string]fn) {
 		}
 		return cty.StringVal(net.IP(net.CIDRMask(p.Bits(), 32)).String()), nil
 	}, str)
-	m["cidrsubnets"] = function.New(&function.Spec{Params: []param{arg(str)}, VarParam: ptr(arg(num)), Type: function.StaticReturnType(cty.List(str)), Impl: func(a []value, _ typ) (value, error) { return cidr(a, "subnets") }})
+	m["cidrsubnets"] = function.New(&function.Spec{Params: []param{arg(str)}, VarParam: new(arg(num)), Type: function.StaticReturnType(cty.List(str)), Impl: func(a []value, _ typ) (value, error) { return cidr(a, "subnets") }})
 }
 func cidr(a []value, kind string) (value, error) {
 	p, e := netip.ParsePrefix(a[0].AsString())

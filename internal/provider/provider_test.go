@@ -191,3 +191,27 @@ func TestWireShape(t *testing.T) {
 		t.Fatal("invalid provider configuration shape")
 	}
 }
+
+func TestGroupDefault(t *testing.T) {
+	child := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"key": {AttributeType: cty.String, Required: true}}}
+	b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{"group": {NestingMode: "group", Block: child}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, attrs := range []map[string]cty.Value{nil, {"group": cty.EmptyTupleVal}, {"group": cty.NullVal(cty.DynamicPseudoType)}} {
+		var ds diagnostics
+		got := b.normalize("", attrs, &ds, true)
+		if len(ds) != 0 || got.GetAttr("group").IsNull() || !got.GetAttr("group").GetAttr("key").IsNull() {
+			t.Fatal("group fallback must be a structural default")
+		}
+	}
+	for _, materialize := range []bool{false, true} {
+		for _, x := range []cty.Value{cty.EmptyObjectVal, cty.UnknownVal(cty.String), cty.TupleVal([]cty.Value{cty.UnknownVal(cty.Bool)})} {
+			var ds diagnostics
+			b.normalize("", map[string]cty.Value{"group": x}, &ds, materialize)
+			if len(ds) != 1 || ds[0].Severity != "error" {
+				t.Fatal("invalid supplied group escaped validation")
+			}
+		}
+	}
+}

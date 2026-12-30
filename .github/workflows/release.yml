@@ -3,7 +3,16 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['cmd/**', 'internal/**', 'scripts/release.sh', '.github/workflows/release.yml', 'go.*', 'README.md']
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'scripts/release.sh'
+      - 'scripts/lsp_queue.py'
+      - 'examples/queues/**'
+      - '.github/workflows/release.yml'
+      - 'go.*'
+      - 'README.md'
+      - 'LICENSE'
 
 permissions:
   contents: read
@@ -23,6 +32,11 @@ jobs:
       - run: TARGETS=linux/amd64 bash scripts/release.sh && cp dist/tfck-linux-amd64.tar.gz candidate.tgz
       - run: bash scripts/release.sh
       - run: cmp candidate.tgz dist/tfck-linux-amd64.tar.gz
+      - name: Test the packaged Linux executable over stdio
+        run: |
+          mkdir smoke
+          tar -xzf dist/tfck-linux-amd64.tar.gz -C smoke
+          python3 scripts/lsp_queue.py smoke/tfck
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tfck-${{ github.sha }}

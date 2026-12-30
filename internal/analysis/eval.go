@@ -56,6 +56,9 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 		}
 		if m.items[key] != nil {
 			roots[root][a.Name] = m.resolve(key)
+		} else if root == "var" || root == "local" || root == "module" {
+			m.add("TFCK_REFERENCE", "error", "Undeclared reference. try and can cannot catch an undeclared name.", tr.SourceRange())
+			roots[root][a.Name] = cty.DynamicVal
 		}
 	}
 	for k, v := range roots {
@@ -110,13 +113,40 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		}
 		return cty.DynamicVal
 	}
+	if !v.IsKnown() && v.Type() != cty.DynamicPseudoType {
+		if _, ok := e.(*hclsyntax.ScopeTraversalExpr); ok {
+			f := m.fact(e, ctx)
+			if f.Safe && f.NonNull {
+				u, marks := v.Unmark()
+				return u.RefineNotNull().WithMarks(marks)
+			}
+		}
+	}
 	if !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
 		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "try" && !call.ExpandFinal && len(call.Args) > 0 {
 			f := m.fact(call.Args[0], ctx)
 			if f.Safe && f.Type != cty.DynamicPseudoType {
 				u, ds := call.Args[0].Value(ctx)
 				if !ds.HasErrors() {
+					if f.NonNull && !u.IsKnown() && u.Type() != cty.DynamicPseudoType {
+						raw, marks := u.Unmark()
+						u = raw.RefineNotNull().WithMarks(marks)
+					}
 					return u.WithMarks(v.Marks())
+				}
+			}
+			if len(call.Args) == 2 {
+				if first, ok := call.Args[0].(*hclsyntax.ScopeTraversalExpr); ok {
+					// A missing key can still select the fallback. Preserve a type only
+					// when both alternatives agree and the second is a safe literal.
+					other := m.fact(call.Args[1], ctx)
+					if other.Safe && other.Type.IsPrimitiveType() && len(call.Args[1].Variables()) == 0 {
+						possible, ds := first.Value(ctx)
+						if !ds.HasErrors() && possible.Type().Equals(other.Type) && !possible.IsKnown() {
+							_, marks := possible.Unmark()
+							return cty.UnknownVal(other.Type).WithMarks(marks, v.Marks())
+						}
+					}
 				}
 			}
 		}
@@ -185,23 +215,22 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		}
 	}
 	flag := func(k string, fallback bool) bool {
-		if a := attrs[k]; a != nil {
-			v, _ := a.Expr.Value(nil)
-			if v.Type() == cty.Bool && v.IsKnown() && !v.IsNull() {
+		a := attrs[k]
+		if a == nil {
+			return fallback
+		}
+		raw, ds := a.Expr.Value(nil)
+		if !ds.HasErrors() && !raw.IsNull() && raw.IsKnown() {
+			if v, err := convert.Convert(raw, cty.Bool); err == nil {
 				return v.True()
 			}
 		}
+		m.add("TFCK_"+strings.ToUpper(k), "error", k+" requires a constant value convertible to bool", a.Expr.Range())
 		return fallback
 	}
 	nullable := flag("nullable", true)
 	d.defaults = defs
 	d.nonNull = !nullable
-	if a := attrs["nullable"]; a != nil {
-		raw, ds := a.Expr.Value(nil)
-		if ds.HasErrors() || raw.IsNull() || !raw.IsKnown() || raw.Type() != cty.Bool {
-			m.add("TFCK_NULLABLE", "error", "nullable must be a constant boolean", a.Expr.Range())
-		}
-	}
 	coerce := func(in input) cty.Value {
 		v := in.v
 		if v.IsNull() && !nullable {
@@ -218,6 +247,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			}
 		}
 		if defs != nil && !v.IsNull() {
+			m.checkOptional(in.expr, defs)
 			v = defs.Apply(v)
 		}
 		out, err := convert.Convert(v, typ)
@@ -249,13 +279,20 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.add("TFCK_NULL_DEFAULT", "warning", "Explicit null selects the declared default", in.r, def.Expr.Range())
 		}
 	}
+	d.origin = "symbolic_input"
 	if ok || m.Concrete || m.parent != nil {
 		switch {
 		case useDefault(ok, ok && in.v.IsNull(), nullable, def != nil):
+			d.origin = "default"
+			if ok {
+				d.origin = "default_on_null"
+			}
 			v = fallback
 		case ok:
+			d.origin = "assignment"
 			v = coerce(in)
 		default:
+			d.origin = "missing"
 			m.add("TFCK_REQUIRED", "error", "Missing required input", b.DefRange)
 		}
 	}
@@ -270,8 +307,12 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	d.val = v
 	d.done = true
+	before := m.report.Errors
 	m.conditions(b.Body, "validation", nil)
-	return v
+	if before == m.report.Errors {
+		m.acceptedInputs(b, d)
+	}
+	return d.val
 }
 func (m *module) conditions(body hcl.Body, name string, vars bindings) {
 	for _, b := range blocks(body, name) {

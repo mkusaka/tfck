@@ -10,7 +10,7 @@ import (
 
 // Follow only key-preserving projections. A wrong source location is worse than
 // keeping the assignment as the primary location.
-func (m *module) projection(e hcl.Expression) (string, string, []hcl.Range) {
+func (m *module) projection(e hcl.Expression, allowFilter bool) (string, string, []hcl.Range) {
 	if m.current == nil || m.current.block == nil {
 		return "", "", nil
 	}
@@ -34,7 +34,7 @@ func (m *module) projection(e hcl.Expression) (string, string, []hcl.Range) {
 			continue
 		}
 		f, ok := src.(*hclsyntax.ForExpr)
-		if !ok || f.Group || f.KeyVar == "" || f.KeyExpr == nil || attrPath(f.KeyExpr) != f.KeyVar {
+		if !ok || !allowFilter && f.CondExpr != nil || f.Group || f.KeyVar == "" || f.KeyExpr == nil || attrPath(f.KeyExpr) != f.KeyVar {
 			return "", "", nil
 		}
 		v := f.ValExpr
@@ -79,7 +79,7 @@ func (m *module) origin(e hcl.Expression, scope bindings) (hcl.Range, []hcl.Rang
 		in, found := m.inputs[name]
 		return in.r, nil, found
 	}
-	name, field, via := m.projection(e)
+	name, field, via := m.projection(e, true)
 	in, ok := m.inputs[name]
 	if !ok {
 		return hcl.Range{}, nil, false
@@ -122,12 +122,12 @@ func (m *module) checkBounds(resource, k string, e hcl.Expression, _ bindings) {
 	if len(rules) == 0 || !strings.HasPrefix(attrPath(e), "each.value.") {
 		return
 	}
-	name, field, via := m.projection(e)
+	name, field, via := m.projection(e, false)
 	if _, set := m.inputs[name]; set {
 		return
 	}
 	d := m.items["var."+name]
-	if d == nil || d.block == nil || !d.done || d.val.IsKnown() || !d.val.Type().IsMapType() {
+	if d == nil || d.block == nil || !d.done || d.invalid || d.val.IsKnown() || !d.val.Type().IsMapType() {
 		return
 	}
 	typ := d.val.Type().ElementType()

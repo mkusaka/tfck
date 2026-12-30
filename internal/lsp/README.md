@@ -4,6 +4,21 @@ Start `tfck lsp` over stdio. Protocol messages use JSON-RPC and UTF-16 character
 
 Editor requests support hover, completion, document symbols, definitions, references, prepareRename and rename. Rename covers declarations and direct traversal references inside a module. It does not rewrite dynamic string keys, external call sites, provider schemas or JSON configuration. Type hints cover declarations, local aliases, typed variables and `each` on maps, homogeneous objects and sets. Heterogeneous object values degrade to dynamic. The editor returns type names without evaluating file functions or displaying literal values. Protocol locations and edits use file URIs as required by LSP. Keep protocol traces private.
 
+## Editor support matrix
+
+| Area | Implemented behavior | Fallback and limitations |
+| --- | --- | --- |
+| Transport | JSON-RPC over stdio, UTF-16 positions, full and ranged changes, versioned diagnostics | Native local `.tf` files with file URIs. No virtual documents, remote URI schemes or live JSON buffers |
+| Modules | Each directory has independent open buffers. Sibling files load from disk. Dynamic watcher registration covers create, edit, rename and deletion notifications | Clients without dynamic watchers refresh on save or reopen. A child module in another directory sees its own editor overlay, while parent analysis loads that child from disk |
+| Hover | Variable and local types, variable null policy, direct optional object attributes, representative `each.key` and `each.value` types | Complex indexing, provider results, branch-dependent validation facts and heterogeneous values may return dynamic or no hint |
+| Completion | Builtins, declaration names, nested object fields and `each` attributes, with direct variable contract details | Best effort during incomplete edits. No provider argument completion or automatic schema download |
+| Navigation and rename | Direct declaration and traversal references within a module, collision checks, workspace edits | Dynamic keys, external consumers, JSON references and state addresses are excluded. Review edits before applying |
+| Fallback diagnostics | CLI rules for `try`, `can`, `coalesce`, and nullable inputs run on every settled revision | The short hover description covers declared inputs. It does not reproduce every checker proof or print default values |
+| Cancellation | Requests accept `$/cancelRequest`. Superseded diagnostics are canceled and checked before publication | Cancellation is cooperative. A parse or builtin call already running may finish first |
+| Output | Editor diagnostics include a code, message, severity, version and range. Deferred checks appear as information | Use CLI JSON for stable IDs, certainty and related ranges. Diagnostics are published only for open files |
+
+The end-to-end editor check changes `nullable` from true to false and back in one process. It compares each diagnostic set with a fresh process and verifies that a `try` fallback for an optional attribute becomes unreachable only while the parent is non-nullable.
+
 ## Architecture review
 
 A fresh analysis is the correctness reference for diagnostics. The server serializes analyzer calls and cancels superseded revisions. Protocol reads and interactive requests stay independent of the analyzer. Editor queries use immutable source revisions. A document records line starts once, and each parse depends only on that document. Editing one buffer preserves other indexes. A directory refresh discards the old index cache to invalidate deleted or renamed files. Existing requests keep their original snapshot. Type evaluation uses a request-local cache, with a dynamic placeholder to break cycles.

@@ -1,6 +1,6 @@
 # Validation and fallback diagnostics
 
-Rules apply to both the compatible and strict profiles. A warning does not increment the error count. A possible warning describes a reachable problem under some inputs. A deferred diagnostic identifies a check that needs additional information.
+The validation and fallback rules apply to both profiles. Speculative null-use warnings require strict symbolic mode. A warning does not increment the error count. A possible warning describes a reachable problem under some inputs. A deferred diagnostic identifies a check that needs additional information.
 
 ## Comparing input validation with provider constraints
 
@@ -25,10 +25,36 @@ The expression walker uses facts about runtime errors, type and nullability. It 
 | TFCK_NULL_BRANCH | A null comparison cannot select one branch | `var.n == null ? 0 : var.n` when `nullable = false` |
 | TFCK_CONVERSION | The input already has the requested primitive or collection type | `tolist(var.items)` for `list(string)` |
 
-A nullable value can be evaluated safely. Dereferencing it may still fail. Use an explicit null comparison if null should select the default. String `coalesce` also skips empty strings. An unknown map key, an optional attribute, or a conversion that changes element types needs separate reasoning. Treat these warnings as review prompts because transformations can change evaluation order, sensitivity propagation, or the result type.
+A nullable value can be evaluated safely. Dereferencing it may still fail. Use an explicit null comparison if null should select the default. String `coalesce` also skips empty strings. Unknown map keys and conversions that change element types need separate reasoning. Treat these warnings as review prompts because transformations can change evaluation order, sensitivity propagation, or the result type.
 
 A condition such as `var.config != null ? try(var.config.name, "default") : "off"` establishes that `var.config` is non-null only in the first branch. If its declared object type contains `name`, the attribute access succeeds even when the attribute itself is null. The reverse comparison establishes the same fact in the second branch. Branch facts are discarded before visiting sibling expressions. The analyzer avoids reporting an unreachable null branch solely because concrete mode selected an overridable default.
 
 For a declared optional object key, input conversion supplies either the configured value, a default, or null. In each case a subsequent `lookup` on that key returns the supplied value. tfck requires a proven non-null object and a literal key before warning.
 
-Strict mode additionally reports **TFCK_NULL_USE** when an operation may consume a nullable variable where a non-null value is expected. Treat this as a contract review. Nullability alone does not establish that the problematic path executes.
+Strict symbolic mode additionally reports **TFCK_NULL_USE** when an operation may consume a nullable variable where a non-null value is expected. Treat this as a contract review. Nullability alone does not establish that the problematic path executes.
+
+## When a fallback cannot help
+
+- A single-argument `try` has no recovery expression. A later safe argument also makes subsequent choices unreachable, as in `try(tonumber("invalid"), "ok", "unused")`.
+- `coalesce(var.name, "")` cannot return its fallback. Terraform skips both empty strings and null values. If the input is empty or null, the call fails. The rule recognizes tails composed entirely of literal nulls and empty strings.
+- `can(lookup(var.labels, "key", "default"))` succeeds for a missing key if the map is non-null, the key is valid and the fallback has the map element type. tfck only warns when argument evaluation is safe. A nullable map or a potentially failing default conversion prevents this inference.
+
+## Limits
+
+These rules inspect native HCL expressions. They skip expanded argument lists and do not infer arbitrary implications from dynamic keys or nested logical expressions. Guard reasoning handles a direct equality or inequality against null and carries its non-null fact to direct object attributes. It does not narrow a whole module or assume that an indexed map member exists. A warning does not autofix a call because fallbacks can influence type conversion, evaluation and value marks.
+
+## Terraform 1.15 compatibility probes
+
+The provider-free checks in `internal/analysis/fallback_compat_test.go` record outcomes from Terraform 1.15.0. The distinction between a static error and a dynamic failure matters for the CLI exit status.
+
+| Expression | Oracle result |
+| --- | --- |
+| `try(var.missing, 1)` or `can(var.missing)` with no declaration | Validation fails because the name is undeclared |
+| `try(null, 1)` | null |
+| `try(1)` | 1 |
+| `can(null)` | true |
+| `coalesce(null, "")` | Function error |
+| `can(coalesce(null, ""))` | false |
+| `lookup({a=null}, "a", "missing")` | null |
+
+The oracle also accepts `nullable` written as a convertible constant string. With an explicit null from a variable file, `"false"` and `"0"` select the declared default, while `"true"` and `"1"` retain the null. The unquoted numbers 0 and 1, uppercase `"FALSE"`, trailing whitespace and a null flag fail validation. Use native booleans for clarity.

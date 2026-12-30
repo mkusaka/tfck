@@ -112,9 +112,12 @@ func BenchmarkToSet(b *testing.B) {
 
 func TestScope(t *testing.T) {
 	m := Scope("")
+	if len(m) != 238 {
+		t.Fatalf("got %d entries, want 119 canonical and 119 aliases", len(m))
+	}
 	for name := range Functions("") {
-		if _, ok := m["core::"+name]; !ok {
-			t.Errorf("missing alias for %s", name)
+		if f, ok := m["core::"+name]; !ok || f == (fn{}) || f != m[name] {
+			t.Errorf("missing or incorrect alias for %s", name)
 		}
 	}
 	delete(m, "length")
