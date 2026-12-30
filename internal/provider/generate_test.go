@@ -30,6 +30,9 @@ func TestGenerateCatalog(t *testing.T) {
 	if err != nil || len(r.Constraints("test_item", "label")) != 1 {
 		t.Fatal("unreadable generated catalog")
 	}
+	if addr, ver, ok := r.Provenance("aws_sqs_queue"); !ok || addr != "registry.terraform.io/hashicorp/aws" || ver != "4.67.0" {
+		t.Fatal("incorrect provenance")
+	}
 	a.Reset()
 	if GenerateCatalog(&a, aws, aws) == nil || a.Len() != 0 {
 		t.Fatal("accepted duplicate resource")

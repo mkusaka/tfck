@@ -80,6 +80,9 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			result = cty.DynamicVal
 		}
 	}()
+	if literal, ok := e.(*hclsyntax.LiteralValueExpr); ok {
+		return literal.Val
+	}
 	ctx := m.context(e, vars)
 	if m.Strict {
 		strictKeys(m, e, ctx)

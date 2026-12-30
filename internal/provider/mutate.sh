@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 go test -count=1 range.go range_test.go
-for expr in 's/n >= min/n > min/' 's/n <= max/n < max/' '/return n/s/&&/||/' 's/low >= 2/low > 2/' 's/high >= 2/high > 2/'; do
+for expr in 's/n >= min/n > min/' 's/n <= max/n < max/' '/return n/s/&&/||/' 's/low >= 2/low > 2/' 's/high >= 2/high > 2/' 's/low > 0/low > 1/'; do
     sed "$expr" range.go > "$scratch/range.go"
     ! cmp -s range.go "$scratch/range.go" || exit 1
     printf '{"Replace":{"%s/range.go":"%s/range.go"}}' "$PWD" "$scratch" > "$scratch/overlay.json"
@@ -12,6 +12,6 @@ for expr in 's/n >= min/n > min/' 's/n <= max/n < max/' '/return n/s/&&/||/' 's/
         echo "Surviving mutation: $expr"
         exit 1
     fi
-    grep -Eq '^--- FAIL: Test(Range|Cardinality)' "$scratch/test.log" || { cat "$scratch/test.log"; exit 1; }
+    grep -Eq '^--- FAIL: Test(Range|Cardinality|ConditionalPresence)' "$scratch/test.log" || { cat "$scratch/test.log"; exit 1; }
     echo "Killed mutation: $expr"
 done

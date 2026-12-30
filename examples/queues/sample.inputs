@@ -1,0 +1,4 @@
+queues = {
+  api    = { delay = 300 }
+  worker = { delay = 1200 }
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build on a Linux runner with Go, GNU tar, gzip, and zip installed.
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")/.."
 targets=${TARGETS:-"linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"}
 stage=$(mktemp -d)
@@ -8,7 +9,7 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p dist "$stage/files"
 export CGO_ENABLED=0
 shopt -s nullglob
-export TZ=UTC
+export TZ=UTC LC_ALL=C
 notices="$stage/files/THIRD_PARTY_NOTICES.txt"
 {
   printf 'Go standard library and runtime\n\n'
@@ -21,7 +22,7 @@ for target in $targets; do
     linux/amd64|linux/arm64|darwin/amd64|darwin/arm64|windows/amd64|windows/arm64) ;;
     *) echo 'Unknown release target' >&2; exit 1 ;;
   esac
-  GOOS=${target%/*} GOARCH=${target#*/} go list -deps -f \
+  GOOS=${target%/*} GOARCH=${target#*/} go list -mod=readonly -deps -f \
     '{{with .Module}}{{if not .Main}}{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}} {{.Replace.Dir}}{{else}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}{{end}}' ./cmd/tfck
 done | LC_ALL=C sort -u > "$stage/modules"
 while read -r module version folder; do
@@ -61,4 +62,3 @@ done
 (cd "$stage" && sha256sum "${archives[@]}" > SHA256SUMS)
 for file in "${archives[@]}" SHA256SUMS; do mv "$stage/$file" dist/; done
 (cd dist && sha256sum --check SHA256SUMS)
-

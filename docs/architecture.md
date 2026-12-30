@@ -1,0 +1,31 @@
+# Architecture review after vertical integration
+
+## Scope and decisions
+
+The first slice connects a module snapshot to both the CLI and stdio server. The main design constraint is preserving evidence when evaluation cannot produce a value. The offline analyzer never reads state as an input to inference. A configuration may explicitly read a file through a built-in, subject to the evaluator's file policy.
+
+1. HCL v2 parses native and JSON files. A session owns locations, deduplication and expansion budgets. Local and already installed child modules can be resolved under the selected root.
+2. A module binds declarations before demand-driven evaluation. The active and completed states distinguish cycles from shared dependencies. References create edges in a debug snapshot. Each caller has its own input environment. Do not infer one global type by observing the first caller.
+3. cty supplies actual conversion and partial values. A typed unknown, an unknown type, null and an empty collection have different behavior. For a map of unknown size, evaluate a representative element. A known empty input produces no instance diagnostics. For a known object, bind entries separately to preserve heterogeneous shapes.
+4. Source tracing follows direct inputs and key-preserving projections. Fall back to the assignment when correlation cannot be established. Avoid printing dynamic keys or original values. The registry applies provider-specific marks before rendering trace attributes.
+5. Schema decoding, reviewed rules and raw validation RPCs are separate. Offline operation remains possible when no executable can start. The protocol fixture uses a separate process to avoid registering duplicate protobuf descriptors. Compiling a server into the client test binary previously caused a package initialization panic.
+6. The editor maintains immutable query inputs and a bounded parsed-file cache. The CLI pays no persistent cache cost. Names and content digests control syntax reuse. Recompute semantic results when inputs change. Stale work is canceled before diagnostics are published.
+
+## What changed after review
+
+The first implementation collected the full declaration graph for every invocation. Only debug and expression queries now request it. Literal locals skip environment construction. The editor can reuse syntax across revisions and the provider validator avoids scanning optional absent fields. A full Salsa port would require additional invalidation proofs across schema, environment and module boundaries. The current design keeps a fresh semantic pass as the correctness reference.
+
+The output protocol is intentionally smaller than the internal representation. It exposes types and knownness without serializing cty values. Debug output is for developers and may evolve. The diagnostic JSON contract has a versioned schema. SARIF uses Unicode code points. LSP uses UTF-16.
+
+## Remaining precision limits
+
+- Partial evaluation cannot decide conditions requiring unknown inputs. Bounds extraction recognizes selected syntax and cannot prove arbitrary implications. Complex transformations can lose source provenance.
+- Schema-only checks cannot enumerate all provider validators. Generic catalogs require reviewed rules. Catalog provenance does not automatically select a provider version from the lockfile. RPC uses one explicit executable per CLI invocation.
+- State-dependent computed values, live lookups, module downloads and apply-time checks are outside the static contract. Resource expansion is budgeted. HCL expression evaluation itself is not a resource sandbox.
+- JSON is parsed through the HCL JSON frontend. Native-only AST refinements such as literal-key checks, nested dynamic expansion and virtual comprehensions have narrower coverage in JSON.
+- The editor's fast index and diagnostic analyzer have different precision. The index is module-local. Full diagnostics and hover latency must be reported separately.
+- The bounded syntax cache holds parsed source in process memory. There is no persistent source cache or telemetry. Do not enable plugins on untrusted workspaces.
+
+## Verification boundaries
+
+Gobra checks the annotated predicates extracted from production Go. Passing predicates do not establish correctness of the parser, solver, RPC or whole program. Mutation tests require each behavioral change to cause its intended assertion failure. Fuzzing targets parsing, Unicode positions, function evaluation and constraints. Property tests exercise determinism and incremental equivalence. See the [module trials](trials.md), [provider validation notes](../internal/provider/README.md) and [editor measurements](../internal/lsp/README.md).

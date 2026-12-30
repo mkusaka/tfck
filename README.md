@@ -1,1 +1,50 @@
 # tfck
+
+Inspect Terraform before planning. tfck reads configuration and optional input files. Normal analysis needs no state, backend, cloud credentials, network, Terraform executable or installed providers.
+
+**Status**: pre-release. The compatibility target is Terraform 1.15.0. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
+
+## Start
+
+Install the Go version recorded in go.mod. From the repository root:
+
+```sh
+go build -trimpath -o tfck ./cmd/tfck
+./tfck diagnose examples/queues --offline --format json \
+  --schema internal/provider/testdata/aws-schema.json \
+  --catalog internal/provider/testdata/aws-catalog.json
+./tfck debug examples/queues --var-file sample.inputs
+./tfck type local.queues --root examples/queues
+./tfck explain 'local.queues["worker"].seconds' --root examples/queues --var-file sample.inputs
+```
+
+The queue example deliberately allows integer delays up to 1200 while the illustrative catalog caps them at 900. With no inputs the range mismatch is possible. Add `--var-file sample.inputs` to the first command to see the failing input and related expressions. Fixtures are synthetic. They are not an authoritative AWS ruleset.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `diagnose DIR`, `check DIR` | Text, JSON or SARIF diagnostics |
+| `debug DIR` | JSON declaration graph, loop bindings, assignment types, source ranges, dependencies and diagnostics |
+| `type EXPR`, `explain EXPR` | Evaluate an expression against a module snapshot, optionally include its graph |
+| `catalog MANIFEST...` | Merge reviewed provider manifests, including version and digest |
+| `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
+| `lsp` | Start the language server over standard input/output |
+
+Symbolic mode keeps variables unknown even with defaults. Concrete mode reads defaults, terraform.tfvars, terraform.tfvars.json, auto variable files in filename order and repeated explicit variable files in argument order. An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` for extra literal and conversion diagnostics.
+
+The [JSON contract](docs/diagnostics.schema.json) uses relative filenames, 1-based Unicode code point columns and exclusive ends. Diagnostics have stable IDs for identical inputs. Exit status 2 means invocation or processing failure, 1 means errors, 3 means unresolved checks with `--require-complete`, and 0 means no blocking diagnostics. Inspect deferred counts even on success. Raw expression values, instance keys, plugin messages and source snippets are omitted. Source filenames and declaration identifiers remain visible. Treat reports as project data.
+
+An optional schema snapshot comes from `terraform providers schema -json` in an already initialized, trusted environment. Use `--provider-validation rpc --provider-bin FILE` only for a trusted local executable. This executes third-party code with process permissions. `--offline` rejects execution. No automatic installs. See [provider limits](internal/provider/README.md).
+
+## Engineering
+
+- [Plan](docs/plan.md) and [architecture review](docs/architecture.md)
+- [Function semantics](internal/builtin/README.md) and [editor behavior](internal/lsp/README.md)
+- [Release process](docs/release.md)
+
+Run `go test ./...` for the offline suite. CI also runs race checks, fuzzing, provider validation, Gobra, mutation tests, differential checks and performance budgets. Report issues with an anonymized minimal fixture, version and expected diagnostic. Never upload state, real variable files or credentials.
+
+For a reviewed exception, use `--suppress FILE` with a JSON object mapping exact diagnostic IDs to nonempty justification strings. Expired IDs do not match a changed diagnostic. Deferred checks remain visible. The JSON report lists applied IDs without the justification text.
+
+[Public project trials](docs/trials.md) record the evaluated revisions and outstanding checks.

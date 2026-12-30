@@ -63,6 +63,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	validation := fs.String("provider-validation", "static", "static or rpc")
 	binary := fs.String("provider-bin", "", "trusted executable")
 	offline := fs.Bool("offline", false, "forbid provider execution")
+	suppress := fs.String("suppress", "", "reviewed diagnostic waivers")
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
 	var vars files
 	fs.Var(&vars, "var-file", "concrete input file")
@@ -98,6 +99,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	switch command {
 	case "lsp":
 
+		opt.Cache = new(analysis.SyntaxCache)
 		err := lsp.ServeContext(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
 			cfg := opt
 			cfg.Root = root
@@ -142,6 +144,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if err != nil {
 		return fail("Analysis unavailable. Check input files.")
 	}
+	if *suppress != "" && waive(&r, *suppress) != nil {
+		return fail("Invalid suppression file")
+	}
 	switch {
 	case command == "debug" || command == "explain":
 		err = enc.Encode(map[string]any{"schema_version": r.Version, "nodes": r.Nodes, "query": r.Answer, "report": r})
@@ -155,7 +160,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		for _, d := range r.Diagnostics {
 			fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message)
 		}
-		_, err = fmt.Fprintf(out, "%d errors, %d deferred\n", r.Errors, r.Deferred)
+		_, err = fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
 	}
 	if err != nil {
 		return 2

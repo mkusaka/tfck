@@ -42,3 +42,11 @@ Cross-provider aliases, provider configuration validators, nested catalog paths,
 ## Generating catalogs
 
 Run `tfck catalog internal/provider/testdata/aws-manifest.json > catalog.json` from the repository root. Each manifest supplies a provider address, exact version and reviewed resource rules. The generator accepts multiple files, rejects collisions or conflicting versions, compiles regular expressions and validates rules before emitting JSON. It records the provider address, version and SHA-256 of each source file per resource. Input filenames are excluded. The digest tracks changes to the manifest, including formatting. Rebuild after a provider upgrade and review changed constraints. Provenance is informational and does not authenticate a manifest or match the lockfile automatically. Generation combines explicit rules and does not infer undocumented validators from a plugin.
+
+## Data handling and performance notes
+
+Sensitive and write-only schema fields receive a `sensitive` cty mark on resource results. For known nested objects this applies to the affected members. Unknown containers with sensitive descendants are marked conservatively. These marks do not protect a value sent to a trusted plugin for validation.
+
+The initial offline pass scanned every field, including absent optional fields. The registry now indexes fields with a presence requirement once, then checks supplied values and that index. A short Linux amd64 run of BenchmarkValidate on the two-argument SQS fixture measured 5.12 µs before this change and 2.79 µs after, both at 56 B and two allocations per operation. These single 100 ms samples on a shared machine are exploratory. Repeat with longer samples on a stable runner before drawing conclusions about latency.
+
+The official provider server and the client each register protobuf descriptors under the same names. Linking both into one Go test binary caused an initialization panic. The integration test now builds a separate fixture executable. Offline tests use typed protocol adapters and decode cty MessagePack with tftypes, including typed null and unknown values. This checks serialization independently of the plugin handshake.

@@ -15,3 +15,11 @@ The query package tracks dependencies through the read callback and records sepa
 Run `bash scripts/performance.sh` on Linux. The synthetic module has 100 files of 100 independent locals. Thirty cold processes include JSON output. Thirty single-character edits use one warmed server. The interactive measurement ends at the hover reply. The script records full diagnostics latency separately, waits for each revision and checks both the returned type and the absence of errors. The nearest-rank p95 limits are 3 seconds for a cold CLI and 100 ms for edit to hover. The peak child RSS limit is 512 MiB. These numbers exclude compilation and provider RPC. Measure real projects, transitive invalidation and provider startup separately before release.
 
 Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process costs. The test suite compares edited and fresh completion results, checks cancellation, exercises cross-file edits, and verifies Unicode position round trips.
+
+## Development measurements
+
+On a shared Linux amd64 worker with Go 1.25.6, an initial single-worker run reached 3355 ms cold p95 and 164 ms edit-to-hover p95. The server now caches the aggregate symbol table for a source revision, reuses immutable builtin functions, and waits 30 ms before analyzing edits so a burst of typing can cancel older work.
+
+A second 30-sample run with two Go workers measured 2255 ms cold p95, 32 ms edit-to-hover p95 and 40.3 MiB peak RSS. Full diagnostics took 1498 ms p95 before the analyzer syntax cache was connected. Changing CPU allocation and shared host load prevent attributing these differences to code changes alone. Repeat on the reference CI runner and real modules for release decisions.
+
+A separate one-worker in-process benchmark with 100 files measured 142 microseconds per edit. Verified query hits allocated zero bytes and took about 79 ns per lookup.

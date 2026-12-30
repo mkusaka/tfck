@@ -10,9 +10,13 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 var samples = []string{
+	`file("input.txt")`, `filebase64("input.txt")`, `filebase64sha256("input.txt")`, `filebase64sha512("input.txt")`,
+	`fileexists("input.txt")`, `filemd5("input.txt")`, `fileset(".","*.txt")`, `filesha1("input.txt")`, `filesha256("input.txt")`, `filesha512("input.txt")`,
+	`templatefile("input.txt",{name="there"})`, `templatestring(local.source,{name="world"})`, `element(["x","y"],3)`,
 	`abs(-2)`,
 	`basename("a/b.txt")`,
 	`base64sha256("abc")`,
@@ -91,9 +95,9 @@ func TestTerraformDifferential(t *testing.T) {
 	if bin == "" {
 		t.Skip("set TFCK_TERRAFORM to the Terraform executable")
 	}
-	// Run in a new empty directory. The oracle never sees a user's configuration.
-	cmd := exec.Command(bin, "console", "-no-color")
-	cmd.Dir = t.TempDir()
+	// Run in a fresh fixture directory. The oracle never sees a user's configuration.
+	cmd := exec.CommandContext(t.Context(), bin, "console", "-no-color")
+	cmd.Dir = sampleDir(t)
 	cmd.Env = []string{"HOME=" + cmd.Dir, "CHECKPOINT_DISABLE=1", "PATH=" + os.Getenv("PATH")}
 	cmd.Stdin = strings.NewReader("jsonencode([" + strings.Join(samples, ",") + "])\n")
 	b, e := cmd.Output()
@@ -108,7 +112,7 @@ func TestTerraformDifferential(t *testing.T) {
 	if json.Unmarshal(b, &encoded) != nil || json.Unmarshal([]byte(encoded), &want) != nil || len(want) != len(samples) {
 		t.Fatal("unexpected oracle response")
 	}
-	ctx := &hcl.EvalContext{Functions: Functions("")}
+	ctx := sampleContext(cmd.Dir)
 	for i, sample := range samples {
 		x, d := hclsyntax.ParseExpression([]byte("jsonencode("+sample+")"), "case.tf", hcl.InitialPos)
 		if d.HasErrors() {
@@ -123,13 +127,30 @@ func TestTerraformDifferential(t *testing.T) {
 	}
 }
 
-func evaluateSample(t *testing.T, sample string) {
+const sampleTemplate = "Hello ${name}"
+
+func sampleDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{"input.txt": sampleTemplate, "main.tf": `locals { source="Hello $${name}" }`} {
+		if e := os.WriteFile(dir+"/"+name, []byte(body), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	return dir
+}
+
+func sampleContext(dir string) *hcl.EvalContext {
+	return &hcl.EvalContext{Functions: Functions(dir), Variables: map[string]cty.Value{"local": cty.ObjectVal(map[string]cty.Value{"source": cty.StringVal(sampleTemplate)})}}
+}
+
+func evaluateSample(t *testing.T, ctx *hcl.EvalContext, sample string) {
 	t.Helper()
 	x, d := hclsyntax.ParseExpression([]byte(sample), "case.tf", hcl.InitialPos)
 	if d.HasErrors() {
 		t.Fatal(d.Error())
 	}
-	v, d := x.Value(&hcl.EvalContext{Functions: Functions("")})
+	v, d := x.Value(ctx)
 	if d.HasErrors() || !v.IsKnown() {
 		t.Fatalf("%#v %s", v, d.Error())
 	}

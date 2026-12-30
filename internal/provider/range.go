@@ -15,3 +15,30 @@ func cardinality(low, high int, exact bool) (bad, maybe bool) {
 	}
 	return false, low < 1 || (exact && high >= 2)
 }
+
+// @ requires always ==> possible
+// @ requires 0 <= low && low <= high
+// @ ensures bad == (low > 0 && ((requireSubject && !possible) || (!requireSubject && always)))
+// @ ensures maybe == (!bad && high > 0 && ((requireSubject && !always) || (!requireSubject && possible)))
+// @ ensures !(bad && maybe)
+func conditionalPresence(always, possible bool, low, high int, requireSubject bool) (bad, maybe bool) {
+	if high == 0 {
+		return false, false
+	}
+	if requireSubject {
+		if always {
+			return false, false
+		}
+		if low > 0 && !possible {
+			return true, false
+		}
+	} else {
+		if !possible {
+			return false, false
+		}
+		if low > 0 && always {
+			return true, false
+		}
+	}
+	return false, true
+}

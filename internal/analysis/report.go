@@ -17,6 +17,7 @@ import (
 )
 
 type Options struct {
+	Cache            *SyntaxCache
 	Trace            bool
 	Root             string
 	Files            map[string][]byte
@@ -33,14 +34,16 @@ type Location struct {
 	EndColumn int    `json:"end_column"`
 }
 type Diagnostic struct {
-	Address   string     `json:"address,omitempty"`
-	Code      string     `json:"code"`
-	Severity  string     `json:"severity"`
-	Certainty string     `json:"certainty"`
-	Message   string     `json:"message"`
-	Range     Location   `json:"range"`
-	Related   []Location `json:"related,omitempty"`
-	ID        string     `json:"id"`
+	Provider        string     `json:"provider,omitempty"`
+	ProviderVersion string     `json:"provider_version,omitempty"`
+	Address         string     `json:"address,omitempty"`
+	Code            string     `json:"code"`
+	Severity        string     `json:"severity"`
+	Certainty       string     `json:"certainty"`
+	Message         string     `json:"message"`
+	Range           Location   `json:"range"`
+	Related         []Location `json:"related,omitempty"`
+	ID              string     `json:"id"`
 }
 type Node struct {
 	Address      string   `json:"address"`
@@ -51,6 +54,7 @@ type Node struct {
 	Range        Location `json:"range"`
 }
 type Report struct {
+	Suppressed  []string     `json:"suppressed,omitempty"`
 	Version     string       `json:"schema_version"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
 	Deferred    int          `json:"deferred"`
@@ -59,7 +63,8 @@ type Report struct {
 	Answer      *Node        `json:"-"`
 }
 type session struct {
-	address string
+	ruleSource string
+	address    string
 	Options
 	ctx      context.Context
 	report   Report
@@ -92,6 +97,9 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 		}
 	}
 	d := Diagnostic{Address: s.address, Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
+	if s.ruleSource != "" && strings.HasPrefix(code, "TFCK-V") {
+		d.Provider, d.ProviderVersion, _ = s.Provider.Provenance(s.ruleSource)
+	}
 	for _, rr := range related {
 		if rr.Filename != "" {
 			d.Related = append(d.Related, s.loc(rr))

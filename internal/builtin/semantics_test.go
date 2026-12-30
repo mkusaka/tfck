@@ -10,8 +10,9 @@ import (
 )
 
 func TestSamples(t *testing.T) {
+	ctx := sampleContext(sampleDir(t))
 	for _, sample := range samples {
-		t.Run(sample, func(t *testing.T) { evaluateSample(t, sample) })
+		t.Run(sample, func(t *testing.T) { evaluateSample(t, ctx, sample) })
 	}
 }
 func TestStaticTypes(t *testing.T) {
@@ -160,6 +161,24 @@ func TestInvalidArguments(t *testing.T) {
 	for name, args := range tests {
 		if _, e := m[name].Call(args); e == nil {
 			t.Errorf("%s unexpectedly succeeded", name)
+		}
+	}
+}
+
+func TestRuntimeOnly(t *testing.T) {
+	m := Functions("")
+	for name, args := range map[string][]value{
+		"abspath":       {cty.StringVal("example")},
+		"bcrypt":        {cty.StringVal("test")},
+		"rsadecrypt":    {cty.StringVal("test"), cty.StringVal("test")},
+		"plantimestamp": nil, "timestamp": nil, "uuid": nil,
+	} {
+		got, e := m[name].Call(args)
+		if e != nil || got.IsKnown() || !got.Type().Equals(str) {
+			t.Errorf("%s expected deferred string, got %#v %v", name, got, e)
+		}
+		if name == "rsadecrypt" && !got.HasMark("sensitive") {
+			t.Error("deferred plaintext should remain sensitive")
 		}
 	}
 }

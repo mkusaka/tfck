@@ -72,3 +72,10 @@ func GenerateCatalog(w io.Writer, paths ...string) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(doc)
 }
+
+// Provenance reports the manifest's asserted provider and version.
+// It does not attest to the executable or to the schema snapshot.
+func (r *Registry) Provenance(name string) (provider string, version string, ok bool) {
+	p, ok := r.provenance[name]
+	return p.Provider, p.Version, ok
+}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
@@ -220,7 +221,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 	workspaces := map[string]*workspace{}
 	shutdown := false
 	dynamicWatch := false
-	schedule := func(w *workspace, root string) {
+	schedule := func(w *workspace, root string, edit bool) {
 		w.commit()
 		if w.cancel != nil {
 			w.cancel()
@@ -229,6 +230,15 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 		w.cancel = cancel
 		copy := workspace{docs: maps.Clone(w.docs), open: maps.Clone(w.open)}
 		wg.Go(func() {
+			// Let interactive requests run before a full analysis. A short burst
+			// of keystrokes produces diagnostics for only the last revision.
+			if edit {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(30 * time.Millisecond):
+				}
+			}
 			analysis.Lock()
 			defer analysis.Unlock()
 			if ctx.Err() == nil {
@@ -319,7 +329,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			for dir := range dirs {
 				if w := workspaces[dir]; w != nil {
 					w.refresh(dir)
-					schedule(w, dir)
+					schedule(w, dir, false)
 				}
 			}
 			continue
@@ -375,7 +385,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			default:
 				continue
 			}
-			schedule(w, root)
+			schedule(w, root, msg.Method == "textDocument/didChange")
 			continue
 		}
 		if w == nil || w.docs[name] == nil {

@@ -1,0 +1,74 @@
+package provider
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	v5 "github.com/hashicorp/terraform-plugin-go/tfprotov5"
+	v6 "github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/magodo/terraform-client-go/tfclient/tfprotov5/tf5client"
+	"github.com/magodo/terraform-client-go/tfclient/tfprotov6/tf6client"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/msgpack"
+)
+
+type mock5 struct{ tf5client.TFProtoV5Client }
+type mock6 struct{ tf6client.TFProtoV6Client }
+
+// Decode using the server's type system, independently of cty.
+func checkPayload(name string, config interface {
+	Unmarshal(tftypes.Type) (tftypes.Value, error)
+}) error {
+	if name != "example" {
+		return errors.New("wrong resource")
+	}
+	v, err := config.Unmarshal(tftypes.Object{AttributeTypes: map[string]tftypes.Type{"key": tftypes.String, "output": tftypes.Bool}})
+	if err != nil {
+		return err
+	}
+	var attrs map[string]tftypes.Value
+	if err := v.As(&attrs); err != nil {
+		return err
+	}
+	if attrs["key"].IsKnown() || !attrs["output"].IsNull() {
+		return errors.New("lost unknown or null")
+	}
+	return nil
+}
+
+func (mock5) ValidateResourceTypeConfig(_ context.Context, req *v5.ValidateResourceTypeConfigRequest) (*v5.ValidateResourceTypeConfigResponse, error) {
+	return &v5.ValidateResourceTypeConfigResponse{Diagnostics: []*v5.Diagnostic{{Severity: v5.DiagnosticSeverityError, Summary: "secret", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
+}
+func (mock6) ValidateResourceConfig(_ context.Context, req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceConfigResponse, error) {
+	return &v6.ValidateResourceConfigResponse{Diagnostics: []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityWarning, Detail: "secret", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
+}
+func (mock5) ValidateDataSourceConfig(_ context.Context, req *v5.ValidateDataSourceConfigRequest) (*v5.ValidateDataSourceConfigResponse, error) {
+	return &v5.ValidateDataSourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
+}
+func (mock6) ValidateDataResourceConfig(_ context.Context, req *v6.ValidateDataResourceConfigRequest) (*v6.ValidateDataResourceConfigResponse, error) {
+	return &v6.ValidateDataResourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
+}
+
+func TestProtocolAdapters(t *testing.T) {
+	obj := cty.ObjectVal(map[string]cty.Value{"key": cty.UnknownVal(cty.String), "output": cty.NullVal(cty.Bool)})
+	payload, err := msgpack.Marshal(obj, obj.Type())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []bool{false, true} {
+		a := validate5(t.Context(), mock5{}, "example", data, &v5.DynamicValue{MsgPack: payload})
+		b := validate6(t.Context(), mock6{}, "example", data, &v6.DynamicValue{MsgPack: payload})
+		if data {
+			if len(a)+len(b) != 0 {
+				t.Fatalf("data source errors: %v %v", a, b)
+			}
+		} else if len(a) != 1 || len(b) != 1 || a[0].Severity != "error" || b[0].Severity != "warning" || a[0].Attribute != "key" || b[0].Attribute != "key" {
+			t.Fatalf("unexpected diagnostics: %v %v", a, b)
+		}
+	}
+	if got := validate5(t.Context(), mock5{}, "wrong", false, &v5.DynamicValue{}); len(got) != 1 || got[0].Severity != "deferred" {
+		t.Fatal(got)
+	}
+}

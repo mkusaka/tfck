@@ -16,9 +16,10 @@ import (
 )
 
 type Registry struct {
-	types   map[string]*block
-	rules   map[string]map[string][]Constraint
-	clients []*connection
+	types      map[string]*block
+	provenance map[string]source
+	rules      map[string]map[string][]Constraint
+	clients    []*connection
 }
 
 type Diagnostic struct {
@@ -26,17 +27,19 @@ type Diagnostic struct {
 }
 
 type block struct {
-	fields map[string]field
-	ty     cty.Type
-	rpc    *connection
+	fields    map[string]field
+	sensitive bool
+	required  []string
+	ty        cty.Type
+	rpc       *connection
 }
 
 type field struct {
-	ty                                      cty.Type
-	required, readOnly, deprecated, isBlock bool
-	mode                                    string
-	nested                                  *block
-	min, max                                uint64
+	ty                                                 cty.Type
+	required, readOnly, deprecated, isBlock, sensitive bool
+	mode                                               string
+	nested                                             *block
+	min, max                                           uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -85,7 +88,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated}
+		f := field{ty: a.AttributeType, required: a.Required, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
@@ -105,6 +108,14 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 			return nil, err
 		}
 		types[name], b.fields[name] = f.ty, f
+	}
+	for name, f := range b.fields {
+		if f.sensitive || f.nested != nil && f.nested.sensitive {
+			b.sensitive = true
+		}
+		if f.required || f.min > 0 {
+			b.required = append(b.required, name)
+		}
 	}
 	b.ty = cty.Object(types)
 	return b, nil
@@ -168,47 +179,49 @@ func (ds *diagnostics) deferCheck(name string) {
 }
 
 func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnostics, materialize bool) cty.Value {
-	var out map[string]cty.Value
-	if materialize {
-		out = make(map[string]cty.Value, len(b.fields))
-	}
-	for name := range attrs {
-		if _, ok := b.fields[name]; !ok {
+	// Sparse configurations are common with broad provider schemas. Offline
+	// checks only need supplied values plus fields with a presence constraint.
+	for name, v := range attrs {
+		f, ok := b.fields[name]
+		if !ok {
 			ds.fail("TFCK-V001", prefix+name, "Unsupported provider argument or block.")
+		} else if !materialize && v != cty.NilVal && !v.IsNull() {
+			f.validate(prefix+name, v, ds)
 		}
 	}
-	for name, f := range b.fields {
-		path := prefix + name
-		v := attrs[name]
-		if v == cty.NilVal || v.IsNull() {
-			if f.required || f.min > 0 {
-				ds.fail("TFCK-V002", path, "Required provider argument or block is missing.")
-			}
-			if materialize {
-				out[name] = f.empty(path, ds)
-			}
-			continue
-		}
-		if f.readOnly {
-			ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.")
-		}
-		if f.deprecated {
-			*ds = append(*ds, Diagnostic{"TFCK-V004", "warning", path, "Deprecated provider attribute."})
-		}
-		if v.Type().IsPrimitiveType() {
-			v, _ = v.Unmark()
-		} else {
-			v, _ = v.UnmarkDeep()
-		}
-		x := f.coerce(path, v, ds)
-		if materialize {
-			out[name] = x
+	for _, name := range b.required {
+		if v := attrs[name]; v == cty.NilVal || v.IsNull() {
+			ds.fail("TFCK-V002", prefix+name, "Required provider argument or block is missing.")
 		}
 	}
 	if !materialize {
 		return cty.NilVal
 	}
+	out := make(map[string]cty.Value, len(b.fields))
+	for name, f := range b.fields {
+		v := attrs[name]
+		if v == cty.NilVal || v.IsNull() {
+			out[name] = f.empty(prefix+name, ds)
+		} else {
+			out[name] = f.validate(prefix+name, v, ds)
+		}
+	}
 	return cty.ObjectVal(out)
+}
+
+func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
+	if f.readOnly {
+		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.")
+	}
+	if f.deprecated {
+		*ds = append(*ds, Diagnostic{"TFCK-V004", "warning", path, "Deprecated provider attribute."})
+	}
+	if v.Type().IsPrimitiveType() {
+		v, _ = v.Unmark()
+	} else {
+		v, _ = v.UnmarkDeep()
+	}
+	return f.coerce(path, v, ds)
 }
 
 func (f field) empty(path string, ds *diagnostics) cty.Value {

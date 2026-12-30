@@ -112,13 +112,12 @@ func (s *session) newModule(parent *module, dir, prefix string, inputs map[strin
 func (s *session) parse(name string, b []byte) *hcl.File {
 	name = filepath.ToSlash(name)
 	s.sources[name] = b
-	var f *hcl.File
-	var ds hcl.Diagnostics
-	if strings.HasSuffix(name, ".json") {
-		f, ds = hjson.Parse(b, name)
-	} else {
-		f, ds = hclsyntax.ParseConfig(b, name, hcl.InitialPos)
-	}
+	f, ds := s.Cache.parse(name, b, func() (*hcl.File, hcl.Diagnostics) {
+		if strings.HasSuffix(name, ".json") {
+			return hjson.Parse(b, name)
+		}
+		return hclsyntax.ParseConfig(b, name, hcl.InitialPos)
+	})
 	s.diags(ds)
 	return f
 }
@@ -149,6 +148,9 @@ func (m *module) read() error {
 		}
 	}
 	for _, name := range sorted(files) {
+		if err := m.ctx.Err(); err != nil {
+			return err
+		}
 		b := files[name]
 		if b == nil {
 			var err error
@@ -172,8 +174,7 @@ func (m *module) read() error {
 			case "locals":
 				attrs, ds := b.Body.JustAttributes()
 				m.diags(ds)
-				for _, k := range sorted(attrs) {
-					a := attrs[k]
+				for k, a := range attrs {
 					m.insert("local."+k, &decl{expr: a.Expr, pos: a.Expr.Range()})
 				}
 				continue
@@ -201,7 +202,13 @@ func (m *module) insert(k string, d *decl) {
 		m.add("TFCK_DUPLICATE", "error", "Duplicate declaration", d.pos, prev.pos)
 		return
 	}
-	d.deps = map[string]bool{}
+	if m.Trace {
+		d.deps = map[string]bool{}
+	}
+	if d.expr != nil {
+		m.items[k] = d
+		return
+	}
 	for part := range strings.SplitSeq(k, ".") {
 		if !hclsyntax.ValidIdentifier(part) {
 			m.add("TFCK_NAME", "error", "Invalid declaration identifier", d.pos)
@@ -240,7 +247,7 @@ func (m *module) resolve(k string) cty.Value {
 	if d == nil {
 		return cty.DynamicVal
 	}
-	if m.current != nil && m.current != d {
+	if m.Trace && m.current != nil && m.current != d {
 		m.current.deps[m.prefix+k] = true
 	}
 	if d.done {

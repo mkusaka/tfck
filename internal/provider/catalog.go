@@ -35,6 +35,7 @@ func (r *Registry) loadCatalog(path string) error {
 		return invalidCatalog
 	}
 	r.rules = doc.Resources
+	r.provenance = doc.Provenance
 	return nil
 }
 
@@ -134,12 +135,8 @@ func (c Constraint) checkGroup(name string, attrs map[string]cty.Value, ds *diag
 	}
 	var bad, maybe bool
 	switch c.Kind {
-	case "conflicts_with":
-		bad = definite && known > 0
-		maybe = possible && upper > 0
-	case "required_with":
-		bad = !possible && known > 0
-		maybe = !definite && upper > 0
+	case "conflicts_with", "required_with":
+		bad, maybe = conditionalPresence(definite, possible, known, upper, c.Kind == "required_with")
 	default:
 		if definite {
 			known++

@@ -204,7 +204,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		a := attrs[k]
 		v := m.eval(a.Expr, scope)
 		if m.Trace {
-			m.report.Nodes = append(m.report.Nodes, m.node(m.prefix+key+"."+k, v, a.Expr.Range(), sorted(m.current.deps)))
+			m.report.Nodes = append(m.report.Nodes, m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps)))
 		}
 		vals[k] = v
 		if m.possible > 0 {
@@ -225,7 +225,9 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 				r = origin
 			}
 		}
+		m.ruleSource = name
 		m.add(d.Code, d.Severity, d.Message, r, rel...)
+		m.ruleSource = ""
 	}
 	t := m.Provider.Type(name)
 	if t.IsObjectType() {
@@ -237,6 +239,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
+			vals[k] = m.Provider.MarkSensitive(name, k, vals[k])
 		}
 	} else {
 		m.add("TFCK_SCHEMA", "deferred", "Provider schema unavailable", b.DefRange)

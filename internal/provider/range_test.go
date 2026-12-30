@@ -31,3 +31,29 @@ func TestCardinality(t *testing.T) {
 		}
 	}
 }
+
+func TestConditionalPresence(t *testing.T) {
+	for _, values := range [][]bool{{true}, {false}, {true, false}} {
+		for low := 0; low <= 3; low++ {
+			for high := low; high <= 3; high++ {
+				for _, requireSubject := range []bool{false, true} {
+					ok, invalid := false, false
+					for _, present := range values {
+						for peers := low; peers <= high; peers++ {
+							if peers == 0 || present == requireSubject {
+								ok = true
+							} else {
+								invalid = true
+							}
+						}
+					}
+					always, possible := len(values) == 1 && values[0], len(values) == 2 || values[0]
+					bad, maybe := conditionalPresence(always, possible, low, high, requireSubject)
+					if bad == ok || maybe != (ok && invalid) {
+						t.Fatalf("subject %v peers [%d,%d] require=%t", values, low, high, requireSubject)
+					}
+				}
+			}
+		}
+	}
+}

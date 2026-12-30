@@ -262,3 +262,47 @@ func TestCancelSupersededDiagnostics(t *testing.T) {
 		t.Fatal("stale publication")
 	}
 }
+
+func TestEachAssignments(t *testing.T) {
+	for _, tc := range []struct{ expr, attr, want string }{
+		{"toset([\"a\",\"b\"])", "value", "string"},
+		{"tomap({x = {count = 3}})", "value.count", "number"},
+		{"{x = 1, y = false}", "key", "string"},
+		{"{x = 1, y = false}", "value", "dynamic"},
+	} {
+		t.Run(tc.expr+tc.attr, func(t *testing.T) {
+			source := "resource \"demo\" \"instance\" {\n for_each = " + tc.expr + "\n item = each." + tc.attr + "\n}"
+			s := newSnapshot().With(map[string]any{"main.tf": newDocument(source)})
+			m, err := loadModule(t.Context(), s, []string{"main.tf"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			typ := m.describe(m.files["main.tf"], strings.Index(source, "item ="), "each."+tc.attr)
+			if typ.FriendlyName() != tc.want {
+				t.Fatal(typ.FriendlyName())
+			}
+		})
+	}
+}
+
+func TestRenameAvoidsStringsAndShadowing(t *testing.T) {
+	d := newDocument("locals {\n key = 1\n text = \"local.key\"\n shadow = [for local in [] : local.key]\n ref = local.key\n}")
+	s := newSnapshot().With(map[string]any{"main.tf": d})
+	m, err := loadModule(t.Context(), s, []string{"main.tf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := params{Position: position{1, 2}, NewName: "next"}
+	root := t.TempDir()
+	result, code := m.request("textDocument/rename", root, "main.tf", nil, p)
+	if code != 0 {
+		t.Fatal(code)
+	}
+	if edits := result.(object)["changes"].(map[string][]object)[fileURI(filepath.Join(root, "main.tf"))]; len(edits) != 2 {
+		t.Fatal(edits)
+	}
+	p.NewName = "ref"
+	if _, code := m.request("textDocument/rename", root, "main.tf", nil, p); code != -32602 {
+		t.Fatal(code)
+	}
+}

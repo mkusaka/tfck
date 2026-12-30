@@ -70,8 +70,20 @@
             "items": {
               "$ref": "#/$defs/location"
             }
+          },
+          "provider": {
+            "type": "string"
+          },
+          "provider_version": {
+            "type": "string"
           }
         }
+      }
+    },
+    "suppressed": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   },
