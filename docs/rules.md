@@ -8,6 +8,7 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown input maps or sets of strings and key-preserving projections need no deferral. Unknown map values do not determine instance keys.
 - **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent.
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided.
+- A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
 
 ## Dynamic blocks
 
@@ -86,6 +87,8 @@ The provider-free checks in `internal/analysis/fallback_compat_test.go` record o
 The oracle also accepts `nullable` written as a convertible constant string. With an explicit null from a variable file, `"false"` and `"0"` select the declared default, while `"true"` and `"1"` retain the null. The unquoted numbers 0 and 1, uppercase `"FALSE"`, trailing whitespace and a null flag fail validation. Use native booleans for clarity.
 
 ## Module call sites
+
+Reading an output pulls in the inputs and declarations that output uses. A caller can feed an independent output back into another input without creating a cycle. `count`, `for_each`, and `depends_on` apply to the whole call. tfck still reports **TFCK_CYCLE** for a circular value or ordering dependency and checks declarations that no output references.
 
 A successfully analyzed single module call exports its declared outputs as attributes. For a declared output named `owner`, a caller's `try(module.worker.owner, "unknown")` returns the output even when the value is null. Likewise, `can(module.worker.owner)` cannot distinguish a null output from a populated one. These warnings refer to the caller. Warnings for fallback logic in the child still refer to its own expressions.
 
