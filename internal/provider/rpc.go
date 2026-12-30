@@ -94,7 +94,7 @@ func (c *connection) discover() (map[string]*block, error) {
 			if err != nil {
 				return nil, err
 			}
-			b.rpc = c
+			b.rpc = c.validate
 			types[prefix+name] = b
 		}
 	}
@@ -196,8 +196,10 @@ func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, da
 // keys may all contain sensitive configuration values.
 func rpcDiagnostic(warn bool, path *tftypes.AttributePath) Diagnostic {
 	var names []string
+	var topLevel bool
 	if path != nil {
-		for _, step := range path.Steps() {
+		steps := path.Steps()
+		for _, step := range steps {
 			switch s := step.(type) {
 			case tftypes.AttributeName:
 				names = append(names, string(s))
@@ -207,10 +209,11 @@ func rpcDiagnostic(warn bool, path *tftypes.AttributePath) Diagnostic {
 				}
 			}
 		}
+		topLevel = len(steps) == 1 && len(names) == 1
 	}
 	attr := strings.Join(names, ".")
 	if warn {
 		return Diagnostic{Code: "TFCK-V010", Severity: "warning", Attribute: attr, Message: "Provider returned a configuration warning."}
 	}
-	return Diagnostic{Code: "TFCK-V010", Severity: "error", Attribute: attr, Message: "Provider rejected this configuration."}
+	return Diagnostic{Code: "TFCK-V010", Severity: "error", Attribute: attr, Message: "Provider rejected this configuration.", topLevel: topLevel}
 }
