@@ -1,7 +1,7 @@
 {
   "format_version": "1.0",
   "provider_schemas": {
-    "example.org/test/fixture": {
+    "registry.terraform.io/hashicorp/fixture": {
       "resource_schemas": {
         "fixture_probe": {
           "block": {

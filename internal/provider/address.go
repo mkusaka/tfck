@@ -1,0 +1,115 @@
+package provider
+
+import (
+	"strings"
+
+	tfaddr "github.com/hashicorp/terraform-registry-address"
+)
+
+const builtinTerraform = "terraform.io/builtin/terraform"
+
+// SourceAddress normalizes a Terraform provider source, without guessing a namespace.
+func SourceAddress(source string) string {
+	addr, err := tfaddr.ParseProviderSource(source)
+	if err != nil || addr.Namespace == tfaddr.UnknownProviderNamespace || addr.Validate() != nil {
+		return ""
+	}
+	return addr.String()
+}
+
+func ImpliedSource(local string) string {
+	name, err := tfaddr.ParseProviderPart(local)
+	if err != nil {
+		return ""
+	}
+	if name == "terraform" {
+		return builtinTerraform
+	}
+	return string(tfaddr.DefaultProviderRegistryHost) + "/hashicorp/" + name
+}
+
+// ResourceKey identifies one provider's schema type. The type includes a mode
+// prefix for data sources and ephemeral resources.
+func ResourceKey(address, name string) string { return address + "/" + name }
+
+func resourceParts(resource string) (address, name string) {
+	if i := strings.LastIndexByte(resource, '/'); i >= 0 {
+		return resource[:i], resource[i+1:]
+	}
+	local := strings.TrimPrefix(strings.TrimPrefix(resource, "data."), "ephemeral.")
+	local, _, _ = strings.Cut(local, "_")
+	return ImpliedSource(local), resource
+}
+
+func qualifiedResource(resource string) string {
+	if strings.ContainsRune(resource, '/') {
+		return resource
+	}
+	address, name := resourceParts(resource)
+	return ResourceKey(address, name)
+}
+
+func (r *Registry) schema(resource string) *block {
+	key := qualifiedResource(resource)
+	address, name := resourceParts(key)
+	if address == "" {
+		return nil
+	}
+	b := r.types[key]
+	if b != nil && b.rpc != nil {
+		return b
+	}
+	if len(r.plain) > 0 {
+		typ := address[strings.LastIndexByte(address, '/')+1:]
+		if r.bindings[typ] == address {
+			if live := r.plain[typ][0][name]; live != nil {
+				return live
+			}
+		}
+	}
+	if b != nil || address == builtinTerraform {
+		return b
+	}
+	b = r.types[name]
+	for typ, group := range r.plain {
+		if r.bindings[typ] != "" {
+			continue
+		}
+		for _, schemas := range group {
+			if unbound := schemas[name]; unbound != nil {
+				if b != nil {
+					return nil
+				}
+				b = unbound
+			}
+		}
+	}
+	return b
+}
+
+func (r *Registry) NeedsProviderSources() bool { return len(r.plain) > 0 }
+
+// WithProviderSources binds recognizable plain executables per analysis, so an
+// editor can share the same connections across unrelated workspaces.
+func (r *Registry) WithProviderSources(sources map[string]bool) (*Registry, error) {
+	view := *r
+	view.clients = nil
+	view.bindings = make(map[string]string)
+	for address := range sources {
+		typ := address[strings.LastIndexByte(address, '/')+1:]
+		if r.plain[typ] == nil {
+			continue
+		}
+		if _, found := view.bindings[typ]; found {
+			view.bindings[typ] = ""
+		} else {
+			view.bindings[typ] = address
+		}
+	}
+	for typ, address := range view.bindings {
+		if address != "" && (len(r.plain[typ]) > 1 || r.attached[address]) {
+			return nil, ErrDuplicateProvider
+		}
+	}
+	return &view, nil
+}

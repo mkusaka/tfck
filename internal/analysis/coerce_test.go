@@ -50,7 +50,7 @@ resource "sample" "reverse" {
 	opt := childSnapshot(t, src)
 	opt.Files["child/main.tf"] = []byte(`variable "number" { type = number }`)
 	path := filepath.Join(opt.Root, "schema.json")
-	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"example/sample":{"resource_schemas":{"sample":{"block":{"attributes":{"number":{"type":"number","optional":true},"boolean":{"type":"bool","optional":true},"text":{"type":"string","optional":true}}}}}}}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/sample":{"resource_schemas":{"sample":{"block":{"attributes":{"number":{"type":"number","optional":true},"boolean":{"type":"bool","optional":true},"text":{"type":"string","optional":true}}}}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var err error
