@@ -37,7 +37,7 @@ The expression walker uses facts about runtime errors, type and nullability. It 
 
 A nullable value can be evaluated safely. Dereferencing it may still fail. Use an explicit null comparison if null should select the default. String `coalesce` also skips empty strings. Unknown map keys and conversions that change element types need separate reasoning. Treat these warnings as review prompts because transformations can change evaluation order, sensitivity propagation, or the result type.
 
-A condition such as `var.config != null ? try(var.config.name, "default") : "off"` establishes that `var.config` is non-null only in the first branch. If its declared object type contains `name`, the attribute access succeeds even when the attribute itself is null. The reverse comparison establishes the same fact in the second branch. Branch facts are discarded before visiting sibling expressions. The analyzer avoids reporting an unreachable null branch solely because concrete mode selected an overridable default.
+A condition such as `var.config != null ? try(var.config.name, "default") : "off"` establishes that `var.config` is non-null only in the first branch. If its declared object type contains `name`, the attribute access succeeds even when the attribute itself is null. The reverse comparison establishes the same fact in the second branch. Branch facts are discarded before visiting sibling expressions. The analyzer avoids reporting an unreachable null branch solely because concrete mode selected an overridable default. Root fallback advice also does not use an omitted input's selected default, including through local aliases. An individual `each.value` does not prove that a fallback is redundant for other instances.
 
 For a declared optional object key, input conversion supplies either the configured value, a default, or null. In each case a subsequent `lookup` on that key returns the supplied value. tfck requires a proven non-null object and a literal key before warning.
 
@@ -84,6 +84,14 @@ A successfully analyzed single module call exports its declared outputs as attri
 The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
+
+## Runtime-owned values
+
+Native calls to functions from an explicitly required provider produce unknown results and defer validation, including inside `try` and `can`. An `ephemeral` resource has an opaque, marked result; tfck checks its expansion and declaration references but does not open or validate the resource. Within a `check`, a scoped data source resolves to an unknown value only in that check. Provisioner and connection blocks are not provider arguments; tfck checks declaration references in them and defers the remaining validation.
+
+`lifecycle.ignore_changes` paths are relative to the resource. They are not declaration references, even when the resource expands to zero instances. Unquoted input type shorthands `list` and `map` mean `list(any)` and `map(any)`; quoted legacy type declarations in native HCL remain errors.
+
+A configured nested block may not contain its computed output fields yet. When the block cannot be converted to the provider's result type, tfck keeps its configured fields and fills missing computed fields with typed unknowns. Sensitivity and ephemeral marks are preserved, and configuration checks still run.
 
 ## Input recovery and provider selection
 

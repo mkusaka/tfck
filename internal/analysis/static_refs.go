@@ -34,7 +34,7 @@ func (m *module) checkReferenceExpr(expr hcl.Expression, scope bindings) {
 		}
 		key := root + "." + attr.Name
 		switch root {
-		case "data":
+		case "data", "ephemeral":
 			if len(tr) < 3 {
 				continue
 			}
@@ -76,6 +76,14 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 				m.checkReferenceExpr(labels.Expr, inner)
 			}
 			m.checkNestedReferences(block.Body, inner)
+			continue
+		}
+		if block.Type == "lifecycle" {
+			// ignore_changes paths are relative to the resource, not declarations.
+			attrs := attributes(block.Body)
+			delete(attrs, "ignore_changes")
+			m.checkStaticReferences(attrs, scope)
+			m.checkNestedReferences(block.Body, scope)
 			continue
 		}
 		m.checkNestedBody(block.Body, scope)

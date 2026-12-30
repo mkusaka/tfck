@@ -49,6 +49,7 @@ type module struct {
 	children    map[string]*module
 	current     *decl
 	checks      []*hcl.Block
+	providers   map[string]bool
 	pending     []string
 }
 
@@ -113,7 +114,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 func (s *session) newModule(parent *module, dir, prefix string, inputs map[string]input) *module {
 	base := &hcl.EvalContext{Variables: map[string]cty.Value{
 		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
-		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(filepath.Join(s.Root, dir))}
+		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(s.Root)}
 	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
 func (s *session) parse(name string, b []byte) parsed {
@@ -132,6 +133,7 @@ func (s *session) parse(name string, b []byte) parsed {
 var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 	{Type: "variable", LabelNames: []string{"name"}}, {Type: "locals"}, {Type: "output", LabelNames: []string{"name"}},
 	{Type: "resource", LabelNames: []string{"type", "name"}}, {Type: "data", LabelNames: []string{"type", "name"}},
+	{Type: "ephemeral", LabelNames: []string{"type", "name"}},
 	{Type: "module", LabelNames: []string{"name"}}, {Type: "terraform"}, {Type: "provider", LabelNames: []string{"type"}},
 	{Type: "check", LabelNames: []string{"name"}}, {Type: "moved"}, {Type: "import"}, {Type: "removed"},
 }}
@@ -161,7 +163,7 @@ func (m *module) read() error {
 	// Pre-size the symbol table after decoding the headers. Keep one
 	// per-module allocation for mutable declarations, independent of the
 	// editor syntax cache shared by snapshots.
-	var blocks hcl.Blocks
+	var declarations hcl.Blocks
 	var literals map[*hclsyntax.Body][]literalBinding
 	frozen := 0
 	count := 0
@@ -193,7 +195,7 @@ func (m *module) read() error {
 			}
 			maps.Copy(literals, entry.literals)
 		}
-		blocks = append(blocks, body.Blocks...)
+		declarations = append(declarations, body.Blocks...)
 		for _, b := range body.Blocks {
 			if native, ok := b.Body.(*hclsyntax.Body); ok && b.Type == "locals" {
 				count += len(native.Attributes)
@@ -210,7 +212,7 @@ func (m *module) read() error {
 		arena = append(arena, d)
 		m.insert(key, &arena[len(arena)-1])
 	}
-	for _, b := range blocks {
+	for _, b := range declarations {
 		if err := m.ctx.Err(); err != nil {
 			return err
 		}
@@ -244,13 +246,21 @@ func (m *module) read() error {
 			continue
 		case "variable":
 			key = "var." + key
-		case "data", "module", "output":
+		case "data", "ephemeral", "module", "output":
 			key = b.Type + "." + key
 		case "resource":
 		case "check":
 			m.checks = append(m.checks, b)
 			continue
 		case "terraform":
+			for _, required := range blocks(b.Body, "required_providers") {
+				if m.providers == nil {
+					m.providers = map[string]bool{}
+				}
+				for name := range attributes(required.Body) {
+					m.providers[name] = true
+				}
+			}
 			continue
 		default:
 			m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
@@ -308,7 +318,18 @@ func (m *module) run() cty.Value {
 		}
 	}
 	for _, b := range m.checks {
-		m.conditions(b.Body, "assert", nil)
+		body, _, ds := b.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "data", LabelNames: []string{"type", "name"}}}})
+		m.diags(ds)
+		scope := bindings{}
+		if body != nil {
+			for _, data := range body.Blocks {
+				m.checkStaticReferences(attributes(data.Body), nil)
+				m.checkNestedReferences(data.Body, nil)
+				m.add("TFCK_SCOPE", "deferred", "Check data source validation unavailable", data.DefRange)
+				scope["data."+strings.Join(data.Labels, ".")] = cty.DynamicVal
+			}
+		}
+		m.conditions(b.Body, "assert", scope)
 	}
 	return cty.ObjectVal(out)
 }
@@ -354,6 +375,8 @@ func (m *module) resolve(k string) cty.Value {
 				m.add("TFCK_REQUIRED", "error", "Missing output value", b.DefRange)
 			}
 			m.conditions(b.Body, "precondition", nil)
+		case "ephemeral":
+			v = m.instances(k, b).Mark("ephemeral")
 		default:
 			v = m.instances(k, b)
 		}

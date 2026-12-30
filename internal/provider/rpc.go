@@ -195,7 +195,10 @@ func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, da
 		}
 		ds = res.Diagnostics
 	} else {
-		res, err := p.ValidateResourceTypeConfig(ctx, &v5.ValidateResourceTypeConfigRequest{TypeName: name, Config: config})
+		res, err := p.ValidateResourceTypeConfig(ctx, &v5.ValidateResourceTypeConfigRequest{
+			TypeName: name, Config: config,
+			ClientCapabilities: &v5.ValidateResourceTypeConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+		})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
@@ -221,7 +224,10 @@ func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, da
 		}
 		ds = res.Diagnostics
 	} else {
-		res, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{TypeName: name, Config: config})
+		res, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{
+			TypeName: name, Config: config,
+			ClientCapabilities: &v6.ValidateResourceConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+		})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}

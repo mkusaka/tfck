@@ -32,6 +32,8 @@ A hash verifies package contents against the lockfile, not who supplied either o
 
 In symbolic mode, tfck can also [test witnesses from input validation](../../docs/rules.md#comparing-input-validation-with-provider-constraints) against the same RPC. RPC failures, warnings and errors without an exact argument path do not count as witness rejections.
 
+Resource validation advertises write-only attribute support in both RPC protocols. tfck does not persist state or expose write-only values in reports.
+
 The magodo client handles plugin startup, schema and identity discovery. A raw protocol adapter sends MessagePack validation requests for managed resources and data sources. Direct path decoding handles pointer and value attribute steps. Diagnostic text, map keys, set elements and process output are withheld because they may disclose values. Multiple identical sanitized findings collapse to one. Validation times out after ten seconds and reports an incomplete check. The integration script checks pinned release archive SHA-256 digests before extraction on Linux amd64, Linux arm64 and macOS arm64 for local 2.1.0 (SDKv2), local 2.5.3 and random 3.7.2 (Framework), all using protocol 5. Separate registries isolate the two releases that export the same resource name. A test executable serves a protocol 6 resource via the official server library and checks end-to-end validation, redaction and deferral after a plugin exits mid-request. An offline subprocess test covers cancellation before startup and invalid handshake output while preserving the preloaded registry.
 
 ## Evidence and scope

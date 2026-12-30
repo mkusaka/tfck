@@ -57,7 +57,7 @@ type branchGuard struct {
 // proof overlays only the guarded branch and direct object children. No
 // declaration is mutated, so a sibling expression retains its original facts.
 func (w *fallbackWalker) proof(e hcl.Expression) facts {
-	f := w.fact(e, w.ctx)
+	f := w.factsAt(e, w.ctx, 0, true)
 	if len(w.guards) == 0 {
 		return f
 	}

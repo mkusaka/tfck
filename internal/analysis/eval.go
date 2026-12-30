@@ -27,7 +27,7 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	ctx := m.base.NewChild()
 	ctx.Variables = map[string]cty.Value{}
 	roots := map[string]map[string]cty.Value{}
-	data := map[string]map[string]cty.Value{}
+	namespaces := map[string]bindings{}
 	for _, tr := range e.Variables() {
 		root := tr.RootName()
 		if _, ok := vars[root]; ok || len(tr) < 2 || root == "terraform" || root == "path" {
@@ -38,17 +38,26 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 			continue
 		}
 		key := root + "." + a.Name
-		if root == "data" && len(tr) > 2 {
+		if (root == "data" || root == "ephemeral") && len(tr) > 2 {
 			n, ok := tr[2].(hcl.TraverseAttr)
 			if !ok {
 				continue
 			}
-			if data[a.Name] == nil {
-				data[a.Name] = bindings{}
+			if namespaces[key] == nil {
+				namespaces[key] = bindings{}
 			}
-			data[a.Name][n.Name] = m.resolve(key + "." + n.Name)
-			if m.items[key+"."+n.Name] == nil {
-				m.add("TFCK_REFERENCE", "error", "Undeclared data source", tr.SourceRange())
+			address := key + "." + n.Name
+			if v, ok := vars[address]; ok {
+				namespaces[key][n.Name] = v
+				continue
+			}
+			namespaces[key][n.Name] = m.resolve(address)
+			if m.items[address] == nil {
+				message := "Undeclared data source"
+				if root == "ephemeral" {
+					message = "Undeclared ephemeral resource"
+				}
+				m.add("TFCK_REFERENCE", "error", message, tr.SourceRange())
 			}
 			continue
 		}
@@ -62,19 +71,22 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 			roots[root][a.Name] = cty.DynamicVal
 		}
 	}
+	for key, values := range namespaces {
+		root, typ, _ := strings.Cut(key, ".")
+		if roots[root] == nil {
+			roots[root] = bindings{}
+		}
+		roots[root][typ] = cty.ObjectVal(values)
+	}
 	for k, v := range roots {
 		ctx.Variables[k] = cty.ObjectVal(v)
 	}
-	if len(data) > 0 {
-		d := bindings{}
-		for k, v := range data {
-			d[k] = cty.ObjectVal(v)
-		}
-		ctx.Variables["data"] = cty.ObjectVal(d)
-	}
 	for k, v := range vars {
-		ctx.Variables[k] = v
+		if !strings.Contains(k, ".") {
+			ctx.Variables[k] = v
+		}
 	}
+	m.providerFunctions(e, ctx)
 	return ctx
 }
 func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
@@ -244,11 +256,18 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	typ := cty.DynamicPseudoType
 	var defs *typeexpr.Defaults
 	if a := attrs["type"]; a != nil {
-		var ds hcl.Diagnostics
-		typ, defs, ds = typeexpr.TypeConstraintWithDefaults(a.Expr)
-		m.diags(ds)
-		if ds.HasErrors() {
-			typ = cty.DynamicPseudoType
+		switch hcl.ExprAsKeyword(a.Expr) {
+		case "list":
+			typ = cty.List(cty.DynamicPseudoType)
+		case "map":
+			typ = cty.Map(cty.DynamicPseudoType)
+		default:
+			var ds hcl.Diagnostics
+			typ, defs, ds = typeexpr.TypeConstraintWithDefaults(a.Expr)
+			m.diags(ds)
+			if ds.HasErrors() {
+				typ = cty.DynamicPseudoType
+			}
 		}
 	}
 	flag := func(k string, fallback bool) bool {

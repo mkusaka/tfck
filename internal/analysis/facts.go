@@ -36,14 +36,14 @@ func valueFacts(v cty.Value) facts {
 	return f
 }
 func (m *module) fact(e hcl.Expression, ctx *hcl.EvalContext) facts {
-	return m.factsAt(e, ctx, 0)
+	return m.factsAt(e, ctx, 0, false)
 }
-func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) facts {
+func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int, advice bool) facts {
 	unknown := facts{Type: cty.DynamicPseudoType}
 	if depth > 24 || e == nil {
 		return unknown
 	}
-	sub := func(x hcl.Expression) facts { return m.factsAt(x, ctx, depth+1) }
+	sub := func(x hcl.Expression) facts { return m.factsAt(x, ctx, depth+1, advice) }
 	switch x := e.(type) {
 	case *hclsyntax.LiteralValueExpr:
 		return valueFacts(x.Val)
@@ -132,8 +132,17 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 			if d == nil || !d.done || d.val == cty.NilVal || d.invalid {
 				return unknown
 			}
-			f = valueFacts(d.val)
-			f.defaults = d.defaults
+			ignoreDefaults := advice && m.Concrete && m.parent == nil
+			if ignoreDefaults && root == "local" {
+				f = sub(d.expr)
+			} else if ignoreDefaults && d.origin == "default" {
+				f = facts{Safe: true, Type: d.exact}
+			} else {
+				f = valueFacts(d.val)
+			}
+			if root == "var" {
+				f.defaults = d.defaults
+			}
 			f.NonNull = f.NonNull || d.nonNull
 			f.NonEmpty = f.NonEmpty || d.nonEmpty
 			if root == "local" && !d.val.IsKnown() {
@@ -166,7 +175,15 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 			if !ok || !obj.Type().IsObjectType() || !obj.Type().HasAttribute(a.Name) {
 				return unknown
 			}
-			f = valueFacts(obj.GetAttr(a.Name))
+			if advice && root == "each" {
+				// A single instance does not prove shape or nullability for other instances.
+				f = facts{Safe: true, Type: cty.DynamicPseudoType}
+				if a.Name == "key" {
+					f.Type = cty.String
+				}
+			} else {
+				f = valueFacts(obj.GetAttr(a.Name))
+			}
 			if a.Name == "key" || a.Name == "index" {
 				f.NonNull = true
 			}

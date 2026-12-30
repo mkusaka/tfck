@@ -46,6 +46,12 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			}
 			return m.child(b, a, args)
 		}
+		if b.Type == "ephemeral" {
+			m.checkStaticReferences(a, scope)
+			m.checkNestedReferences(b.Body, scope)
+			m.add("TFCK_SCOPE", "deferred", "Ephemeral resource validation unavailable", b.DefRange)
+			return cty.DynamicVal
+		}
 		return m.resource(key, b, a, scope, instance)
 	}
 	if x := a["count"]; x != nil {
@@ -210,6 +216,11 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			m.conditions(block.Body, "precondition", scope)
 			continue
 		}
+		if (block.Type == "connection" || block.Type == "provisioner") && m.current != nil && m.current.block != nil && m.current.block.Type == "resource" && m.current.block.Body == body {
+			m.checkNestedBody(block.Body, scope)
+			m.add("TFCK_SCOPE", "deferred", "Provisioner or connection validation unavailable", block.DefRange())
+			continue
+		}
 		add := func(name string, b hcl.Body, scope bindings) {
 			obj := bindings{}
 			for k, a := range attributes(b) {
@@ -336,9 +347,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
-				if converted, err := convert.Convert(v, typ); err == nil {
-					vals[k] = converted
-				}
+				vals[k] = m.Provider.ResultValue(name, k, v)
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
