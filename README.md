@@ -18,7 +18,7 @@ go build -trimpath -o tfck ./cmd/tfck
 ./tfck explain 'local.queues["worker"].seconds' --root examples/queues --var-file sample.inputs
 ```
 
-The queue example deliberately allows integer delays up to 1200 while the illustrative catalog caps them at 900. With no inputs the range mismatch is possible. Add `--var-file sample.inputs` to the first command to see the failing input and related expressions. Fixtures are synthetic. They are not an authoritative AWS ruleset.
+The queue example deliberately allows integer delays up to 1200 while the illustrative catalog caps them at 900. With no inputs the range mismatch is possible. A live provider can also reject the 1200 endpoint without the catalog. Add `--var-file sample.inputs` to the first command to see the failing input and related expressions. Fixtures are synthetic. They are not an authoritative AWS ruleset.
 
 ## Commands
 

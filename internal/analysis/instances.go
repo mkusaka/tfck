@@ -387,16 +387,14 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			m.report.Nodes = append(m.report.Nodes, node)
 		}
 		vals[k] = v
-		m.refine(name, k, a.Expr)
-		if m.possible > 0 {
-			m.checkBounds(name, k, a.Expr, scope)
-		}
 	}
 	nested := m.nested(b.Body, scope, vals)
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
 	}
-	for _, d := range m.Provider.ValidateBlocks(m.ctx, name, vals, nested) {
+	diagnostics := m.Provider.ValidateBlocks(m.ctx, name, vals, nested)
+	m.checkValidation(name, attrs, vals, nested, diagnostics)
+	for _, d := range diagnostics {
 		r := b.DefRange
 		var rel []hcl.Range
 		if a := attrs[strings.Split(d.Attribute, ".")[0]]; a != nil {

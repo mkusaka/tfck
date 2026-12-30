@@ -1,0 +1,61 @@
+package provider
+
+import (
+	"context"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/zclconf/go-cty/cty"
+)
+
+func TestProbeValidation(t *testing.T) {
+	path := tftypes.NewAttributePath().WithAttributeName("delay")
+	possible, deferred := rpcDiagnostic(false, path), rpcDiagnostic(false, path)
+	possible.Possible = true
+	deferred.Severity = "deferred"
+	for _, tc := range []struct {
+		name      string
+		baseline  []Diagnostic
+		candidate []Diagnostic
+		skip      bool
+		want      bool
+	}{
+		{name: "new exact error", candidate: []Diagnostic{rpcDiagnostic(false, path)}, want: true},
+		{name: "unrelated baseline error", baseline: []Diagnostic{rpcDiagnostic(false, tftypes.NewAttributePath().WithAttributeName("other"))}, candidate: []Diagnostic{rpcDiagnostic(false, path)}, want: true},
+		{name: "already rejected", baseline: []Diagnostic{rpcDiagnostic(false, path)}, candidate: []Diagnostic{rpcDiagnostic(false, path)}, skip: true},
+		{name: "baseline unavailable", baseline: rpcFailure(), skip: true},
+		{name: "invalid baseline schema", baseline: []Diagnostic{{Code: "TFCK-V002", Severity: "error"}}, skip: true},
+		{name: "candidate unavailable", candidate: append(rpcFailure(), rpcDiagnostic(false, path))},
+		{name: "warning", candidate: []Diagnostic{rpcDiagnostic(true, path)}},
+		{name: "representative error", candidate: []Diagnostic{possible}},
+		{name: "deferred block conflict", candidate: []Diagnostic{deferred}},
+		{name: "no path", candidate: []Diagnostic{rpcDiagnostic(false, nil)}},
+		{name: "different path", candidate: []Diagnostic{rpcDiagnostic(false, tftypes.NewAttributePath().WithAttributeName("other"))}},
+		{name: "element path", candidate: []Diagnostic{rpcDiagnostic(false, path.WithElementKeyInt(0))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := map[string]cty.Value{"delay": cty.UnknownVal(cty.Number), "other": cty.UnknownVal(cty.String), "gate": cty.StringVal("strict")}
+			ty := cty.Object(map[string]cty.Type{"delay": cty.Number, "other": cty.String, "gate": cty.String, "omitted": cty.Bool})
+			calls := 0
+			b := &block{ty: ty, fields: map[string]field{"delay": {ty: cty.Number}, "other": {ty: cty.String}, "gate": {ty: cty.String}, "omitted": {ty: cty.Bool}}}
+			b.rpc = func(_ context.Context, name string, got cty.Value, typ cty.Type) []Diagnostic {
+				calls++
+				want := cty.ObjectVal(map[string]cty.Value{"delay": cty.NumberIntVal(1200), "other": attrs["other"], "gate": attrs["gate"], "omitted": cty.NullVal(cty.Bool)})
+				if name != "queue" || !got.RawEquals(want) || !typ.Equals(ty) {
+					t.Fatal("probe changed more than the target attribute")
+				}
+				return tc.candidate
+			}
+			r := &Registry{types: map[string]*block{"queue": b}}
+			if got := r.Probe(t.Context(), "queue", "delay", attrs, nil, tc.baseline, cty.NumberIntVal(1200)); got != tc.want || (calls == 0) != tc.skip || attrs["delay"].IsKnown() {
+				t.Fatalf("rejected = %v, calls = %d", got, calls)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			before := calls
+			if r.Probe(ctx, "queue", "delay", attrs, nil, nil, cty.NumberIntVal(1200)) || calls != before {
+				t.Fatal("canceled probe dispatched")
+			}
+		})
+	}
+}

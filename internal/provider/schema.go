@@ -30,6 +30,7 @@ type Diagnostic struct {
 	Code, Severity, Attribute, Message string
 	Possible                           bool
 	Details
+	topLevel bool
 }
 
 // NestedBlocks keeps representative blocks out of expression evaluation and
@@ -52,7 +53,7 @@ type block struct {
 	sensitive bool
 	required  []string
 	ty        cty.Type
-	rpc       *connection
+	rpc       func(context.Context, string, cty.Value, cty.Type) []Diagnostic
 }
 
 type field struct {
@@ -211,27 +212,7 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) []Diagnostic {
 	var ds diagnostics
 	if b := r.types[resource]; b != nil {
-		var unknown map[string]bool
-		if b.rpc != nil && len(blocks) > 0 {
-			unknown = make(map[string]bool)
-		}
-		config := b.normalizeBlocks("", attrs, blocks, &ds, b.rpc != nil, unknown)
-		if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
-			for _, d := range b.rpc.validate(ctx, resource, config, b.ty) {
-				if d.Severity == "error" && (unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
-					d.Severity = "deferred"
-					d.Message = "Provider validation depends on an unknown block count."
-					d.Details = Details{}
-				}
-				for path := range unknown {
-					if strings.HasPrefix(d.Attribute, path+".") {
-						d.Possible = true
-						break
-					}
-				}
-				ds = append(ds, d)
-			}
-		}
+		ds = b.validate(ctx, resource, attrs, blocks)
 	}
 	if reason := r.blocked[resource]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
@@ -253,7 +234,48 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 		}
 		return -1
 	})
-	return slices.Compact(ds)
+	// Keep exact-path evidence when collapsing identical redacted diagnostics.
+	n := 0
+	for _, d := range ds {
+		if n > 0 {
+			prev := &ds[n-1]
+			same := *prev
+			same.topLevel = d.topLevel
+			if same == d {
+				prev.topLevel = prev.topLevel || d.topLevel
+				continue
+			}
+		}
+		ds[n] = d
+		n++
+	}
+	return ds[:n]
+}
+
+func (b *block) validate(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) diagnostics {
+	var ds diagnostics
+	var unknown map[string]bool
+	if b.rpc != nil && len(blocks) > 0 {
+		unknown = make(map[string]bool)
+	}
+	config := b.normalizeBlocks("", attrs, blocks, &ds, b.rpc != nil, unknown)
+	if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
+		for _, d := range b.rpc(ctx, resource, config, b.ty) {
+			if d.Severity == "error" && (unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
+				d.Severity = "deferred"
+				d.Message = "Provider validation depends on an unknown block count."
+				d.Details = Details{}
+			}
+			for path := range unknown {
+				if strings.HasPrefix(d.Attribute, path+".") {
+					d.Possible = true
+					break
+				}
+			}
+			ds = append(ds, d)
+		}
+	}
+	return ds
 }
 
 type diagnostics []Diagnostic

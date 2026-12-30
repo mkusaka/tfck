@@ -152,57 +152,50 @@ func (m *module) origin(e hcl.Expression, scope bindings) (hcl.Range, []hcl.Rang
 
 // checkBounds follows a projected map field through alltrue validations.
 // Each comprehension may bind the same field under a different local name.
-func (m *module) checkBounds(resource, k string, e hcl.Expression, _ bindings) {
-	if m.Concrete || m.parent != nil || m.Provider == nil {
-		return
-	}
-	rules := m.Provider.Constraints(resource, k)
-	if len(rules) == 0 || !strings.HasPrefix(attrPath(e), "each.value.") {
-		return
-	}
+func (m *module) checkBounds(e hcl.Expression) (scalarDomain, []hcl.Range) {
 	name, field, via := m.projection(e, false)
 	if _, set := m.inputs[name]; set {
-		return
+		return scalarDomain{}, nil
 	}
 	d := m.items["var."+name]
-	if d == nil || d.block == nil || !d.done || d.invalid || d.val.IsKnown() || !d.val.Type().IsMapType() {
-		return
+	if d == nil || d.block == nil || !d.done || d.invalid || d.val.IsKnown() || d.val.ContainsMarked() || !d.val.Type().IsMapType() {
+		return scalarDomain{}, nil
 	}
 	typ := d.val.Type().ElementType()
 	for part := range strings.SplitSeq(field, ".") {
 		if !typ.IsObjectType() || !typ.HasAttribute(part) {
-			return
+			return scalarDomain{}, nil
 		}
 		typ = typ.AttributeType(part)
 	}
 	if typ != cty.Number && typ != cty.String {
-		return
+		return scalarDomain{}, nil
 	}
 	domain := newDomain("")
 	for _, b := range blocks(d.block.Body, "validation") {
 		a := attributes(b.Body)["condition"]
 		if a == nil {
-			return
+			return scalarDomain{}, nil
 		}
 		call, ok := a.Expr.(*hclsyntax.FunctionCallExpr)
 		if !ok || call.Name != "alltrue" || call.ExpandFinal || len(call.Args) != 1 {
-			return
+			return scalarDomain{}, nil
 		}
 		f, ok := call.Args[0].(*hclsyntax.ForExpr)
 		if !ok || f.CondExpr != nil || f.KeyExpr != nil {
-			return
+			return scalarDomain{}, nil
 		}
 		src := f.CollExpr
 		if values, ok := src.(*hclsyntax.FunctionCallExpr); ok && values.Name == "values" && !values.ExpandFinal && len(values.Args) == 1 {
 			src = values.Args[0]
 		}
 		if attrPath(src) != "var."+name {
-			return
+			return scalarDomain{}, nil
 		}
 		domain.path = f.ValVar + "." + field
 		if !domain.intersect(f.ValExpr, typ) {
-			return
+			return scalarDomain{}, nil
 		}
 	}
-	m.compareDomain(domain, rules, append(via, e.Range())...)
+	return domain, via
 }
