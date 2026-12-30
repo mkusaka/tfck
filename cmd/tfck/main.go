@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/fix"
 	"github.com/mkusaka/tfck/internal/lsp"
 	"github.com/mkusaka/tfck/internal/provider"
 )
@@ -28,6 +29,7 @@ const usage = `tfck checks Terraform configurations without state.
 
 Usage
   tfck diagnose [DIR] [options]    Check a root module (alias: check)
+  tfck fix [DIR] [options]         Preview fixes; use --write to apply them
   tfck debug [DIR] [options]       Print redacted intermediate results
   tfck type EXPR [options]         Inspect the type of an expression
   tfck explain EXPR [options]      Include dependencies and diagnostics
@@ -49,8 +51,11 @@ Options
   --require-complete             Exit 3 on deferred checks
   --fail-on error|warning        Select the blocking severity
   --suppress FILE                Apply reviewed diagnostic IDs
+  --write                        Apply verified fixes (fix only)
+  --unsafe                       Include opt-in rewrites (fix only)
 
-Exit codes: 0 clean, 1 findings, 2 invocation failure, 3 incomplete.`
+Exit codes: 0 clean, 1 findings, 2 invocation failure, 3 incomplete.
+For fix: 0 no edits or written, 1 previewed edits, 2 failure.`
 
 func run(args []string, out, errOut io.Writer) (exit int) {
 	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
@@ -70,7 +75,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail("Invalid constraint manifest")
 		}
 		return 0
-	case "diagnose", "check", "debug", "type", "explain", "constraints", "lsp":
+	case "diagnose", "check", "fix", "debug", "type", "explain", "constraints", "lsp":
 	default:
 		return fail(usage)
 	}
@@ -93,6 +98,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	suppress := fs.String("suppress", "", "reviewed diagnostic waivers")
 	failOn := fs.String("fail-on", "error", "failure threshold")
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
+	var write, unsafe bool
+	if command == "fix" {
+		fs.BoolVar(&write, "write", false, "write verified fixes")
+		fs.BoolVar(&unsafe, "unsafe", false, "include opt-in rewrites")
+	}
 	var vars, binaries files
 	fs.Var(&vars, "var-file", "concrete input file")
 	fs.Var(&binaries, "provider-bin", "trusted executable")
@@ -108,14 +118,14 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if *failOn != "warning" && *failOn != "error" {
 		return fail(usage)
 	}
-	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && *format != "sarif" {
+	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && (*format != "sarif" || command == "fix") {
 		return fail(usage)
 	}
 	rpc := *validation == "rpc"
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if target != "" && (command == "diagnose" || command == "check" || command == "debug") {
+	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug") {
 		*root = target
 	}
 	signals := []os.Signal{os.Interrupt}
@@ -145,6 +155,32 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	opt := analysis.Options{Trace: command == "debug" || command == "explain" || command == "type", Root: *root, Provider: reg, Vars: vars, Strict: *profile == "strict", Concrete: *mode == "concrete" || len(vars) > 0}
 	enc := json.NewEncoder(out)
 	switch command {
+	case "fix":
+		suppressed, err := readWaivers(*suppress)
+		if err != nil {
+			return fail("Invalid suppression file")
+		}
+		result, err := fix.Plan(ctx, opt, unsafe, suppressed, errOut)
+		if err != nil {
+			return fail("Fix analysis unavailable. Check input files.")
+		}
+		if write {
+			if err := result.Write(ctx, opt.Root); err != nil {
+				return fail(err.Error())
+			}
+		}
+		if *format == "json" {
+			err = enc.Encode(result.Edits)
+		} else if !write {
+			err = result.Diff(out)
+		}
+		if err != nil {
+			return fail("Cannot print fixes")
+		}
+		if !write && len(result.Edits) > 0 {
+			return 1
+		}
+		return 0
 	case "lsp":
 		opt.Cache = new(analysis.SyntaxCache)
 		var start lsp.ProviderSession

@@ -25,6 +25,7 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | Command | Purpose |
 | --- | --- |
 | `diagnose DIR`, `check DIR` | Text, JSON or SARIF diagnostics |
+| `fix DIR` | Preview verified repairs as a unified diff or JSON; apply with `--write` |
 | `debug DIR` | JSON declaration graph, loop bindings, assignment types, source ranges, dependencies and diagnostics |
 | `type EXPR`, `explain EXPR` | Evaluate an expression against a module snapshot, optionally include its graph |
 | `catalog MANIFEST...` | Merge reviewed provider manifests, including version and digest |
@@ -38,6 +39,14 @@ The [JSON contract](docs/diagnostics.schema.json) uses relative filenames, 1-bas
 An optional schema snapshot comes from `terraform providers schema -json` in an already initialized, trusted environment. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
 
 `tfck diagnose DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin FILE` to select trusted executables explicitly instead of discovery. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. The language server is also static by default; `tfck lsp --provider-validation rpc` adds [background validation](internal/lsp/README.md#optional-provider-validation) for trusted workspaces. See [provider limits](internal/provider/README.md).
+
+## Automatic fixes
+
+Run `tfck fix DIR` to preview safe repairs without changing any files. Add `--write` to apply the verified edits to regular `.tf` files in the root and its local modules. Add `--unsafe` to include [opt-in rewrites](docs/rules.md#automatic-fixes). `fix` uses the same analysis options as `diagnose`, including `--suppress`. It exits 1 if a preview contains edits, 0 if there are no edits or all edits were written, and 2 if the command fails. This status is about edits, not whether the configuration is clean. Use `diagnose` with `--fail-on` or `--require-complete` to enforce a diagnostic exit policy.
+
+Use `--format json` for an array of edits with relative `file`, `range` (1-based Unicode code points, exclusive end), `replacement`, `diagnostic_id`, `code`, and `safety`. The ranges refer to the original files; apply the edits together. A repair can require multiple edits. With `--write`, text output is silent on success and JSON lists the edits that were written. Skipped conflicting or unverified edits are reported on stderr.
+
+**Treat fix output as source code.** Unlike diagnostic reports, a diff includes unchanged context and changed source lines, which can contain secrets written in configuration. JSON contains replacement text, not evaluated input values.
 
 ## Engineering
 
