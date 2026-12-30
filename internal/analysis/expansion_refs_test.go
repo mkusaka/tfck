@@ -178,7 +178,7 @@ func assertExpansionDiagnostic(t *testing.T, r Report, address, code string) {
 			continue
 		}
 		severity, certainty := "deferred", "unknown"
-		if d.Code == "TFCK_APPLY_KEYS" {
+		if d.Code == "TFCK_APPLY_KEYS" || d.Code == "TFCK_NULL_META" {
 			severity, certainty = "warning", "possible"
 		}
 		if !want[d.Code] || d.Severity != severity || d.Certainty != certainty {

@@ -1,0 +1,74 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestGeneratedMarkedInputsNeverRendered(t *testing.T) {
+	const seed = 4129
+	t.Logf("PCG seed=(%d, 0)", seed)
+	rng := rand.New(rand.NewPCG(seed, 0))
+	root := t.TempDir()
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("catalog.json", `{"version":1,"resources":{"terraform_data":{"input":[{"kind":"enum","values":["accepted"]}]}}}`)
+	for i := range 12 {
+		marker := fmt.Sprintf("fixture-%016x-%016x", rng.Uint64(), rng.Uint64())
+		mark := []string{"sensitive", "ephemeral", "sensitive = true\n  ephemeral"}[i%3]
+		fallback := marker
+		if i%2 == 0 {
+			// A missing assignment would pass the catalog check, not exercise redaction.
+			fallback = "accepted"
+		}
+		write("main.tf", fmt.Sprintf(`variable "payload" {
+  type = string
+  %s = true
+  default = %q
+}
+locals {
+  alias = var.payload
+  rows = merge({ fixed = local.alias }, { second = var.payload })
+}
+resource "terraform_data" "argument" {
+  for_each = local.rows
+  input = each.value
+}
+resource "terraform_data" "key" {
+  for_each = { (local.alias) = true }
+}
+`, mark, fallback))
+		if i%2 == 0 {
+			write("terraform.tfvars", fmt.Sprintf("payload = %q\n", marker))
+		} else if err := os.Remove(filepath.Join(root, "terraform.tfvars")); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{"symbolic", "concrete"} {
+			for _, profile := range []string{"compatible", "strict"} {
+				for _, format := range []string{"json", "text", "sarif"} {
+					var out, stderr bytes.Buffer
+					status := run([]string{"diagnose", root, "--catalog", filepath.Join(root, "catalog.json"), "--offline", "--mode", mode, "--profile", profile, "--format", format}, &out, &stderr)
+					if bytes.Contains(out.Bytes(), []byte(marker)) || bytes.Contains(stderr.Bytes(), []byte(marker)) {
+						t.Fatalf("case %d (%s/%s/%s): marked value escaped", i, mode, profile, format)
+					}
+					wantStatus, keyCode, providerCode := 0, "TFCK_KEYS", "TFCK-V008"
+					if mode == "concrete" {
+						wantStatus, keyCode, providerCode = 1, "TFCK_KEY", "TFCK-V007"
+					}
+					if status != wantStatus || !bytes.Contains(out.Bytes(), []byte(keyCode)) || !bytes.Contains(out.Bytes(), []byte(providerCode)) || format != "text" && !json.Valid(out.Bytes()) {
+						t.Fatalf("case %d (%s/%s/%s): expected key and provider findings, exit %d", i, mode, profile, format, status)
+					}
+				}
+			}
+		}
+	}
+}

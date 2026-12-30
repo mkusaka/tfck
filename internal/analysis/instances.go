@@ -157,12 +157,18 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		sample := at(key, item)
 		m.possible--
-		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), t.IsSetType() && t.ElementType() == cty.String)
+		stringSet := t.IsSetType() && t.ElementType() == cty.String
+		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
 		if warn {
 			m.applyKeys("Instance keys may depend on an attribute computed at apply", x.Range)
 		}
 		if deferred {
 			m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
+		}
+		if m.Strict && !m.Concrete && dep == expansionPlan && stringSet && !nonNullSetKeys(v) && !expansionNonNullElements(m, x.Expr, 0) {
+			m.possible++
+			m.add("TFCK_NULL_META", "warning", "An input set may contain a null instance key", x.Expr.Range())
+			m.possible--
 		}
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
@@ -187,6 +193,19 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		out[k.AsString()] = at(k, item)
 	}
 	return cty.ObjectVal(out)
+}
+
+func nonNullSetKeys(v cty.Value) bool {
+	if !v.IsKnown() {
+		return v.Range().LengthUpperBound() == 0
+	}
+	for it := v.ElementIterator(); it.Next(); {
+		key, _ := it.Element()
+		if !key.Range().DefinitelyNotNull() {
+			return false
+		}
+	}
+	return true
 }
 
 func dynamicIterator(name string, attrs hcl.Attributes) string {
@@ -219,8 +238,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.N
 		}
 		add := func(name string, b hcl.Body, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
-			for k, a := range attributes(b) {
-				obj[k] = m.eval(a.Expr, scope)
+			attrs := attributes(b)
+			for _, k := range sorted(attrs) {
+				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
 			children := m.nested(b, scope, obj)
 			group := grouped[name]

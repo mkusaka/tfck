@@ -184,18 +184,26 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				}
 				m.possible++
 				defer func() { m.possible-- }()
+				var filterMarks, keyMarks cty.ValueMarks
 				if f.CondExpr != nil {
 					cond, ds := f.CondExpr.Value(inner)
 					m.evalDiags(f.CondExpr, inner, cond, ds)
-					raw, _ := cond.Unmark()
-					include, err := convert.Convert(raw, cty.Bool)
-					if ds.HasErrors() || err == nil && include.IsKnown() && !include.IsNull() && include.False() {
-						return v
+					if ds.HasErrors() || cond.IsNull() {
+						return v.WithMarks(cond.Marks())
+					}
+					cond, filterMarks = cond.Unmark()
+					if include, err := convert.Convert(cond, cty.Bool); err == nil && include.IsKnown() && include.False() {
+						empty := cty.EmptyTupleVal
+						if f.KeyExpr != nil {
+							empty = cty.EmptyObjectVal
+						}
+						return empty.WithMarks(marks, v.Marks(), filterMarks)
 					}
 				}
 				if f.KeyExpr != nil {
 					key, ds := f.KeyExpr.Value(inner)
 					m.evalDiags(f.KeyExpr, inner, key, ds)
+					keyMarks = key.Marks()
 				}
 				sample, ds := f.ValExpr.Value(inner)
 				m.evalDiags(f.ValExpr, inner, sample, ds)
@@ -208,7 +216,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				} else {
 					vt = cty.List(vt)
 				}
-				return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), sample.Marks())
+				return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), filterMarks, keyMarks, sample.Marks())
 			}
 		}
 	}
