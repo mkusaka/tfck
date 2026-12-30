@@ -140,6 +140,19 @@ func validateRules(config *v6.DynamicValue) (*v6.ValidateResourceConfigResponse,
 		return nil, err
 	}
 	if len(rules) > 1 {
+		var entry map[string]tftypes.Value
+		var cidr string
+		if rules[1].As(&entry) == nil && entry["cidr"].As(&cidr) == nil && cidr == "locate" {
+			p := tftypes.NewAttributePath()
+			for _, path := range []*tftypes.AttributePath{
+				p.WithAttributeName("ingress").WithElementKeyInt(1),
+				p.WithAttributeName("labeled").WithElementKeyString("chosen"),
+				p.WithAttributeName("unordered").WithElementKeyInt(1),
+			} {
+				result.Diagnostics = append(result.Diagnostics, &v6.Diagnostic{Severity: v6.DiagnosticSeverityError, Attribute: path.WithAttributeName("cidr")})
+			}
+			return result, nil
+		}
 		var unordered []tftypes.Value
 		var labels, single, sample map[string]tftypes.Value
 		if attrs["unordered"].As(&unordered) != nil || len(unordered) != 1 ||

@@ -79,6 +79,9 @@ func (m *module) origin(e hcl.Expression, scope bindings) (hcl.Range, []hcl.Rang
 	var via []hcl.Range
 	var steps []cty.Value
 	if path, ok := strings.CutPrefix(attrPath(e), "var."); ok {
+		if _, shadowed := scope["var"]; shadowed {
+			return hcl.Range{}, nil, false
+		}
 		parts := strings.Split(path, ".")
 		var found bool
 		in, found = m.inputs[parts[0]]

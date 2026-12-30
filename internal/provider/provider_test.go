@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/quick"
 
@@ -88,6 +90,72 @@ func TestNested(t *testing.T) {
 		}
 		if len(ds) != 1 || ds[0].Code != tc.want {
 			t.Fatal(ds)
+		}
+	}
+}
+
+func TestPossiblyNullProviderArguments(t *testing.T) {
+	child := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+		"computed": {AttributeType: cty.String, Computed: true},
+		"legacy":   {AttributeType: cty.String, Optional: true, Deprecated: true},
+		"shape":    {AttributeType: cty.List(cty.String), Optional: true},
+	}}
+	for _, nested := range []bool{false, true} {
+		root := child
+		prefix := ""
+		if nested {
+			root = &tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{"rule": {NestingMode: "single", Block: child}}}
+			prefix = "rule."
+		}
+		b, err := compile(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := &Registry{types: map[string]*block{"example": b}}
+		validate := func(value cty.Value, unsupported bool) []Diagnostic {
+			attrs := map[string]cty.Value{"computed": value, "legacy": value, "shape": value}
+			if unsupported {
+				attrs["unknown"] = value
+			}
+			var blocks NestedBlocks
+			if nested {
+				blocks = NestedBlocks{"rule": {Instances: []BlockInstance{{Value: cty.ObjectVal(attrs)}}}}
+				attrs = map[string]cty.Value{"rule": cty.DynamicVal}
+			}
+			return reg.ValidateBlocks(t.Context(), "example", attrs, blocks)
+		}
+		for _, v := range []cty.Value{cty.UnknownVal(cty.String), cty.DynamicVal, cty.NullVal(cty.String), cty.UnknownVal(cty.String).Mark("ephemeral")} {
+			if ds := validate(v, true); len(ds) != 1 || ds[0].Code != "TFCK-V001" || !strings.Contains(ds[0].Message, prefix+"unknown") || ds[0].Actual != Display(v) {
+				t.Fatal(ds)
+			}
+			called := false
+			b.rpc = func(_ context.Context, _ string, config cty.Value, _ cty.Type, show bool) []Diagnostic {
+				called = true
+				if nested {
+					config = config.GetAttr("rule")
+				}
+				if !config.GetAttr("shape").Type().Equals(cty.List(cty.String)) || config.ContainsMarked() || show == v.IsMarked() {
+					t.Fatal("RPC did not receive a normalized payload with the expected privacy")
+				}
+				return nil
+			}
+			if ds := validate(v, false); len(ds) != 0 || !called {
+				t.Fatal(called, ds)
+			}
+			b.rpc = nil
+		}
+		for _, v := range []cty.Value{cty.UnknownVal(cty.String).RefineNotNull(), cty.StringVal("value").Mark("sensitive")} {
+			ds := validate(v, false)
+			var got []string
+			for _, d := range ds {
+				got = append(got, d.Code+":"+d.Attribute)
+				if !strings.Contains(d.Message, d.Attribute) || d.Actual != "" {
+					t.Fatal(d)
+				}
+			}
+			if !slices.Equal(got, []string{"TFCK-V003:" + prefix + "computed", "TFCK-V004:" + prefix + "legacy", "TFCK-V006:" + prefix + "shape"}) {
+				t.Fatal(ds)
+			}
 		}
 	}
 }
@@ -247,7 +315,12 @@ func TestGroupDefault(t *testing.T) {
 		}
 	}
 	for _, materialize := range []bool{false, true} {
-		for _, x := range []cty.Value{cty.EmptyObjectVal, cty.UnknownVal(cty.String), cty.TupleVal([]cty.Value{cty.UnknownVal(cty.Bool)})} {
+		var nullable diagnostics
+		b.normalize("", map[string]cty.Value{"group": cty.UnknownVal(cty.String)}, &nullable, materialize)
+		if len(nullable) != 0 {
+			t.Fatal("possibly null group must stay silent", nullable)
+		}
+		for _, x := range []cty.Value{cty.EmptyObjectVal, cty.UnknownVal(cty.String).RefineNotNull(), cty.TupleVal([]cty.Value{cty.UnknownVal(cty.Bool)})} {
 			var ds diagnostics
 			b.normalize("", map[string]cty.Value{"group": x}, &ds, materialize)
 			if len(ds) != 1 || ds[0].Severity != "error" {

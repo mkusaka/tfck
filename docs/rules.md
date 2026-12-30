@@ -17,6 +17,10 @@ When a dynamic block's collection is unknown, tfck evaluates one representative 
 
 ## Repair details
 
+Provider diagnostics name identifier-only paths such as `ingress.from_portt`, without indices, labels or values. Native HCL uses the argument name for unsupported or computed arguments, the expression (or its traceable input) for a rejected value, and a block header for missing arguments or block counts. If an RPC path cannot identify a single block, tfck uses the closest unambiguous header. JSON retains expression-level ranges for nested values.
+
+A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated (`TFCK-V004`) or conversion (`TFCK-V006`) finding offline. The live provider can still reject the configuration. An unsupported argument name (`TFCK-V001`) is an error even when its value is null.
+
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
 ## Comparing input validation with provider constraints

@@ -15,7 +15,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -35,7 +37,9 @@ type Diagnostic struct {
 	Code, Severity, Attribute, Message string
 	Possible                           bool
 	Details
+	Source   int // caller's source for the innermost block that can be identified
 	topLevel bool
+	rpcPath  *tftypes.AttributePath
 }
 
 // NestedBlocks keeps representative blocks out of expression evaluation and
@@ -51,6 +55,15 @@ type BlockInstance struct {
 	Value, Label cty.Value
 	Children     NestedBlocks
 	Sample       bool
+	Source       int
+}
+
+func (item BlockInstance) labelKey() (string, bool) {
+	label := item.Label
+	if label == cty.NilVal || label.IsMarked() || !label.IsKnown() || label.IsNull() {
+		return "", false
+	}
+	return label.AsString(), true
 }
 
 type block struct {
@@ -259,20 +272,24 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 		for _, rule := range rules {
 			rule.check(name, attrs, &ds)
 		}
-		if b != nil && b.fields[name].sensitive {
-			for i := start; i < len(ds); i++ {
+		for i := start; i < len(ds); i++ {
+			if b != nil && b.fields[name].sensitive {
 				ds[i].Actual = ""
+			}
+			if !hclsyntax.ValidIdentifier(name) {
+				ds[i].Attribute = ""
 			}
 		}
 	}
 	slices.SortFunc(ds, func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message),
 			cmp.Compare(boolOrder(a.Possible), boolOrder(b.Possible)),
-			cmp.Compare(a.Expected, b.Expected), cmp.Compare(a.Actual, b.Actual), cmp.Compare(a.Suggestion, b.Suggestion), cmp.Compare(a.ProviderMessage, b.ProviderMessage))
+			cmp.Compare(a.Expected, b.Expected), cmp.Compare(a.Actual, b.Actual), cmp.Compare(a.Suggestion, b.Suggestion), cmp.Compare(a.ProviderMessage, b.ProviderMessage), cmp.Compare(a.Source, b.Source))
 	})
 	// Keep exact-path evidence when collapsing identical redacted diagnostics.
 	n := 0
 	for _, d := range ds {
+		d.nameAttribute()
 		if n > 0 {
 			prev := &ds[n-1]
 			same := *prev
@@ -286,6 +303,19 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 		n++
 	}
 	return ds[:n]
+}
+
+func (d *Diagnostic) nameAttribute() {
+	for part := range strings.SplitSeq(d.Attribute, ".") {
+		if !hclsyntax.ValidIdentifier(part) {
+			return
+		}
+	}
+	if d.Code == "TFCK-V001" {
+		d.Message = "Unsupported provider argument or block " + d.Attribute + "."
+	} else {
+		d.Message = strings.TrimSuffix(d.Message, ".") + " (" + d.Attribute + ")."
+	}
 }
 
 func boolOrder(b bool) int {
@@ -323,17 +353,20 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 		config, marks := config.UnmarkDeep()
 		showDetails := rpcDetailsAllowed(suppliedMarks(attrs, blocks), len(marks) > 0)
 		for _, d := range b.rpc(ctx, resource, config, b.ty, showDetails) {
-			if d.Severity == "error" && (unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
+			_, endsAtAttribute := rpcAttribute(d.rpcPath.LastStep())
+			if d.Severity == "error" && (endsAtAttribute && unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
 				d.Severity = "deferred"
 				d.Message = "Provider validation depends on an unknown block count."
 				d.Details = Details{}
 			}
 			for path := range unknown {
-				if strings.HasPrefix(d.Attribute, path+".") {
+				if strings.HasPrefix(d.Attribute, path+".") || !endsAtAttribute && d.Attribute == path {
 					d.Possible = true
 					break
 				}
 			}
+			d.Source = b.rpcSource(blocks, d.rpcPath)
+			d.rpcPath = nil
 			ds = append(ds, d)
 		}
 	}
@@ -369,7 +402,7 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 	for name, v := range attrs {
 		f, ok := b.fields[name]
 		group, blocksSupplied := blocks[name]
-		path, start := prefix+name, len(*ds)
+		path, start := fieldPath(prefix, name), len(*ds)
 		if !ok {
 			details := Names(name, maps.Keys(b.fields))
 			if !b.fields[details.Suggestion].sensitive {
@@ -413,7 +446,7 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 	for _, name := range b.required {
 		if v := attrs[name]; v == cty.NilVal || v.IsNull() {
 			f := b.fields[name]
-			ds.fail("TFCK-V002", prefix+name, "Required provider argument or block is missing.", Details{Expected: "required " + TypeName(f.ty), Actual: Display(v)})
+			ds.fail("TFCK-V002", fieldPath(prefix, name), "Required provider argument or block is missing.", Details{Expected: "required " + TypeName(f.ty), Actual: Display(v)})
 		}
 	}
 	if !materialize {
@@ -427,7 +460,21 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 	return cty.ObjectVal(out)
 }
 
+func fieldPath(prefix, name string) string {
+	if strings.Contains(name, ".") {
+		// A single invalid name must not be mistaken for several identifiers.
+		name = "\x00"
+	}
+	return prefix + name
+}
+
 func (f field) checkFlags(path string, v cty.Value, ds *diagnostics) {
+	if !f.readOnly && !f.deprecated {
+		return
+	}
+	if configured, _ := presence(v); v != cty.NilVal && !configured {
+		return
+	}
 	if f.readOnly {
 		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.", Details{Expected: "omit this argument", Actual: Display(v)})
 	}
@@ -480,8 +527,8 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 	used := map[string]bool{}
 	if f.mode == "map" {
 		for _, item := range group.Instances {
-			if k := item.Label; !item.Sample && k != cty.NilVal && k.IsKnown() && !k.IsNull() && !k.IsMarked() {
-				used[k.AsString()] = true
+			if key, ok := item.labelKey(); !item.Sample && ok {
+				used[key] = true
 			}
 		}
 	}
@@ -489,6 +536,11 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 		start := len(*ds)
 		raw := item.Value.WithMarks(marks)
 		v := f.nested.normalizeBlocks(path+".", blockAttributes(raw), item.Children, ds, true, unknown).WithSameMarks(raw)
+		for i := start; i < len(*ds); i++ {
+			if (*ds)[i].Source == 0 {
+				(*ds)[i].Source = item.Source
+			}
+		}
 		if item.Sample {
 			ds.possibleSince(start)
 		} else {
@@ -508,12 +560,7 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 		}
 		if f.mode == "map" {
 			// A symbolic label needs a wire key but must not replace a real block.
-			label := item.Label
-			knownLabel := label != cty.NilVal && label.IsKnown() && !label.IsNull() && !label.IsMarked()
-			var key string
-			if knownLabel {
-				key = label.AsString()
-			}
+			key, knownLabel := item.labelKey()
 			if _, exists := keyed[key]; !knownLabel || exists || item.Sample && used[key] {
 				key = strconv.Itoa(i)
 				for used[key] {
@@ -711,6 +758,8 @@ func (f field) badCount(path string, count int, show bool, ds *diagnostics) {
 }
 
 func mismatch(path string, ty cty.Type, v cty.Value, ds *diagnostics) cty.Value {
-	ds.fail("TFCK-V006", path, "Value cannot be converted to the provider's declared type.", Details{Expected: TypeName(ty), Actual: Display(v)})
-	return cty.UnknownVal(ty)
+	if configured, _ := presence(v); configured {
+		ds.fail("TFCK-V006", path, "Value cannot be converted to the provider's declared type.", Details{Expected: TypeName(ty), Actual: Display(v)})
+	}
+	return cty.UnknownVal(ty).WithSameMarks(v)
 }
