@@ -141,6 +141,17 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			}
 		}
 	}
+	if !v.IsKnown() && v.Type().Equals(cty.Set(cty.DynamicPseudoType)) {
+		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "toset" && !call.ExpandFinal && len(call.Args) == 1 {
+			if f, ok := call.Args[0].(*hclsyntax.ForExpr); ok && f.KeyExpr == nil {
+				// HCL loses the element type for a comprehension of unknown size.
+				// Reuse the representative-element inference before converting.
+				if sample := m.eval(f, vars); sample.Type().Equals(cty.List(cty.String)) {
+					return cty.UnknownVal(cty.Set(cty.String)).WithMarks(v.Marks(), sample.Marks())
+				}
+			}
+		}
+	}
 	if !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
 		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "try" && !call.ExpandFinal && len(call.Args) > 0 {
 			f := m.fact(call.Args[0], ctx)

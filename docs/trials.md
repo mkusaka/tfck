@@ -1,6 +1,6 @@
 # Public module trials
 
-The P5 trial runs `tfck diagnose` against selected native HCL files from three pinned public repositories. No Terraform initialization, state, provider binaries, schema downloads or credentials are used. The script stages source files in temporary directories. No upstream files are included in this repository.
+The P5 trial runs `tfck diagnose` against selected native HCL files from three pinned public repositories. The baseline needs no Terraform initialization, state, provider binaries, schema downloads or credentials. An optional second run uses trusted local provider executables. The script stages source files in temporary directories. No upstream files are included in this repository.
 
 ## Observations
 
@@ -40,7 +40,16 @@ python3 scripts/trials.py --binary ./tfck --mutate
 
 To run offline, pass `--sources DIR` pointing to a directory of snapshots named after the upstream repositories. The recorded run used this option with files obtained from the pinned GitHub revisions. The script enumerates main, outputs, variables and versions files, the VPC flow logs file, and the five Google child module directories. It excludes examples and tests. The private service access child has no outputs file.
 
-The next coverage priority is cached provider schemas for these modules. They account for the largest category of deferred checks.
+## What remains unchecked with providers
+
+Pass `--provider-bin NAME=FILE` for each trusted local executable. The AWS binary runs on both AWS modules; the Google binary runs on the network module. Omit either option to skip RPC for that provider. For example:
+
+```sh
+python3 scripts/trials.py --binary ./tfck --sources "$TFCK_SOURCES" \
+  --provider-bin "aws=$TFCK_AWS_PROVIDER" --provider-bin "google=$TFCK_GOOGLE_PROVIDER"
+```
+
+The table counts findings with severity `deferred`, by project and code, before and after attaching the provider. It excludes warnings and seeded errors. `not run` means no executable was supplied; a partial RPC total covers only the projects marked as run. These are counts of unchecked sites, not percentages of Terraform covered. In compatible symbolic mode, attaching both providers reduced the counts from 175 to 92 for VPC, 13 to 8 for security group and 23 to 18 for network (211 to 118 overall). No `TFCK_SCHEMA` deferrals remained, but four provider constraints still depended on unknown values (`TFCK-V008`). All three modules reported zero symbolic errors with and without providers. Any error in an unmodified symbolic run fails the trial.
 
 ## Repeated cold process checks
 
@@ -58,4 +67,4 @@ These timings include startup and local I/O. They exclude provider RPC and are s
 
 Run `python3 scripts/trials.py --verify --measure --binary ./tfck`. Each upstream file is fetched once per run. For offline verification add `--sources` with a directory containing the three named project trees. The source check hashes the concatenation of the binary SHA-256 digests in the order returned by `sources`. The checked-in [snapshot](../scripts/trials.json) stores only digests and diagnostic counts.
 
-For each project the release workflow checks both profiles in both modes, repeats compatible symbolic diagnosis in 30 cold processes with identical output, and injects an undeclared variable and invalid set element type. Review diagnostic changes at their source positions with `--details` before updating the counts. Counts alone cannot distinguish two findings with the same code.
+For each project the release workflow checks both profiles in both modes, repeats provider-free compatible symbolic diagnosis in 30 cold processes with identical output, and injects an undeclared variable and invalid set element type. Review diagnostic changes at their source positions with `--details` before updating the counts. Counts alone cannot distinguish two findings with the same code. After review, rerun with `--update` instead of `--verify` to refresh the provider-free counts for all four profile/mode combinations. The source digests must match, and RPC counts are not stored.

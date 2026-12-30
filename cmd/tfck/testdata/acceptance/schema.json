@@ -1,0 +1,20 @@
+{
+  "format_version": "1.0",
+  "provider_schemas": {
+    "example.org/test/fixture": {
+      "resource_schemas": {
+        "fixture_probe": {
+          "block": {
+            "attributes": {"value": {"type": "bool", "optional": true}},
+            "block_types": {
+              "setting": {
+                "nesting_mode": "list",
+                "block": {"attributes": {"value": {"type": "bool", "optional": true}}}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

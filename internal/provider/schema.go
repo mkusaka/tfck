@@ -27,6 +27,7 @@ type Registry struct {
 type Diagnostic struct {
 	Code, Severity, Attribute, Message string
 	Details
+	topLevel bool
 }
 
 type block struct {
@@ -34,15 +35,15 @@ type block struct {
 	sensitive bool
 	required  []string
 	ty        cty.Type
-	rpc       *connection
+	rpc       func(context.Context, string, cty.Value, cty.Type) []Diagnostic
 }
 
 type field struct {
-	ty                                                 cty.Type
-	required, readOnly, deprecated, isBlock, sensitive bool
-	mode                                               string
-	nested                                             *block
-	min, max                                           uint64
+	ty                                                           cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive bool
+	mode                                                         string
+	nested                                                       *block
+	min, max                                                     uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -107,6 +108,25 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 			}
 		}
 	}
+	for name, attrs := range map[string]map[string]*tfjson.SchemaAttribute{
+		"terraform_data": {
+			"id":               {AttributeType: cty.String, Computed: true},
+			"input":            {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"output":           {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"triggers_replace": {AttributeType: cty.DynamicPseudoType, Optional: true},
+		},
+		"data.terraform_remote_state": {
+			"backend":   {AttributeType: cty.String, Required: true},
+			"config":    {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"defaults":  {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"outputs":   {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"workspace": {AttributeType: cty.String, Optional: true},
+		},
+	} {
+		if r.types[name] == nil {
+			r.types[name], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
+		}
+	}
 	if catalogPath != "" {
 		if err := r.loadCatalog(catalogPath); err != nil {
 			return nil, err
@@ -125,7 +145,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
@@ -186,13 +206,16 @@ func (r *Registry) Type(resource string) cty.Type {
 	return cty.DynamicPseudoType
 }
 
+// Computed reports whether the provider can supply an omitted attribute.
+func (r *Registry) Computed(resource, attribute string) bool {
+	b := r.types[resource]
+	return b != nil && b.fields[attribute].computed
+}
+
 func (r *Registry) Validate(ctx context.Context, resource string, attrs map[string]cty.Value) []Diagnostic {
 	var ds diagnostics
 	if b := r.types[resource]; b != nil {
-		config := b.normalize("", attrs, &ds, b.rpc != nil)
-		if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
-			ds = append(ds, b.rpc.validate(ctx, resource, config, b.ty)...)
-		}
+		ds = b.validate(ctx, resource, attrs)
 	}
 	if reason := r.blocked[resource]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
@@ -205,7 +228,31 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 	slices.SortFunc(ds, func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message))
 	})
-	return slices.Compact(ds)
+	// Keep exact-path evidence when collapsing identical redacted diagnostics.
+	n := 0
+	for _, d := range ds {
+		if n > 0 {
+			prev := &ds[n-1]
+			same := *prev
+			same.topLevel = d.topLevel
+			if same == d {
+				prev.topLevel = prev.topLevel || d.topLevel
+				continue
+			}
+		}
+		ds[n] = d
+		n++
+	}
+	return ds[:n]
+}
+
+func (b *block) validate(ctx context.Context, resource string, attrs map[string]cty.Value) diagnostics {
+	var ds diagnostics
+	config := b.normalize("", attrs, &ds, b.rpc != nil)
+	if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
+		ds = append(ds, b.rpc(ctx, resource, config, b.ty)...)
+	}
+	return ds
 }
 
 type diagnostics []Diagnostic
