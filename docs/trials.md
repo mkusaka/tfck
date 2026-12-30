@@ -1,10 +1,10 @@
 # Public module trials
 
-The P5 trial runs `tfck diagnose` against selected native HCL files from three pinned public repositories. The baseline needs no Terraform initialization, state, provider binaries, schema downloads or credentials. An optional second run uses trusted local provider executables. The script stages source files in temporary directories. No upstream files are included in this repository.
+The trial runs `tfck diagnose` against selected native HCL files from three pinned public repositories. The baseline needs no Terraform initialization, state, provider binaries, schema downloads or credentials. An optional second run uses trusted local provider executables. The script stages source files in temporary directories. No upstream files are included in this repository.
 
 ## Observations
 
-The compatibility profile produced the following results. Counts describe this snapshot and can change as diagnostics improve.
+The compatibility profile produced the following results at commit 59139b4, before unknown expansions were analyzed through representatives. They are kept as the baseline. [What remains unchecked](#what-remains-unchecked-with-providers) has the current counts.
 
 | Project at tested revision | Files | Bytes | Symbolic errors | Symbolic deferred | Concrete errors | Concrete deferred |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -49,7 +49,7 @@ python3 scripts/trials.py --binary ./tfck --sources "$TFCK_SOURCES" \
   --provider-bin "aws=$TFCK_AWS_PROVIDER" --provider-bin "google=$TFCK_GOOGLE_PROVIDER"
 ```
 
-The table counts findings with severity `deferred`, by project and code, before and after attaching the provider. It excludes warnings and seeded errors. `not run` means no executable was supplied; a partial RPC total covers only the projects marked as run. These are counts of unchecked sites, not percentages of Terraform covered. In compatible symbolic mode, attaching both providers reduced the counts from 175 to 92 for VPC, 13 to 8 for security group and 23 to 18 for network (211 to 118 overall). No `TFCK_SCHEMA` deferrals remained, but four provider constraints still depended on unknown values (`TFCK-V008`). All three modules reported zero symbolic errors with and without providers. Any error in an unmodified symbolic run fails the trial.
+The table counts findings with severity `deferred`, by project and code, before and after attaching the provider. It excludes warnings and seeded errors. `not run` means no executable was supplied; a partial RPC total covers only the projects marked as run. These are counts of unchecked sites, not percentages of Terraform covered. In compatible symbolic mode the counts are now 84 without and 1 with the provider for VPC, 7 and 3 for security group, and 13 and 9 for network: 104 and 13 overall, compared with 211 and 118 at the baseline. Without providers, 97 of the 104 are missing schemas. With them, the rest are block counts that a provider limits, conditions on inputs, dynamic blocks of unknown element type, and one resource that needs the beta provider. All three modules reported zero symbolic errors with and without providers. Any error in an unmodified symbolic run fails the trial.
 
 ## Repeated cold process checks
 

@@ -1,4 +1,4 @@
-# Architecture review after vertical integration
+# Architecture
 
 ## Scope and decisions
 
@@ -10,6 +10,9 @@ The first slice connects a module snapshot to both the CLI and stdio server. The
 4. Source tracing follows direct inputs and key-preserving projections. Fall back to the assignment when correlation cannot be established. Avoid printing dynamic keys or original values. The registry applies provider-specific marks before rendering trace attributes.
 5. Schema decoding, reviewed rules and raw validation RPCs are separate. Offline operation remains possible when no executable can start. The protocol fixture uses a separate process to avoid registering duplicate protobuf descriptors. Compiling a server into the client test binary previously caused a package initialization panic.
 6. The editor maintains immutable query inputs and a bounded parsed-file cache. The CLI pays no persistent cache cost. Names and content digests control syntax reuse. Recompute semantic results when inputs change. Stale work is canceled before diagnostics are published.
+7. Provider schemas and connections are keyed by source address and resource type, resolved through each module's `required_providers`, aliases and remaps. A package runs only if its hash is in the lockfile. Editor sessions keep providers alive per root and publish static results first.
+8. Automatic fixes are edits derived from findings, applied to an in-memory overlay and analyzed again. The analyzer itself never writes files. The command line and the editor share one locator for the token to replace.
+9. Decisions that must not be wrong, such as redaction, package verification and the meaning of silence about an expansion, are small pure functions with [proven contracts](../internal/provider/README.md#proof-reproducibility).
 
 ## What changed after review
 
