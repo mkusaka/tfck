@@ -46,9 +46,17 @@ type module struct {
 	inputs      map[string]input
 	current     *decl
 	checks      []*hcl.Block
+	pending     []string
 }
 
-func sorted[T any](m map[string]T) []string { return slices.Sorted(maps.Keys(m)) }
+func sorted[T any](m map[string]T) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := slices.AppendSeq(make([]string, 0, len(m)), maps.Keys(m))
+	slices.Sort(keys)
+	return keys
+}
 func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if opt.Root == "" {
 		opt.Root = "."
@@ -57,6 +65,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		opt.Provider, _ = provider.Load("", "")
 	}
 	s := &session{Options: opt, ctx: ctx, sources: map[string][]byte{}, seen: map[string]bool{}, report: Report{Version: "1.0", Diagnostics: []Diagnostic{}}, budget: 50000}
+	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if err := m.read(); err != nil {
 		return Report{}, err
@@ -69,7 +78,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		if err != nil {
 			return Report{}, errors.New("cannot read variable file")
 		}
-		f := s.parse(filepath.Base(path), b)
+		f := s.parse(filepath.Base(path), b).file
 		if f == nil || f.Body == nil {
 			continue
 		}
@@ -101,19 +110,19 @@ func (s *session) newModule(parent *module, dir, prefix string, inputs map[strin
 	base := &hcl.EvalContext{Variables: map[string]cty.Value{
 		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
 		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(filepath.Join(s.Root, dir))}
-	return &module{s, dir, prefix, parent, base, map[string]*decl{}, inputs, nil, nil}
+	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
-func (s *session) parse(name string, b []byte) *hcl.File {
+func (s *session) parse(name string, b []byte) parsed {
 	name = filepath.ToSlash(name)
 	s.sources[name] = b
-	f, ds := s.Cache.parse(name, b, func() (*hcl.File, hcl.Diagnostics) {
+	entry := s.Cache.parse(name, b, func() (*hcl.File, hcl.Diagnostics) {
 		if strings.HasSuffix(name, ".json") {
 			return hjson.Parse(b, name)
 		}
 		return hclsyntax.ParseConfig(b, name, hcl.InitialPos)
 	})
-	s.diags(ds)
-	return f
+	s.diags(entry.diagnostics)
+	return entry
 }
 
 var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
@@ -145,6 +154,13 @@ func (m *module) read() error {
 			files[name] = b
 		}
 	}
+	// Pre-size the symbol table after decoding the headers. Keep one
+	// per-module allocation for mutable declarations, independent of the
+	// editor syntax cache shared by snapshots.
+	var blocks hcl.Blocks
+	var literals map[*hclsyntax.Body][]literalBinding
+	frozen := 0
+	count := 0
 	for _, name := range sorted(files) {
 		if err := m.ctx.Err(); err != nil {
 			return err
@@ -157,7 +173,8 @@ func (m *module) read() error {
 				return err
 			}
 		}
-		f := m.parse(name, b)
+		entry := m.parse(name, b)
+		f := entry.file
 		if f == nil || f.Body == nil {
 			continue
 		}
@@ -166,32 +183,76 @@ func (m *module) read() error {
 		if body == nil {
 			continue
 		}
+		if !m.Trace && len(entry.literals) > 0 {
+			if literals == nil {
+				literals = map[*hclsyntax.Body][]literalBinding{}
+			}
+			maps.Copy(literals, entry.literals)
+		}
+		blocks = append(blocks, body.Blocks...)
 		for _, b := range body.Blocks {
-			key := strings.Join(b.Labels, ".")
-			switch b.Type {
-			case "locals":
+			if native, ok := b.Body.(*hclsyntax.Body); ok && b.Type == "locals" {
+				count += len(native.Attributes)
+				frozen += len(literals[native])
+			} else {
+				count++
+			}
+		}
+	}
+	m.items = make(map[string]*decl, count)
+	m.pending = make([]string, 0, count-frozen)
+	arena := make([]decl, 0, count-frozen)
+	insert := func(key string, d decl) {
+		arena = append(arena, d)
+		m.insert(key, &arena[len(arena)-1])
+	}
+	for _, b := range blocks {
+		if err := m.ctx.Err(); err != nil {
+			return err
+		}
+		key := strings.Join(b.Labels, ".")
+		switch b.Type {
+		case "locals":
+			// Native syntax already separates attributes from blocks. Avoid a
+			// map and an hcl.Attribute conversion per entry in a flat body.
+			if native, ok := b.Body.(*hclsyntax.Body); ok && len(native.Blocks) == 0 {
+				known := literals[native]
+				for i := range known {
+					binding := &known[i]
+					m.insert(binding.key, &binding.value)
+				}
+				if len(known) == len(native.Attributes) {
+					continue
+				}
+				for k, a := range native.Attributes {
+					if len(known) > 0 && literal(a.Expr) != nil {
+						continue
+					}
+					insert("local."+k, decl{expr: a.Expr, pos: a.Expr.Range()})
+				}
+			} else {
 				attrs, ds := b.Body.JustAttributes()
 				m.diags(ds)
 				for k, a := range attrs {
-					m.insert("local."+k, &decl{expr: a.Expr, pos: a.Expr.Range()})
+					insert("local."+k, decl{expr: a.Expr, pos: a.Expr.Range()})
 				}
-				continue
-			case "variable":
-				key = "var." + key
-			case "data", "module", "output":
-				key = b.Type + "." + key
-			case "resource":
-			case "check":
-				m.checks = append(m.checks, b)
-				continue
-			case "terraform":
-				continue
-			default:
-				m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
-				continue
 			}
-			m.insert(key, &decl{block: b, pos: b.DefRange})
+			continue
+		case "variable":
+			key = "var." + key
+		case "data", "module", "output":
+			key = b.Type + "." + key
+		case "resource":
+		case "check":
+			m.checks = append(m.checks, b)
+			continue
+		case "terraform":
+			continue
+		default:
+			m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
+			continue
 		}
+		insert(key, decl{block: b, pos: b.DefRange})
 	}
 	return nil
 }
@@ -217,10 +278,14 @@ func (m *module) insert(k string, d *decl) {
 		d.deps = map[string]bool{}
 	}
 	m.items[k] = d
+	if !d.done {
+		m.pending = append(m.pending, k)
+	}
 }
 func (m *module) run() cty.Value {
 	out := map[string]cty.Value{}
-	for _, k := range sorted(m.items) {
+	slices.Sort(m.pending)
+	for _, k := range m.pending {
 		if m.ctx.Err() != nil {
 			return cty.DynamicVal
 		}

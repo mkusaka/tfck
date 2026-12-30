@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - run: python3 -B scripts/test_release_gate.py
       - run: go mod tidy && git diff --exit-code go.mod go.sum
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
@@ -55,6 +56,8 @@ jobs:
       - run: python3 scripts/nullability.py
       - run: python3 scripts/lsp_queue.py
       - run: bash scripts/performance.sh
+        env:
+          GOMAXPROCS: "2"
         if: runner.os == 'Linux'
   proof:
     runs-on: ubuntu-latest

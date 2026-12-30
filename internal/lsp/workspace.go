@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 )
 
-var patterns = []string{"**/*.tf", "**/*.tf.json", "**/*.tfvars", "**/*.tfvars.json"}
+var patterns = []string{"**/*.tf", "**/*.tf.json", "**/*.tfvars", "**/*.tfvars.json", "**/.terraform.lock.hcl"}
 
 func fileOperations() object {
 	var filters []object
@@ -100,6 +100,14 @@ func (all projects) fileChanges(s *stream, method string, p params) map[string]b
 	for _, c := range p.Changes {
 		mark(c.URI)
 	}
+	// Detach every source before attaching any destination. A single
+	// operation may exchange two files, or reuse a path in a rename chain.
+	type move struct {
+		path   string
+		buffer buffer
+		doc    *document
+	}
+	var moves []move
 	for _, f := range p.Files {
 		switch method {
 		case "workspace/didRenameFiles":
@@ -109,12 +117,8 @@ func (all projects) fileChanges(s *stream, method string, p params) map[string]b
 			}
 			d, b := all.closeFile(s, old)
 			if d != nil && next != "" {
-				name := filepath.Base(next)
-				w := all.get(filepath.Dir(next))
-				if w.open[name].uri == "" {
-					b.uri = f.NewURI
-					w.docs[name], w.open[name] = d, b
-				}
+				b.uri = f.NewURI
+				moves = append(moves, move{next, b, d})
 			}
 		case "workspace/didDeleteFiles":
 			if path := mark(f.URI); path != "" {
@@ -122,6 +126,13 @@ func (all projects) fileChanges(s *stream, method string, p params) map[string]b
 			}
 		case "workspace/didCreateFiles":
 			mark(f.URI)
+		}
+	}
+	for _, m := range moves {
+		name := filepath.Base(m.path)
+		w := all.get(filepath.Dir(m.path))
+		if w.open[name].uri == "" {
+			w.docs[name], w.open[name] = m.doc, m.buffer
 		}
 	}
 	return dirs

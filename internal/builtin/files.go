@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 const maxFile = 4 << 20
@@ -37,12 +38,29 @@ func files(m map[string]fn, root string, aliases bool) {
 			rt = cty.Set(str)
 			types = append(types, str)
 		case "templatefile", "templatestring":
+			if name == "templatefile" {
+				// A template consisting solely of an interpolation can
+				// return the original value, including objects and tuples.
+				rt = dyn
+			}
 			types = append(types, dyn)
 		}
 		m[name] = fixed(rt, func(a []value) (value, error) {
 			file := a[0].AsString()
 			if name == "templatestring" {
-				return render(templateScope(), []byte(file), a[1])
+				// String templates cannot read the filesystem.
+				v, err := render(namespacedBase(), []byte(file), a[1])
+				if err != nil {
+					return cty.NilVal, invalid
+				}
+				v, err = convert.Convert(v, str)
+				if err != nil {
+					return cty.NilVal, invalid
+				}
+				return v, nil
+			}
+			if file == "" {
+				file = "."
 			}
 			if root == "" || !filepath.IsLocal(file) {
 				return cty.UnknownVal(rt), nil
@@ -55,6 +73,12 @@ func files(m map[string]fn, root string, aliases bool) {
 			if name == "fileset" {
 				d, e := r.OpenRoot(file)
 				if e != nil {
+					// Globbing below an absent directory or a regular file
+					// has no matches. Preserve unknown on access errors.
+					info, statErr := r.Stat(file)
+					if os.IsNotExist(statErr) || (statErr == nil && info.Mode().IsRegular()) {
+						return cty.SetValEmpty(str), nil
+					}
 					return cty.UnknownVal(rt), nil
 				}
 				defer d.Close()
@@ -81,8 +105,11 @@ func files(m map[string]fn, root string, aliases bool) {
 				}
 				return cty.NilVal, invalid
 			}
-			if e != nil || !info.Mode().IsRegular() {
+			if e != nil {
 				return cty.UnknownVal(rt), nil
+			}
+			if !info.Mode().IsRegular() {
+				return cty.NilVal, invalid
 			}
 			if name == "fileexists" {
 				return cty.True, nil
@@ -123,16 +150,22 @@ func render(m map[string]fn, b []byte, vars value) (value, error) {
 	if !(vars.Type().IsObjectType() || vars.Type().IsMapType()) || !utf8.Valid(b) {
 		return cty.NilVal, invalid
 	}
+	bindings := vars.AsValueMap()
+	for name := range bindings {
+		if !hclsyntax.ValidIdentifier(name) {
+			return cty.NilVal, invalid
+		}
+	}
 	expr, ds := hclsyntax.ParseTemplate(b, "template", hcl.InitialPos)
 	if ds.HasErrors() {
 		return cty.NilVal, invalid
 	}
-	v, ds := expr.Value(&hcl.EvalContext{Variables: vars.AsValueMap(), Functions: m})
+	v, ds := expr.Value(&hcl.EvalContext{Variables: bindings, Functions: m})
 	if ds.HasErrors() {
 		return cty.NilVal, invalid
 	}
-	if !v.Type().Equals(str) {
-		return cty.UnknownVal(str), nil
+	if v.IsNull() {
+		return cty.NilVal, invalid
 	}
 	return v, nil
 }

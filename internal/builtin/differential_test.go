@@ -15,6 +15,15 @@ import (
 )
 
 var samples = []string{
+	`can(fileexists("."))`, `can(file("."))`, `fileexists("absent")`, `can(file("raw.bin"))`, `filebase64("raw.bin")`,
+	`fileset("absent","*")`, `fileset("input.txt","*")`, `fileset("","*.txt")`, `can(fileset(".","["))`,
+	`templatefile("only.tftpl",{name={a=1}})`, `templatefile("only.tftpl",{name=true})`,
+	`can(templatefile("only.tftpl",{name=null}))`, `can(templatefile("only.tftpl",{"1bad"=2,name=1}))`,
+	`templatestring(local.only,{name=true})`, `can(templatestring(local.only,{name={a=1}}))`,
+	`can(templatestring(local.read,{}))`,
+	`can(base64decode("/w=="))`, `base64decode("77+9")`, `can(textdecodebase64("77+9","UTF-8"))`,
+	`uuidv5("6ba7b8109dad11d180b400c04fd430c8","n")`, `uuidv5("{6ba7b810-9dad-11d1-80b4-00c04fd430c8}","n")`,
+	`uuidv5("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8","n")`, `can(uuidv5("6ba7b810-9dad11d180b400c04fd430c8","n"))`,
 	`file("input.txt")`, `filebase64("input.txt")`, `filebase64sha256("input.txt")`, `filebase64sha512("input.txt")`,
 	`fileexists("input.txt")`, `filemd5("input.txt")`, `fileset(".","*.txt")`, `filesha1("input.txt")`, `filesha256("input.txt")`, `filesha512("input.txt")`,
 	`templatefile("input.txt",{name="there"})`, `templatestring(local.source,{name="world"})`, `element(["x","y"],3)`,
@@ -144,7 +153,16 @@ const sampleTemplate = "Hello ${name}"
 func sampleDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, body := range map[string]string{"input.txt": sampleTemplate, "main.tf": `locals { source="Hello $${name}" }`} {
+	for name, body := range map[string]string{
+		"input.txt":  sampleTemplate,
+		"raw.bin":    "\xff",
+		"only.tftpl": "${name}",
+		"main.tf": `locals {
+  source = "Hello $${name}"
+  only = "$${name}"
+  read = "$${file(\"input.txt\")}"
+}`,
+	} {
 		if e := os.WriteFile(dir+"/"+name, []byte(body), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -153,7 +171,11 @@ func sampleDir(t *testing.T) string {
 }
 
 func sampleContext(dir string) *hcl.EvalContext {
-	return &hcl.EvalContext{Functions: Functions(dir), Variables: map[string]cty.Value{"local": cty.ObjectVal(map[string]cty.Value{"source": cty.StringVal(sampleTemplate)})}}
+	return &hcl.EvalContext{Functions: Functions(dir), Variables: map[string]cty.Value{"local": cty.ObjectVal(map[string]cty.Value{
+		"source": cty.StringVal(sampleTemplate),
+		"only":   cty.StringVal("${name}"),
+		"read":   cty.StringVal(`${file("input.txt")}`),
+	})}}
 }
 
 func evaluateSample(t *testing.T, ctx *hcl.EvalContext, sample string) {

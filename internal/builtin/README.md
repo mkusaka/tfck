@@ -7,7 +7,7 @@ The canonical function inventory tracks Terraform 1.15.0. Registration covers 11
 - Use the public cty standard library for operations with matching semantics, HCL's lazy `try` and `can`, HCL type expressions for `convert`, and go-cty-yaml for YAML. No Terraform executable is needed during analysis.
 - Keep Terraform-specific semantics in small adapters. In particular, HCL collections and strings have different length rules. A missing object key can select a different result type in `lookup`. Conversion to a set may unify a tuple's element types.
 - Defer host-dependent paths, clocks, random identifiers, password hashing, and private-key decryption to typed unknown values. Decryption is never attempted. An empty root disables file access. With an explicit root, only contained regular files up to 4 MiB are read. Relative paths are interpreted against that root. Filesystem contents and evaluation results can be sensitive, so consumers must avoid logging values or raw HCL diagnostics.
-- Evaluate templates with an isolated context, without recursive template functions. Template evaluation conservatively approximates non-string outputs and omits some expression provenance checks. Address parsing uses Go's strict IP syntax. Dynamic values, paths, and invalid argument diagnostics can diverge from Terraform.
+- Evaluate templates with an isolated context, without recursive template functions. A single interpolation in `templatefile` preserves its result type. `templatestring` converts to string, excludes filesystem functions and omits some expression provenance checks. Address parsing uses Go's strict IP syntax. Dynamic values, paths, and invalid argument diagnostics can diverge from Terraform.
 - The evaluator is intended for static analysis of ordinary configuration. It is not a sandbox. Use external resource limits when accepting untrusted inputs, particularly for collection products and format expansions.
 
 ## Validation
@@ -18,7 +18,7 @@ Use `go test -run '^$' -bench . -benchmem ./internal/builtin` to measure environ
 
 ## Results and trade-offs
 
-The Terraform 1.15.0 oracle agreed on all 122 deterministic JSON fixtures with Go 1.27.5, including malformed argument probes and four exact `base64gzip` strings. The gzip fixtures cover empty, ASCII, UTF-8 and multi-window inputs. An earlier experiment with Go 1.27's standard compressor produced different bytes for the same payload. The evaluator now uses a [pinned Go DEFLATE writer](flate125/README.md) with an explicit sync flush. The fixtures exercise selected cases only.
+The Terraform 1.15.0 oracle agreed on all 145 deterministic JSON fixtures with Go 1.27.5, including malformed argument probes and four exact `base64gzip` strings. The gzip fixtures cover empty, ASCII, UTF-8 and multi-window inputs. An earlier experiment with Go 1.27's standard compressor produced different bytes for the same payload. The evaluator now uses a [pinned Go DEFLATE writer](flate125/README.md) with an explicit sync flush. The fixtures exercise selected cases only.
 
 ### Runtime-dependent functions
 

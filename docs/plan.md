@@ -48,3 +48,10 @@ At the time of this record the hosted workflows had been submitted without termi
 All four bounded fuzz targets ran locally on Go 1.27.5. The first analyzer run spent nearly all its time minimizing inputs. Capping minimization at ten iterations enabled 2,736 executions in the next 20-second run. The CI analysis target now uses this cap. Separate runs exercised 14,804 base64 inputs, 5,698 provider constraint inputs and 33,432 Unicode position inputs. No crash was observed in these runs.
 
 The provider validation experiment used the actual local provider source over independent v5 and v6 gRPC processes. The standalone release and editor smoke tests demonstrate Linux amd64 operation. They do not substitute for the hosted plugin integration, cross-platform packaging or an approved release.
+
+## Candidate hardening
+
+- The scalar and collection oracle now includes 145 deterministic cases, plus runtime checks. Exact gzip fixtures run against the Terraform 1.15.0 console.
+- Editor checks include in-memory JSON and variable files, lockfile changes, module overlays and randomized fresh-versus-incremental comparisons. The analyzer shares immutable literal declarations across revisions when tracing is off.
+- The 10,000-declaration workload now enforces the 100 ms local edit budget on both hover and full diagnostics. A 30-sample development run after optimization measured 1466.8 ms cold p95, 51.9 ms hover p95, 91.0 ms diagnostics p95 and 44.5 MiB peak RSS. Host load varied between runs.
+- Candidate tests check both profiles and both evaluation modes on three public modules, then inject known errors. The three compatible symbolic p95 times were 1458.3 ms for VPC, 663.4 ms for security group and 571.2 ms for network over 30 cold processes each.

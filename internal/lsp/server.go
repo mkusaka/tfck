@@ -111,7 +111,7 @@ func filePath(uri string) string {
 		path = strings.TrimPrefix(path, "/")
 	}
 	path = filepath.FromSlash(path)
-	if !filepath.IsAbs(path) || (!isConfig(path) && !IsInput(path)) || strings.ContainsRune(path, 0) {
+	if !filepath.IsAbs(path) || (!isConfig(path) && !IsInput(path) && filepath.Base(path) != ".terraform.lock.hcl") || strings.ContainsRune(path, 0) {
 		return ""
 	}
 	return filepath.Clean(path)
@@ -240,7 +240,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(30 * time.Millisecond):
+				case <-time.After(15 * time.Millisecond):
 				}
 			}
 			analysis.Lock()
@@ -430,6 +430,9 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 
 func (m *module) request(method, root, name string, open map[string]buffer, p params) (any, int) {
 	idx := m.files[name]
+	if name == ".terraform.lock.hcl" {
+		return nil, 0
+	}
 	if method == "textDocument/documentSymbol" {
 		result := []object{}
 		for _, s := range idx.symbols {

@@ -258,3 +258,38 @@ func TestGzipRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTemplateResultAndFileBoundary(t *testing.T) {
+	scope := Scope(sampleDir(t))
+	obj := cty.ObjectVal(map[string]value{"n": cty.NumberIntVal(3)})
+	vars := cty.ObjectVal(map[string]value{"name": obj})
+	got, err := scope["core::templatefile"].Call([]value{cty.StringVal("only.tftpl"), vars})
+	if err != nil || !got.RawEquals(obj) {
+		t.Fatal("lost single-interpolation object type")
+	}
+	for _, tc := range []struct {
+		name string
+		args []value
+	}{
+		{"templatestring", []value{cty.StringVal("${name}"), vars}},
+		{"templatestring", []value{cty.StringVal(`${core::file("input.txt")}`), vars}},
+		{"fileexists", []value{cty.StringVal(".")}},
+		{"file", []value{cty.StringVal("raw.bin")}},
+	} {
+		if _, err := scope[tc.name].Call(tc.args); err == nil {
+			t.Errorf("expected %s argument error", tc.name)
+		}
+	}
+	for _, dir := range []string{"absent", "input.txt"} {
+		got, err := scope["fileset"].Call([]value{cty.StringVal(dir), cty.StringVal("*")})
+		if err != nil || !got.RawEquals(cty.SetValEmpty(str)) {
+			t.Error("expected typed empty file set")
+		}
+	}
+	for _, name := range []string{"fileexists", "file", "filebase64"} {
+		got, err := scope[name].Call([]value{cty.StringVal("../outside")})
+		if err != nil || got.IsKnown() {
+			t.Errorf("%s should defer outside the configured root", name)
+		}
+	}
+}

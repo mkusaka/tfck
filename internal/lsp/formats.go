@@ -40,6 +40,9 @@ var headers = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 
 func parse(name string, d *document) *index {
 	idx := &index{document: d, input: IsInput(name)}
+	if !idx.input && !isConfig(name) {
+		return idx
+	}
 	json := strings.HasSuffix(name, ".json")
 	var f *hcl.File
 	if json {

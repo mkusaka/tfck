@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,22 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 	var ds []lsp.Diagnostic
 	collect := func(cfg analysis.Options, include func(string) bool) {
 		report, err := analysis.Analyze(ctx, cfg)
+		if err != nil && ctx.Err() == nil && cfg.Concrete && include == nil {
+			// Losing a selected input during a rename must not clear independent findings.
+			cfg.Vars = nil
+			cfg.Concrete = false
+			report, err = analysis.Analyze(ctx, cfg)
+			if err == nil {
+				for _, name := range slices.Sorted(maps.Keys(files)) {
+					if filepath.Base(name) != name || files[name] == nil || lsp.IsInput(name) {
+						continue
+					}
+					ds = append(ds, lsp.Diagnostic{File: name, Code: "TFCK_INPUT_UNAVAILABLE", Severity: "deferred", Certainty: "unknown",
+						Message: "Input file unavailable. Showing symbolic diagnostics.", ID: fmt.Sprintf("%x", sha256.Sum256([]byte("TFCK_INPUT_UNAVAILABLE/"+name)))[:24],
+						Line: 1, Column: 1, EndLine: 1, EndColumn: 1})
+				}
+			}
+		}
 		if err != nil {
 			return
 		}

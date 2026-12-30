@@ -101,6 +101,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if fs.NArg() == 1 {
 		target = fs.Arg(0)
 	}
+	if command == "lsp" && target != "" {
+		return fail("LSP uses document URIs to select modules")
+	}
 	if *failOn != "warning" && *failOn != "error" {
 		return fail(usage)
 	}
@@ -144,7 +147,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail("Expected resource.attribute")
 		}
 		k, a := target[:idx], target[idx+1:]
-		if enc.Encode(reg.Constraints(k, a)) != nil {
+		rules, ok := analysis.LockedConstraints(opt, k, a)
+		if !ok {
+			return fail("Provider catalog unavailable for this lockfile")
+		}
+		if enc.Encode(rules) != nil {
 			return 2
 		}
 		return 0

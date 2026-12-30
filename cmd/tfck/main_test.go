@@ -91,3 +91,33 @@ func TestSubcommandHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestConstraintsWithLockfile(t *testing.T) {
+	root := t.TempDir()
+	var out, stderr bytes.Buffer
+	if run([]string{"lsp", "unused"}, &out, &stderr) != 2 {
+		t.Fatal("ignored positional directory")
+	}
+	if run([]string{"catalog", "../../internal/provider/testdata/aws-manifest.json"}, &out, &stderr) != 0 {
+		t.Fatal("catalog")
+	}
+	path := filepath.Join(root, "catalog.json")
+	if err := os.WriteFile(path, out.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"4.67.0", "5.0.0"} {
+		out.Reset()
+		stderr.Reset()
+		if err := os.WriteFile(filepath.Join(root, ".terraform.lock.hcl"), []byte(`provider "registry.terraform.io/hashicorp/aws" { version = "`+v+`" }`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		status := run([]string{"constraints", "aws_sqs_queue.delay_seconds", "--catalog", path, "--root", root}, &out, &stderr)
+		if v == "4.67.0" {
+			if status != 0 || !strings.Contains(out.String(), "900") {
+				t.Fatal("missing matching rules")
+			}
+		} else if status != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "lockfile") {
+			t.Fatal("stale catalog exposed")
+		}
+	}
+}

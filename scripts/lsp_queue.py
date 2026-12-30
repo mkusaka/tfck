@@ -61,7 +61,7 @@ def exchange(binary, source, target="each.value.seconds", expect="each.value.sec
 
 
 @contextmanager
-def session(binary, *options):
+def session(binary, *options, watch=False):
     server = subprocess.Popen(
         [binary, "lsp", "--offline", *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
@@ -88,9 +88,19 @@ def session(binary, *options):
         return message
 
     try:
-        send("initialize", {"capabilities": CAPABILITIES}, 1)
+        capabilities = dict(CAPABILITIES)
+        if watch:
+            capabilities["workspace"] = {"didChangeWatchedFiles": {"dynamicRegistration": True}}
+        send("initialize", {"capabilities": capabilities}, 1)
         assert receive()["id"] == 1
         send("initialized", {})
+        if watch:
+            registration = receive()
+            assert registration["method"] == "client/registerCapability"
+            opts = registration["params"]["registrations"][0]["registerOptions"]
+            patterns = {w["globPattern"] for w in opts["watchers"]}
+            assert {"**/*.tf", "**/*.tf.json", "**/*.tfvars", "**/*.tfvars.json",
+                    "**/.terraform.lock.hcl"} <= patterns
         yield send, receive
         send("shutdown", {}, 9)
         assert receive()["id"] == 9
@@ -210,6 +220,65 @@ def overlay_parity(binary):
         assert "TFCK_TYPE" not in reports(*names, child)[3]
 
 
+def lock_parity(binary):
+    """A root pin can disable stale rules without changing module symbols."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        config = (root / "main.tf").as_uri()
+        lock = root / ".terraform.lock.hcl"
+        selected = 'provider "registry.terraform.io/hashicorp/aws" { version = "4.67.0" }'
+        drift = selected.replace("4.67.0", "5.0.0")
+        manifest = PROVIDER / "aws-manifest.json"
+        catalog = root / "catalog.json"
+        catalog.write_bytes(subprocess.check_output([binary, "catalog", manifest], timeout=10))
+        options = ["--schema", PROVIDER / "aws-schema.json", "--catalog", catalog]
+        with session(binary, *options, watch=True) as (send, receive):
+            def expect(code, count=1):
+                reports = [receive()["params"] for _ in range(count)]
+                assert {d["code"] for report in reports if report["uri"] == config
+                        for d in report["diagnostics"]} == {code}
+                assert all(not r["diagnostics"] for r in reports if r["uri"] != config)
+
+            def watched(kind):
+                send("workspace/didChangeWatchedFiles",
+                     {"changes": [{"uri": lock.as_uri(), "type": kind}]})
+
+            source = 'resource "aws_sqs_queue" "example" { delay_seconds = 999 }'
+            send("textDocument/didOpen", {"textDocument": {
+                "uri": config, "version": 1, "text": source}})
+            expect("TFCK-V007")
+            lock.write_text(drift, encoding="utf-8")
+            watched(1)
+            expect("TFCK-V011")
+            send("textDocument/didOpen", {"textDocument": {
+                "uri": lock.as_uri(), "version": 1, "text": selected}})
+            expect("TFCK-V007", 2)
+            watched(2)
+            expect("TFCK-V007", 2)
+            send("textDocument/didChange", {
+                "textDocument": {"uri": lock.as_uri(), "version": 2},
+                "contentChanges": [{"text": drift}]})
+            expect("TFCK-V011", 2)
+            lock.write_text(selected, encoding="utf-8")
+            send("textDocument/didClose", {"textDocument": {"uri": lock.as_uri()}})
+            expect("TFCK-V007", 2)
+            lock.write_text(drift, encoding="utf-8")
+            watched(2)
+            expect("TFCK-V011")
+            backup = lock.with_name("lock.backup")
+            lock.rename(backup)
+            send("workspace/didRenameFiles",
+                 {"files": [{"oldUri": lock.as_uri(), "newUri": backup.as_uri()}]})
+            expect("TFCK-V007")
+            backup.rename(lock)
+            send("workspace/didRenameFiles",
+                 {"files": [{"oldUri": backup.as_uri(), "newUri": lock.as_uri()}]})
+            expect("TFCK-V011")
+            lock.unlink()
+            watched(3)
+            expect("TFCK-V007")
+
+
 def main(binary):
     source = EXAMPLE.read_text(encoding="utf-8")
     warnings = [d for d in exchange(binary, source) if d["code"] == "TFCK_RANGE"]
@@ -259,7 +328,8 @@ locals {
     exchange(binary, fixture, "var.options.enabled", "missing or null uses the default")
     edit_parity(binary)
     overlay_parity(binary)
-    print("Queue projection, nullable fallbacks, JSON, input and child overlays passed")
+    lock_parity(binary)
+    print("Queue projection, nullable fallbacks, JSON, input, child and lock overlays passed")
 
 
 if __name__ == "__main__":
@@ -267,6 +337,6 @@ if __name__ == "__main__":
         if len(sys.argv) == 2:
             executable = Path(sys.argv[1]).resolve()
         else:
-            executable = Path(temporary) / "tfck"
+            executable = Path(temporary) / ("tfck.exe" if sys.platform == "win32" else "tfck")
             subprocess.run(["go", "build", "-o", executable, "./cmd/tfck"], cwd=ROOT, check=True)
         main(executable)

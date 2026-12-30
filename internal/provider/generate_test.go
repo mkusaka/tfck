@@ -33,6 +33,13 @@ func TestGenerateCatalog(t *testing.T) {
 	if addr, ver, ok := r.Provenance("aws_sqs_queue"); !ok || addr != "registry.terraform.io/hashicorp/aws" || ver != "4.67.0" {
 		t.Fatal("incorrect provenance")
 	}
+	view := r.WithProviderPins(map[string]string{"registry.terraform.io/hashicorp/aws": "5.0.0"})
+	if len(view.Constraints("aws_sqs_queue", "delay_seconds")) != 0 || len(view.Constraints("test_item", "label")) != 1 || len(r.Constraints("aws_sqs_queue", "delay_seconds")) != 1 {
+		t.Fatal("provider lock did not isolate the mismatched constraints")
+	}
+	if ds := view.Validate(t.Context(), "test_item", nil); len(ds) != 0 {
+		t.Fatal("unrelated provider was deferred")
+	}
 	a.Reset()
 	if GenerateCatalog(&a, aws, aws) == nil || a.Len() != 0 {
 		t.Fatal("accepted duplicate resource")

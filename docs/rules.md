@@ -66,3 +66,9 @@ A successfully analyzed single module call exports its declared outputs as attri
 The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
+
+## Input recovery and provider selection
+
+- A failed single-input validation points to the actual assignment and links the condition. A condition using other inputs stays at the condition.
+- If a configured input disappears while editing, the editor emits `TFCK_INPUT_UNAVAILABLE` and preserves symbolic findings. The CLI returns exit 2 for a missing explicit input.
+- A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.

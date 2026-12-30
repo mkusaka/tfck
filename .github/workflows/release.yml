@@ -51,6 +51,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   native:
+    name: native (${{ matrix.os }})
     needs: package
     strategy:
       fail-fast: false

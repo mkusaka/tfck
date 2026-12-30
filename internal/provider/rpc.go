@@ -35,7 +35,7 @@ var errAttach = errors.New("provider startup or schema retrieval failed")
 // must not race with registry reads. Live schemas supersede offline snapshots.
 func (r *Registry) Attach(ctx context.Context, binaryPath string) error {
 	path, err := filepath.Abs(binaryPath)
-	if err != nil || binaryPath == "" {
+	if err != nil || binaryPath == "" || ctx.Err() != nil {
 		return errAttach
 	}
 	lifetime, cancel := context.WithCancel(ctx)
@@ -107,6 +107,9 @@ func (c *connection) close() {
 }
 
 func (r *Registry) Close() {
+	if len(r.clients) == 0 {
+		return
+	}
 	for _, c := range r.clients {
 		c.close()
 	}
@@ -119,6 +122,9 @@ func (r *Registry) Close() {
 func (c *connection) validate(ctx context.Context, resource string, config cty.Value, ty cty.Type) []Diagnostic {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if ctx.Err() != nil {
+		return rpcFailure()
+	}
 	mp, err := msgpack.Marshal(config, ty)
 	if err != nil {
 		return rpcFailure()
@@ -138,19 +144,23 @@ func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, da
 	var ds []*v5.Diagnostic
 	if data {
 		res, err := p.ValidateDataSourceConfig(ctx, &v5.ValidateDataSourceConfigRequest{TypeName: name, Config: config})
-		if err != nil {
+		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else {
 		res, err := p.ValidateResourceTypeConfig(ctx, &v5.ValidateResourceTypeConfigRequest{TypeName: name, Config: config})
-		if err != nil {
+		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	}
 	var out []Diagnostic
 	for _, d := range ds {
+		if d == nil || d.Severity != v5.DiagnosticSeverityWarning && d.Severity != v5.DiagnosticSeverityError {
+			out = append(out, rpcFailure()...)
+			continue
+		}
 		out = append(out, rpcDiagnostic(d.Severity == v5.DiagnosticSeverityWarning, d.Attribute))
 	}
 	return out
@@ -160,19 +170,23 @@ func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, da
 	var ds []*v6.Diagnostic
 	if data {
 		res, err := p.ValidateDataResourceConfig(ctx, &v6.ValidateDataResourceConfigRequest{TypeName: name, Config: config})
-		if err != nil {
+		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else {
 		res, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{TypeName: name, Config: config})
-		if err != nil {
+		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	}
 	var out []Diagnostic
 	for _, d := range ds {
+		if d == nil || d.Severity != v6.DiagnosticSeverityWarning && d.Severity != v6.DiagnosticSeverityError {
+			out = append(out, rpcFailure()...)
+			continue
+		}
 		out = append(out, rpcDiagnostic(d.Severity == v6.DiagnosticSeverityWarning, d.Attribute))
 	}
 	return out

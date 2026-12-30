@@ -132,6 +132,6 @@ print(json.dumps({
     "edit_hover_p95_ms": p95(edits), "full_diagnostics_p95_ms": p95(diagnostics),
     "peak_mib": peak,
 }, sort_keys=True))
-if p95(cold) > 3000 or p95(edits) > 100 or peak > 512:
+if p95(cold) > 3000 or max(p95(edits), p95(diagnostics)) > 100 or peak > 512:
     raise SystemExit("Performance budget exceeded")
 PY

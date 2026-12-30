@@ -86,6 +86,22 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	if literal, ok := e.(*hclsyntax.LiteralValueExpr); ok {
 		return literal.Val
 	}
+	// A bare variable or local alias has no operation to validate.
+	// Resolve it through the normal dependency tracker. Unknown results
+	// still need the full fact refinement below.
+	if tr, ok := e.(*hclsyntax.ScopeTraversalExpr); ok && len(tr.Traversal) == 2 {
+		root := tr.Traversal.RootName()
+		if _, shadowed := vars[root]; !shadowed && (root == "local" || root == "var") {
+			if a, ok := tr.Traversal[1].(hcl.TraverseAttr); ok {
+				key := root + "." + a.Name
+				if d := m.items[key]; d != nil && !d.active {
+					if v := m.resolve(key); v.IsKnown() {
+						return v
+					}
+				}
+			}
+		}
+	}
 	ctx := m.context(e, vars)
 	m.fallback(e, ctx)
 	m.checkNullUse(e, ctx)

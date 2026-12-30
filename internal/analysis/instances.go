@@ -79,6 +79,14 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		out := make([]cty.Value, 0, size)
 		for i := range size {
+			if m.ctx.Err() != nil {
+				return cty.DynamicVal
+			}
+			// Nested modules consume the same budget after the initial size check.
+			if m.budget <= 0 {
+				m.add("TFCK_LIMIT", "deferred", "Count exceeds remaining budget", x.Range)
+				return cty.DynamicVal
+			}
 			out = append(out, at(cty.NumberIntVal(i)))
 		}
 		return cty.TupleVal(out)
@@ -126,6 +134,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	}
 	out := bindings{}
 	for it := v.ElementIterator(); it.Next(); {
+		if m.ctx.Err() != nil {
+			return cty.DynamicVal
+		}
 		if m.budget <= 0 {
 			m.add("TFCK_LIMIT", "deferred", "Instance limit exceeded", x.Range)
 			return cty.DynamicVal

@@ -145,7 +145,7 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 	}
 	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
 	if s.ruleSource != "" && strings.HasPrefix(code, "TFCK-V") {
-		d.Provider, d.ProviderVersion, _ = s.Provider.Provenance(s.ruleSource)
+		d.Provider, d.ProviderVersion, _ = s.Provider.DiagnosticProvenance(s.ruleSource, code)
 	}
 	for _, rr := range related {
 		if rr.Filename != "" {

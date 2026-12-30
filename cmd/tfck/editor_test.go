@@ -71,3 +71,22 @@ func TestInputPreviews(t *testing.T) {
 	}
 	t.Fatal("empty buffer fell through to disk")
 }
+
+func TestLostInputRetainsSymbolicDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	opt := analysis.Options{Concrete: true, Vars: []string{"missing.tfvars"}}
+	files := map[string][]byte{"main.tf": []byte(`output "bad" {value=var.absent}`)}
+	found := map[string]bool{}
+	for _, d := range editorDiagnostics(t.Context(), opt, root, files) {
+		found[d.Code] = true
+	}
+	if !found["TFCK_INPUT_UNAVAILABLE"] || !found["TFCK_REFERENCE"] {
+		t.Fatal(found)
+	}
+	files["missing.tfvars"] = []byte{}
+	for _, d := range editorDiagnostics(t.Context(), opt, root, files) {
+		if d.Code == "TFCK_INPUT_UNAVAILABLE" {
+			t.Fatal("stale input notice")
+		}
+	}
+}

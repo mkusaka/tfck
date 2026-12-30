@@ -174,3 +174,46 @@ func checkSymbolRanges(t *testing.T, src string) {
 		}
 	}
 }
+
+func TestRootLockOverlayIsolation(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "child")
+	const lock = ".terraform.lock.hcl"
+	if filePath(fileURI(filepath.Join(root, lock))) == "" || filePath(fileURI(filepath.Join(root, "another.hcl"))) != "" {
+		t.Fatal("lock file URI scope")
+	}
+	all := projects{}
+	for dir, text := range map[string]string{root: "root", child: "child"} {
+		w := all.get(dir)
+		w.docs[lock] = newDocument(text)
+		w.open[lock] = buffer{fileURI(filepath.Join(dir, lock)), 1}
+		w.refresh(dir)
+	}
+	rev := all.overlay(root)
+	if len(rev.docs) != 1 || rev.docs[lock].text != "root" {
+		t.Fatal("nested lock inherited by parent")
+	}
+}
+
+func TestBatchRenamePreservesBothBuffers(t *testing.T) {
+	root := t.TempDir()
+	all := projects{}
+	uri := func(name string) string { return fileURI(filepath.Join(root, name)) }
+	const a, b = "a.tf", "b.tf"
+	w := all.get(root)
+	for i, name := range []string{a, b} {
+		w.docs[name] = newDocument(name)
+		w.open[name] = buffer{uri(name), i + 1}
+	}
+	s := &stream{w: io.Discard}
+	changes := params{Files: []fileChange{{OldURI: uri(a), NewURI: uri(b)}, {OldURI: uri(b), NewURI: uri(a)}}}
+	dirs := all.fileChanges(s, "workspace/didRenameFiles", changes)
+	if !dirs[root] {
+		t.Fatal("rename did not schedule a refresh")
+	}
+	w = all[root]
+	w.refresh(root)
+	if w.docs[a].text != b || w.docs[b].text != a || w.open[a] != (buffer{uri(a), 2}) || w.open[b] != (buffer{uri(b), 1}) {
+		t.Fatal("batched rename discarded unsaved edits")
+	}
+}

@@ -3,7 +3,9 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	v5 "github.com/hashicorp/terraform-plugin-go/tfprotov5"
 	v6 "github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -70,5 +72,27 @@ func TestProtocolAdapters(t *testing.T) {
 	}
 	if got := validate5(t.Context(), mock5{}, "wrong", false, &v5.DynamicValue{}); len(got) != 1 || got[0].Severity != "deferred" {
 		t.Fatal(got)
+	}
+}
+
+func TestExpiredProviderRPC(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	obj := cty.ObjectVal(map[string]cty.Value{"key": cty.UnknownVal(cty.String), "output": cty.NullVal(cty.Bool)})
+	payload, err := msgpack.Marshal(obj, obj.Type())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expiry before dispatch must never dereference the transport.
+	if got := new(connection).validate(ctx, "example", obj, obj.Type()); !slices.Equal(got, rpcFailure()) {
+		t.Fatal("expired validation did not defer")
+	}
+	// The mock still returns a successful response after the caller deadline.
+	for _, data := range []bool{true, false} {
+		a := validate5(ctx, mock5{}, "example", data, &v5.DynamicValue{MsgPack: payload})
+		b := validate6(ctx, mock6{}, "example", data, &v6.DynamicValue{MsgPack: payload})
+		if !slices.Equal(a, rpcFailure()) || !slices.Equal(b, rpcFailure()) {
+			t.Fatal("accepted a late validation reply")
+		}
 	}
 }

@@ -1,6 +1,6 @@
 # Editor protocol and cache boundaries
 
-Start `tfck lsp` over stdio. Protocol messages use JSON-RPC and UTF-16 character positions. The CLI analyzer runs in static mode. Each open file belongs to the module in its own directory. A module overlays open buffers on sibling `.tf` and `.tf.json` files, reloads closed files on save or watcher notifications and clears diagnostics on close. The server registers watchers for both configuration formats and both input formats when the client supports dynamic registration.
+Start `tfck lsp` over stdio. Protocol messages use JSON-RPC and UTF-16 character positions. The CLI analyzer runs in static mode. Each open file belongs to the module in its own directory. A module overlays open buffers on sibling `.tf` and `.tf.json` files, reloads closed files on save or watcher notifications and clears diagnostics on close. The server registers watchers for both configuration formats, both input formats and the root `.terraform.lock.hcl` when the client supports dynamic registration. Lock edits update provider pins without contributing Terraform declarations to the module index.
 
 Editor requests support hover, completion, document symbols, definitions, references, prepareRename and rename. Rename covers declarations, direct traversal references inside a module and keys in open variable files. Edits require matching raw source spans. Dynamic keys, external call sites and provider schemas remain outside the rename scope. Type hints cover declarations, local aliases, typed variables and `each` on maps, homogeneous objects and sets. Heterogeneous object values degrade to dynamic. The editor returns type names without evaluating file functions or displaying literal values. Protocol locations and edits use file URIs as required by LSP. Keep protocol traces private.
 
@@ -41,7 +41,7 @@ The query package tracks dependencies through the read callback and records sepa
 
 ## Performance checks
 
-Run `bash scripts/performance.sh` on Linux. The synthetic module has 100 files of 100 independent locals. Thirty cold processes include JSON output. Thirty single-character edits use one warmed server. The interactive measurement ends at the hover reply. The script records full diagnostics latency separately, waits for each revision and checks both the returned type and the absence of errors. The nearest-rank p95 limits are 3 seconds for a cold CLI and 100 ms for edit to hover. The peak child RSS limit is 512 MiB. These numbers exclude compilation and provider RPC. Measure real projects, transitive invalidation and provider startup separately before release.
+Run `bash scripts/performance.sh` on Linux. The synthetic module has 100 files of 100 independent locals. Thirty cold processes include JSON output. Thirty single-character edits use one warmed server. The interactive measurement ends at the hover reply. The script records full diagnostics latency separately, waits for each revision and checks both the returned type and the absence of errors. The nearest-rank p95 limits are 3 seconds for a cold CLI and 100 ms each for edit to hover and edit to full diagnostics, including the 15 ms debounce. The peak child RSS limit is 512 MiB. These numbers exclude compilation and provider RPC. Measure real projects, transitive invalidation and provider startup separately before release.
 
 Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process costs. The test suite compares edited and fresh completion results, checks cancellation, exercises cross-file edits, and verifies Unicode position round trips.
 
@@ -56,13 +56,17 @@ A Linux amd64 development run used two Go workers and 30 samples per measurement
 | Edit to full diagnostics p95 | 90.4 ms |
 | Peak child RSS | 45.3 MiB |
 
-A subsequent run with JSON and input overlays enabled passed all three budgets. Its cold p95 was 1282 ms, edit-to-hover p95 was 20.1 ms, full diagnostics p95 was 220.1 ms and peak child RSS was 44.8 MiB. Full diagnostics latency is reported separately from the interactive budget.
+An earlier run with JSON and input overlays enabled passed the original three budgets. Its cold p95 was 1282 ms, edit-to-hover p95 was 20.1 ms, full diagnostics p95 was 220.1 ms and peak child RSS was 44.8 MiB. This exposed a gap in the original budget. Full diagnostics now have their own 100 ms limit.
+
+Profiling showed that reading a module accounted for 75% of allocations on a mix of literal declarations and alias chains. The analyzer now allocates mutable declarations together, visits native attributes directly, and retains immutable literal bindings alongside the syntax tree. References, changing inputs, provider pins and trace nodes are evaluated for each revision. With these changes a 30-run measurement yielded cold p95 of 1466.8 ms, edit-to-hover p95 of 51.9 ms, full diagnostics p95 of 91.0 ms and peak child RSS of 44.5 MiB. The synthetic budget is a regression check, not a bound for arbitrary projects.
+
+Run `go test -run '^$' -bench BenchmarkEditorDiagnostics -benchmem ./internal/analysis` to measure repeated analysis of independent declarations and alias chains without protocol overhead. The parity tests compare cached and fresh reports across a deterministic sequence of module changes, input edits, aliases, cycles and provider pin changes.
 
 The measurements below document earlier experiments. Host load and toolchain changes affect these results.
 
 ## Development measurements
 
-On a shared Linux amd64 worker with Go 1.25.6, an initial single-worker run reached 3355 ms cold p95 and 164 ms edit-to-hover p95. The server now caches the aggregate symbol table for a source revision, reuses immutable builtin functions, and waits 30 ms before analyzing edits so a burst of typing can cancel older work.
+On a shared Linux amd64 worker with Go 1.25.6, an initial single-worker run reached 3355 ms cold p95 and 164 ms edit-to-hover p95. That version cached the aggregate symbol table for a source revision, reused immutable builtin functions, and waited 30 ms before analyzing edits so a burst of typing can cancel older work.
 
 A second 30-sample run with two Go workers measured 2255 ms cold p95, 32 ms edit-to-hover p95 and 40.3 MiB peak RSS. Full diagnostics took 1498 ms p95 before the analyzer syntax cache was connected. Changing CPU allocation and shared host load prevent attributing these differences to code changes alone. Repeat on the reference CI runner and real modules for release decisions.
 

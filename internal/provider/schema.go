@@ -19,6 +19,7 @@ import (
 type Registry struct {
 	types      map[string]*block
 	provenance map[string]source
+	blocked    map[string]string
 	rules      map[string]map[string][]Constraint
 	clients    []*connection
 }
@@ -191,6 +192,9 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 		if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
 			ds = append(ds, b.rpc.validate(ctx, resource, config, b.ty)...)
 		}
+	}
+	if reason := r.blocked[resource]; reason != "" {
+		ds = append(ds, Diagnostic{"TFCK-V011", "deferred", "", reason})
 	}
 	for name, rules := range r.rules[resource] {
 		for _, rule := range rules {
