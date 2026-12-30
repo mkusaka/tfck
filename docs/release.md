@@ -1,6 +1,24 @@
 # Release candidates
 
-The **Release candidate** workflow runs after relevant changes to main. You can also start it manually on a reviewed revision. It uses the same Go 1.27.5 toolchain as CI, runs the Go test suite, and cross-compiles tfck for Linux, macOS and Windows on amd64 and arm64. The workflow compares a standalone Linux amd64 archive byte for byte with the Linux archive in the full matrix. Before uploading the compressed binaries and SHA256SUMS, it extracts the Linux executable and exercises the queue and nullability examples over stdio. After upload, separate jobs download those same archives and exercise the packaged editor on macOS arm64 and Windows amd64. The workflow has read-only repository permissions and publishes no GitHub Release. Check the native jobs before selecting a candidate.
+The **Release candidate** workflow runs after relevant changes to main. You can also start it manually on a reviewed revision. It uses the same Go 1.27.5 toolchain as CI, runs the Go test suite, and cross-compiles tfck for Linux, macOS and Windows on amd64 and arm64. The workflow runs two builds from separate staging directories and compares all six archives and their checksum manifests byte for byte. Before uploading the compressed binaries and SHA256SUMS, it extracts the Linux executable and exercises the queue and nullability examples over stdio. After upload, separate jobs download those same archives and exercise the packaged editor on macOS arm64 and Windows amd64. The workflow has read-only repository permissions and publishes no GitHub Release. Check the native jobs before selecting a candidate.
+
+## Check hosted evidence for one commit
+
+Run the gate after both workflows finish. Supply a full lowercase commit hash, for example from a reviewed, clean checkout.
+
+```sh
+python3 -B scripts/release_gate.py "$(git rev-parse HEAD)"
+```
+
+The command writes one JSON object. Exit status 0 and `"passed": true` require all of the following:
+
+- The latest push or manual run of each workflow on `mkusaka/tfck` main matches the same commit and succeeded.
+- The selected CI attempt completed `test`, both compatibility jobs and `proof` successfully. The selected release attempt completed `package` and the macOS and Windows native jobs successfully.
+- The release run owns one unexpired, nonempty `tfck-<full-commit-sha>` artifact created during that attempt. Its ID and expiry appear in the report.
+
+Any missing, incomplete, cancelled or unsuccessful evidence blocks the gate with status 1. A partial rerun may lack required jobs. Rerun the whole workflow in that case. The script uses the public [GitHub Actions API](https://docs.github.com/en/rest/actions) without credentials. An API error or a response exceeding the 100-record limit also blocks the gate. On a rate-limit response, wait until `rate_limit_reset_unix` when provided. No previous success is reused. Run `python3 -B scripts/test_release_gate.py` for offline tests.
+
+This check reads hosted metadata. Verify the contents and checksums of the downloaded candidate separately.
 
 ## Download a candidate
 
@@ -60,4 +78,9 @@ The candidate job runs independently of the main CI, compatibility and proof che
 
 Two standalone Linux amd64 builds using Go 1.27.5 with `-gcflags=all=-dwarf=false` produced byte-identical archives and checksum manifests. The checksum verified before extraction. The README and project LICENSE matched the checkout byte for byte. Inspection of all six dependency sets confirmed the notices included 35 files from 27 external runtime modules, including the secondary libyaml license, plus the bundled writer attribution. No build workspace prefix appeared in the archived files. An isolated fixture with a local module replacement failed before packaging.
 
-The extracted executable passed both JSON schema checks, the stdio editor tests and the Terraform 1.15.0 nullability differential. These local checks cover one target. The workflow separately compares a standalone build with the full matrix and tests selected native platforms. Record its actual results for the exact commit before shipping.
+The extracted executable passed both JSON schema checks, the stdio editor tests and the Terraform 1.15.0 nullability differential. These local checks cover one target. The workflow separately compares two complete builds and tests selected native platforms. Record its actual results for the exact commit before shipping.
+
+
+## Inspect archives
+
+Use `python3 scripts/verify_archives.py` for a complete matrix or pass a target such as `linux/amd64` for a subset. The verifier checks the manifest, archive members, modes, timestamps, CPU and OS headers, build flags, license inventory and embedded build paths before extraction. CPU header checks establish the target format only. The initial support candidates are Linux amd64 and macOS arm64. Other archives are experimental.

@@ -32,3 +32,20 @@ output "independent" { value = var.absent }
 		t.Fatal(found)
 	}
 }
+
+func TestEmptyInstancesStillCheckDeclarations(t *testing.T) {
+	for _, expansion := range []string{"count=0", "for_each={}", "for_each=toset([])"} {
+		opt := snapshot(t, `resource "example" "empty" {
+ `+expansion+`
+ first=try(var.missing, null)
+ second=can(local.missing)
+ third=data.demo.missing.value
+ fourth=module.missing.value
+ valid=[for var in []: var.missing]
+}`)
+		report := check(t, opt)
+		if report.Errors != 4 || len(report.Diagnostics) != 4 {
+			t.Fatalf("%s: %+v", expansion, report.Diagnostics)
+		}
+	}
+}

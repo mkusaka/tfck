@@ -15,6 +15,16 @@ import (
 )
 
 var samples = []string{
+	`cidrhost("010.001.002.003/024",1)`, `cidrhost("2001:db8::/064",-1)`, `cidrnetmask("001.2.3.4/16")`,
+	`cidrsubnet("10.0.1.192/26",2,-3)`, `cidrsubnet("2001:db8::/32",3,-1)`, `can(cidrsubnet("10.0.0.0/24",2,-4))`,
+	`can(cidrhost("10.2.3./24",1))`, `can(cidrhost("10.2.3.04/+24",1))`, `can(cidrhost("10.2.3.0256/24",1))`,
+	`cidrhost("::ffff:192.000.002.001/120",1)`, `cidrhost("::ffff:192.0.2.1/120",-256)`,
+	`cidrsubnet("::ffff:192.0.2.1/120",2,1)`, `cidrnetmask("::ffff:192.0.2.1/120")`,
+	`can(cidrsubnets("::ffff:192.0.2.1/120",2))`, `cidrsubnets("10.0.0.0/24")`,
+	`coalesce(false,true)`, `can(coalesce(1,true))`, `transpose({a=["z","z"],b=["z"]})`,
+	`matchkeys(["a","b"],[null,2],[null])`, `matchkeys(["a","b"],[true,false],["true"])`,
+	`lookup({x=1},"x",{})`, `lookup(tomap({x=1}),"x",null)`, `can(lookup(tomap({x=1}),"x","oops"))`,
+	`sum(["1",2])`, `can(sum([1,null]))`, `one(toset([1,1]))`, `toset([{id=1},{id="1"}])`,
 	`can(fileexists("."))`, `can(file("."))`, `fileexists("absent")`, `can(file("raw.bin"))`, `filebase64("raw.bin")`,
 	`fileset("absent","*")`, `fileset("input.txt","*")`, `fileset("","*.txt")`, `can(fileset(".","["))`,
 	`templatefile("only.tftpl",{name={a=1}})`, `templatefile("only.tftpl",{name=true})`,

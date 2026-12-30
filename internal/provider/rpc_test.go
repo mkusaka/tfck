@@ -114,3 +114,33 @@ func TestPathRedaction(t *testing.T) {
 		t.Fatal("unexpected path")
 	}
 }
+
+// The SDK and Framework releases export the same local_file type. Keep their
+// registries separate so each validation necessarily uses its own executable.
+func TestLiveSDK(t *testing.T) {
+	binary := os.Getenv("TFCK_TEST_SDK")
+	if binary == "" {
+		t.Skip("run integration.sh for SDKv2")
+	}
+	r, _ := Load("", "")
+	defer r.Close()
+	if err := r.Attach(t.Context(), binary); err != nil {
+		t.Fatal(err)
+	}
+	if r.clients[0].raw.AsV5Client() == nil || !r.Type("local_file").IsObjectType() {
+		t.Fatal("SDKv2 protocol or schema mismatch")
+	}
+	attrs := map[string]cty.Value{"filename": cty.StringVal("sample"), "content": cty.StringVal("value"), "file_permission": cty.StringVal("0600")}
+	if ds := r.Validate(t.Context(), "local_file", attrs); len(ds) != 0 {
+		t.Fatal("SDKv2 unexpectedly rejected valid input")
+	}
+	attrs["file_permission"] = cty.StringVal("9999")
+	ds := r.Validate(t.Context(), "local_file", attrs)
+	if len(ds) != 1 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Message != "Provider rejected this configuration." {
+		t.Fatal("SDKv2 validator did not return one redacted error")
+	}
+	r.Close()
+	if len(r.clients) != 0 || r.types["local_file"].rpc != nil {
+		t.Fatal("SDKv2 client did not detach")
+	}
+}

@@ -46,7 +46,7 @@ func TestJSONAndInputIndex(t *testing.T) {
 	for _, name := range []string{"a.tfvars", "b.tfvars.json", "uses.tf.json", "main.tf"} {
 		defs := request(m, name, "definition", "ports").([]object)
 		if len(defs) != 1 || defs[0]["uri"] != fileURI(filepath.Join(root, "vars.tf.json")) {
-			t.Fatal(defs)
+			t.Fatal("missing or incorrect input definition")
 		}
 		hint := request(m, name, "hover", "ports").(object)["contents"].(object)["value"].(string)
 		if !strings.Contains(hint, "map of number") || !strings.Contains(hint, "nullable = false") {
@@ -61,7 +61,7 @@ func TestJSONAndInputIndex(t *testing.T) {
 	}
 	edits := request(m, "a.tfvars", "rename", "ports").(object)["changes"].(map[string][]object)
 	if len(edits) != len(files) {
-		t.Fatal(edits)
+		t.Fatalf("rename touched %d of %d documents", len(edits), len(files))
 	}
 	for uri, items := range edits {
 		doc := m.files[filepath.Base(filePath(uri))]
@@ -120,7 +120,7 @@ func TestFileLifecycle(t *testing.T) {
 			}
 			var msg object
 			if err != nil || json.Unmarshal(b, &msg) != nil || msg["error"] != nil {
-				t.Fatal(err, string(b))
+				t.Fatalf("unexpected protocol frame, read error %v", err)
 			}
 			messages = append(messages, msg["params"].(object))
 		}
@@ -154,7 +154,7 @@ func TestFileLifecycle(t *testing.T) {
 		}
 	}
 	if !diagnosed || !cleared {
-		t.Fatal(msgs)
+		t.Fatalf("diagnosed=%t, cleared=%t", diagnosed, cleared)
 	}
 	deleted, _ := run(main, child, input, rename, remove, closeInput)
 	if !reflect.DeepEqual(deleted, map[string]string{"main.tf": "parent"}) {

@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "diagnostics": [
+    {
+      "address": "aws_sqs_queue.this",
+      "code": "TFCK-V007",
+      "severity": "error",
+      "certainty": "definite",
+      "message": "Value violates provider constraint integer_range.",
+      "range": {
+        "file": "sample.inputs",
+        "line": 3,
+        "column": 22,
+        "end_line": 3,
+        "end_column": 26
+      },
+      "related": [
+        {
+          "file": "main.tf",
+          "line": 14,
+          "column": 19,
+          "end_line": 14,
+          "end_column": 37
+        },
+        {
+          "file": "main.tf",
+          "line": 9,
+          "column": 12,
+          "end_line": 9,
+          "end_column": 67
+        }
+      ],
+      "id": "8e5c4d2469dbe62552a97c78"
+    }
+  ],
+  "deferred": 0,
+  "errors": 1
+}

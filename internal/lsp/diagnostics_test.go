@@ -67,3 +67,13 @@ func TestExternalInputWithSameBasename(t *testing.T) {
 		t.Fatal(name)
 	}
 }
+
+func TestInputPathSeparators(t *testing.T) {
+	root := t.TempDir()
+	const name = "example.tfvars"
+	for _, path := range []string{"." + string(filepath.Separator) + name, "./" + name, filepath.ToSlash(filepath.Join(root, name))} {
+		if !CanLinkInput(root, name, []string{path}, false) {
+			t.Fatal("local input not linked")
+		}
+	}
+}

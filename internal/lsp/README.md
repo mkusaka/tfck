@@ -31,7 +31,7 @@ An opened `.tfvars` or `.tfvars.json` document overrides its on-disk contents. T
 
 Explicit file renames move editor buffers and clear stale diagnostics. Explicit deletions retire the buffer. Watcher events refresh disk data while preserving unsaved buffers. Closing a child source drops its overlay and rechecks any open ancestors against disk. Parent diagnostics can reference descendant configurations without merging their declarations into parent completion or rename.
 
-The stdio suite opens documents whose disk contents disagree with their buffers. It edits both input formats, changes a JSON variable type, and checks that closing a child restores the parent call diagnostics. Unit tests compare fresh and edited snapshots across file renames and deletes. Position fuzzing checks that symbols point at their raw source spelling.
+The stdio suite opens documents whose disk contents disagree with their buffers. It edits both input formats, changes a JSON variable type, and checks that closing a child restores the parent call diagnostics. Unit tests compare fresh and edited snapshots across file renames and deletes. Position fuzzing checks that symbols point at their raw source spelling. The packaged smoke test also changes, renames and deletes a lockfile under a directory with URI-escaped characters. Its sessions have a 60-second watchdog. Native Windows and macOS execution is verified by the release workflow when those jobs run.
 
 ## Architecture review
 
@@ -47,18 +47,18 @@ Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process 
 
 ## Go 1.27.5 verification
 
-A Linux amd64 development run used two Go workers and 30 samples per measurement on 10,000 synthetic declarations. The full diagnostics timing includes the edit debounce. The run passed the scripted performance checks.
+The latest Linux amd64 run used two Go workers and 30 samples per measurement on 10,000 synthetic declarations. It passed all four scripted limits, including full diagnostics with debounce.
 
 | Measurement | Observed |
 | --- | ---: |
-| Cold CLI p95 | 650.3 ms |
-| Edit to hover p95 | 16.1 ms |
-| Edit to full diagnostics p95 | 90.4 ms |
-| Peak child RSS | 45.3 MiB |
+| Cold CLI p95 | 822.1 ms |
+| Edit to hover p95 | 28.4 ms |
+| Edit to full diagnostics p95 | 86.8 ms |
+| Peak child RSS | 42.3 MiB |
 
 An earlier run with JSON and input overlays enabled passed the original three budgets. Its cold p95 was 1282 ms, edit-to-hover p95 was 20.1 ms, full diagnostics p95 was 220.1 ms and peak child RSS was 44.8 MiB. This exposed a gap in the original budget. Full diagnostics now have their own 100 ms limit.
 
-Profiling showed that reading a module accounted for 75% of allocations on a mix of literal declarations and alias chains. The analyzer now allocates mutable declarations together, visits native attributes directly, and retains immutable literal bindings alongside the syntax tree. References, changing inputs, provider pins and trace nodes are evaluated for each revision. With these changes a 30-run measurement yielded cold p95 of 1466.8 ms, edit-to-hover p95 of 51.9 ms, full diagnostics p95 of 91.0 ms and peak child RSS of 44.5 MiB. The synthetic budget is a regression check, not a bound for arbitrary projects.
+Profiling showed that reading a module accounted for 75% of allocations on a mix of literal declarations and alias chains. The analyzer now allocates mutable declarations together, visits native attributes directly, and retains immutable literal bindings alongside the syntax tree. References, changing inputs, provider pins and trace nodes are evaluated for each revision. The synthetic budget tracks regressions on a controlled workload. Real projects may take longer.
 
 Run `go test -run '^$' -bench BenchmarkEditorDiagnostics -benchmem ./internal/analysis` to measure repeated analysis of independent declarations and alias chains without protocol overhead. The parity tests compare cached and fresh reports across a deterministic sequence of module changes, input edits, aliases, cycles and provider pin changes.
 

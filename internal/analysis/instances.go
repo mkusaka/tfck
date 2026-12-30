@@ -77,6 +77,10 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.add("TFCK_LIMIT", "deferred", "Count exceeds budget", x.Range)
 			return cty.DynamicVal
 		}
+		if size == 0 {
+			m.checkStaticReferences(a, nil)
+			m.checkNestedReferences(b.Body, nil)
+		}
 		out := make([]cty.Value, 0, size)
 		for i := range size {
 			if m.ctx.Err() != nil {
@@ -132,6 +136,10 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
+	if v.LengthInt() == 0 {
+		m.checkStaticReferences(a, nil)
+		m.checkNestedReferences(b.Body, nil)
+	}
 	out := bindings{}
 	for it := v.ElementIterator(); it.Next(); {
 		if m.ctx.Err() != nil {
@@ -150,6 +158,21 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	}
 	return cty.ObjectVal(out)
 }
+
+func dynamicIterator(name string, attrs hcl.Attributes) string {
+	if a := attrs["iterator"]; a != nil {
+		return hcl.ExprAsKeyword(a.Expr)
+	}
+	return name
+}
+
+func iteratorScope(scope bindings, name string, value cty.Value) bindings {
+	inner := make(bindings, len(scope)+1)
+	maps.Copy(inner, scope)
+	inner[name] = value
+	return inner
+}
+
 func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 	native, ok := body.(*hclsyntax.Body)
 	if !ok {
@@ -178,10 +201,11 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			continue
 		}
 		name := block.Labels[0]
-		iter := name
 		attrs := attributes(block.Body)
-		if a := attrs["iterator"]; a != nil {
-			iter = hcl.ExprAsKeyword(a.Expr)
+		iter := dynamicIterator(name, attrs)
+		if iter == "" {
+			m.add("TFCK_DYNAMIC", "error", "Expected a single iterator name", block.DefRange())
+			continue
 		}
 		a := attrs["for_each"]
 		contents := blocks(block.Body, "content")
@@ -189,7 +213,13 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			m.add("TFCK_DYNAMIC", "error", "Expected for_each and one content block", block.DefRange())
 			continue
 		}
-		coll, _ := m.eval(a.Expr, scope).Unmark()
+		coll, marks := m.eval(a.Expr, scope).Unmark()
+		if labels := attrs["labels"]; labels != nil {
+			m.checkReferenceExpr(labels.Expr, iteratorScope(scope, iter, cty.DynamicVal))
+		}
+		if !coll.IsKnown() || (!coll.IsNull() && coll.CanIterateElements() && coll.LengthInt() == 0) {
+			m.checkNestedBody(contents[0].Body, iteratorScope(scope, iter, cty.DynamicVal))
+		}
 		if !coll.IsKnown() {
 			vals[name] = cty.DynamicVal
 			m.add("TFCK_DYNAMIC", "deferred", "Unknown dynamic block count", a.Range)
@@ -200,19 +230,26 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			continue
 		}
 		for it := coll.ElementIterator(); it.Next(); {
+			if m.ctx.Err() != nil {
+				return
+			}
 			m.budget--
 			if m.budget < 0 {
+				vals[name] = cty.DynamicVal
 				m.add("TFCK_LIMIT", "deferred", "Dynamic expansion exceeds budget", a.Range)
 				break
 			}
 			k, v := it.Element()
-			inner := maps.Clone(scope)
-			inner[iter] = cty.ObjectVal(bindings{"key": k, "value": v})
+			item := cty.ObjectVal(bindings{"key": k, "value": v}).WithMarks(marks)
+			inner := iteratorScope(scope, iter, item)
 			add(name, contents[0].Body, inner)
 		}
 	}
 	for k, list := range grouped {
-		vals[k] = cty.TupleVal(list)
+		// An unknown sibling or truncated expansion makes the entire count unknown.
+		if existing := vals[k]; existing == cty.NilVal || existing.IsKnown() {
+			vals[k] = cty.TupleVal(list)
+		}
 	}
 }
 func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {

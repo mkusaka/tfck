@@ -111,6 +111,8 @@ def session(binary, *options, watch=False):
         if server.poll() is None:
             server.kill()
             server.wait()
+        server.stdin.close()
+        server.stdout.close()
 
 
 def edit_parity(binary):
@@ -126,7 +128,6 @@ locals {
   result = try(var.config.label, "fallback")
 }
 """
-    source = template.replace("FLAG", "true")
     with session(binary) as (send, receive):
         previous = ""
         for version, flag in enumerate(("true", "false", "true"), 1):
@@ -164,7 +165,7 @@ locals {
 
 def overlay_parity(binary):
     """Exercise independently edited input files and parent/child overlays."""
-    with tempfile.TemporaryDirectory() as temporary, session(binary) as (send, receive):
+    with tempfile.TemporaryDirectory(prefix="tfck editor #") as temporary, session(binary) as (send, receive):
         root = Path(temporary).resolve()
 
         def document(name, version=1):
@@ -222,7 +223,7 @@ def overlay_parity(binary):
 
 def lock_parity(binary):
     """A root pin can disable stale rules without changing module symbols."""
-    with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory(prefix="tfck locks #") as temporary:
         root = Path(temporary).resolve()
         config = (root / "main.tf").as_uri()
         lock = root / ".terraform.lock.hcl"
@@ -338,5 +339,6 @@ if __name__ == "__main__":
             executable = Path(sys.argv[1]).resolve()
         else:
             executable = Path(temporary) / ("tfck.exe" if sys.platform == "win32" else "tfck")
-            subprocess.run(["go", "build", "-o", executable, "./cmd/tfck"], cwd=ROOT, check=True)
+            subprocess.run(["go", "build", "-o", executable, "./cmd/tfck"],
+                           cwd=ROOT, check=True, timeout=300)
         main(executable)

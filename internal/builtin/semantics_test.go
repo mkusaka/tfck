@@ -293,3 +293,28 @@ func TestTemplateResultAndFileBoundary(t *testing.T) {
 		}
 	}
 }
+
+// Keep Terraform's observable edge behavior covered even without an oracle.
+func TestCIDRCompatibility(t *testing.T) {
+	scope := Functions("")
+	cases := []struct {
+		name, prefix, want string
+		numbers            []int64
+	}{
+		{"cidrhost", "010.001.002.003/024", "10.1.2.1", []int64{1}},
+		{"cidrhost", "::ffff:192.0.2.1/120", "0:1::ffff:c000:200", []int64{1}},
+		{"cidrsubnet", "10.0.1.192/26", "0.0.0.48/28", []int64{2, -3}},
+		{"cidrsubnet", "::ffff:192.0.2.1/120", "192.0.2.64/26", []int64{2, 1}},
+		{"cidrnetmask", "001.2.3.4/016", "255.255.0.0", nil},
+	}
+	for _, tc := range cases {
+		args := []value{cty.StringVal(tc.prefix)}
+		for _, n := range tc.numbers {
+			args = append(args, cty.NumberIntVal(n))
+		}
+		got, err := scope[tc.name].Call(args)
+		if err != nil || !got.RawEquals(cty.StringVal(tc.want)) {
+			t.Errorf("%s(%q) mismatch", tc.name, tc.prefix)
+		}
+	}
+}

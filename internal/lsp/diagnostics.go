@@ -24,7 +24,7 @@ func CanLinkInput(root, name string, vars []string, concrete bool) bool {
 		if filepath.Base(path) != name {
 			continue
 		}
-		if path != name && path != "./"+name && path != filepath.Join(root, name) {
+		if path != name && filepath.ToSlash(path) != "./"+name && filepath.FromSlash(path) != filepath.Join(root, name) {
 			return false
 		}
 		allowed = true

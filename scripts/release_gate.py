@@ -23,6 +23,7 @@ class Blocked(Exception):
 def fetch(endpoint):
     request = Request(API + endpoint, headers={
         "Accept": "application/vnd.github+json",
+        "Cache-Control": "no-cache",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "tfck-release-gate",
     })
@@ -96,7 +97,7 @@ def check_workflow(get, runs, sha, workflow, result, now):
                 or instant(artifact["created_at"]) < instant(run["run_started_at"])):
             raise Blocked("wrong_artifact_origin")
         expires = instant(artifact["expires_at"])
-        if artifact["expired"] is not False or expires <= now:
+        if artifact["expired"] is not False or expires <= (now or datetime.now(timezone.utc)):
             raise Blocked("expired_artifact")
         result["artifact"] = {"id": number(artifact["id"]), "bytes": number(artifact["size_in_bytes"]),
                               "expires_at": expires.isoformat()}
@@ -108,7 +109,6 @@ def check(sha, get=fetch, now=None):
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha):
         return {**report, "error": "full_commit_sha_required"}
     report["commit"] = sha
-    now = now or datetime.now(timezone.utc)
     try:
         runs = records(get, f"/runs?branch=main&head_sha={sha}", "workflow_runs")
         workflows = report["workflows"] = {}
@@ -123,6 +123,10 @@ def check(sha, get=fetch, now=None):
         report["error"] = str(exc)
     except HTTPError as exc:
         report["error"] = f"http_{exc.code}"
+        if exc.headers and exc.headers.get("X-RateLimit-Remaining") == "0":
+            reset = exc.headers.get("X-RateLimit-Reset", "")
+            if re.fullmatch(r"[0-9]{1,12}", reset):
+                report["rate_limit_reset_unix"] = int(reset)
     except (HTTPException, OSError):
         report["error"] = "network_failure"
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError, RecursionError):

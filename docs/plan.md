@@ -51,7 +51,15 @@ The provider validation experiment used the actual local provider source over in
 
 ## Candidate hardening
 
-- The scalar and collection oracle now includes 145 deterministic cases, plus runtime checks. Exact gzip fixtures run against the Terraform 1.15.0 console.
+- The scalar and collection oracle now includes 172 deterministic cases, plus runtime checks. Exact gzip fixtures run against the Terraform 1.15.0 console.
 - Editor checks include in-memory JSON and variable files, lockfile changes, module overlays and randomized fresh-versus-incremental comparisons. The analyzer shares immutable literal declarations across revisions when tracing is off.
 - The 10,000-declaration workload now enforces the 100 ms local edit budget on both hover and full diagnostics. A 30-sample development run after optimization measured 1466.8 ms cold p95, 51.9 ms hover p95, 91.0 ms diagnostics p95 and 44.5 MiB peak RSS. Host load varied between runs.
 - Candidate tests check both profiles and both evaluation modes on three public modules, then inject known errors. The three compatible symbolic p95 times were 1458.3 ms for VPC, 663.4 ms for security group and 571.2 ms for network over 30 cold processes each.
+
+## Final regression coverage
+
+The CLI golden reports under `cmd/tfck/testdata` preserve the entire queue diagnostic payload, including stable IDs, source spans, related ranges and reasons for deferral. Unknown and empty expansions differ. Empty expansions skip runtime evaluation but still reject undeclared variables inside `try` and `can`. The provider-free Terraform comparison exercises both zero count and an empty map.
+
+The stricter performance check measured 822.1 ms cold p95, 28.4 ms hover p95, 86.8 ms full diagnostics p95 and 42.3 MiB peak RSS in a subsequent 30-sample development run. All ten mutations were killed. Recent 15-second single-worker runs exercised 1,153 analysis inputs, 10,132 editor inputs, 23,213 builtin inputs and 8,780 provider inputs. The editor parity suite also checks truncated HCL and JSON, lockfile changes and 96 randomized revisions.
+
+A separate platform workflow on the validation branch requests Ubuntu x86-64 and ARM64 and macOS. It can provide additional plugin lifecycle evidence. Only the main workflows for the chosen commit count toward release approval.

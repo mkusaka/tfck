@@ -41,6 +41,14 @@ class TestReleaseGate(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual(report["workflows"]["release.yml"]["artifact"]["id"], 77)
 
+    def test_rate_limit(self):
+        def limited(_):
+            headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000000"}
+            raise HTTPError("url", 403, "fixture", headers, None)
+        report = gate.check(SHA, limited)
+        self.assertEqual(report["rate_limit_reset_unix"], 1800000000)
+        self.assertFalse(report["passed"])
+
     def test_input_validation(self):
         for sha in ["", "main", "a" * 7, "z" * 40, "../invalid"]:
             self.assertFalse(gate.check(sha, self.fail)["passed"])

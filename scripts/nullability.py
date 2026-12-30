@@ -104,7 +104,16 @@ def main(folder):
     assert terraform("validate", "-json").returncode == 1
     payload, codes = analyze()
     assert payload["report"]["errors"] and "TFCK_NULL" in codes, codes
-    print("Terraform differential passed for omitted, null, concrete and invalid defaults")
+    for expansion in ("count = 0", "for_each = {}"):
+        config.write_text('resource "terraform_data" "demo" {\n  ' + expansion +
+                          '\n  input = try(var.missing, "ok")\n}\n')
+        oracle = terraform("validate", "-json")
+        assert oracle.returncode == 1
+        assert any("undeclared input variable" in d["summary"]
+                   for d in json.loads(oracle.stdout)["diagnostics"])
+        payload, codes = analyze()
+        assert payload["report"]["errors"] == 1 and "TFCK_REFERENCE" in codes
+    print("Terraform differential passed for defaults and empty expansions")
 
 
 if __name__ == "__main__":

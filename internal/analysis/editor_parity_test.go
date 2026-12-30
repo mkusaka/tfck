@@ -82,3 +82,41 @@ output "result" { value = var.delay }
 		}
 	}
 }
+
+// Every prefix models a paused keystroke. Compare parser recovery, a
+// repeated request, and a return to an earlier version of the same file.
+func TestIncompleteExpressionParity(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"main.tf", `locals {
+  n = 12
+  copy = local.n
+  text = "emoji 😀 ${local.copy}"
+}
+output "result" { value = local.text }
+`},
+		{"main.tf.json", `{"locals":{"n":12,"copy":"${local.n}","text":"emoji 😀 ${local.copy}"},"output":{"result":{"value":"${local.text}"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := new(SyntaxCache)
+			o := Options{Root: t.TempDir(), Files: map[string][]byte{}, Query: "local.text"}
+			prefixes := []int{len(tc.src)}
+			for i := range tc.src {
+				prefixes = append(prefixes, i)
+			}
+			for i := len(tc.src); i >= 0; i -= 7 {
+				prefixes = append(prefixes, i)
+			}
+			for _, n := range prefixes {
+				o.Files[tc.name] = []byte(tc.src[:n])
+				o.Cache = nil
+				want := check(t, o)
+				o.Cache = cache
+				for range 2 {
+					if got := check(t, o); !reflect.DeepEqual(got, want) {
+						t.Fatalf("cached parser recovery differs at prefix %d", n)
+					}
+				}
+			}
+		})
+	}
+}

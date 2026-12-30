@@ -1,0 +1,83 @@
+{
+  "schema_version": "1.0",
+  "diagnostics": [
+    {
+      "address": "var.queues",
+      "code": "TFCK_CONDITION",
+      "severity": "deferred",
+      "certainty": "unknown",
+      "message": "Condition needs additional inputs",
+      "range": {
+        "file": "main.tf",
+        "line": 4,
+        "column": 21,
+        "end_line": 4,
+        "end_column": 122
+      },
+      "id": "a2d8fd29d2da471ad902a268"
+    },
+    {
+      "address": "aws_sqs_queue.this",
+      "code": "TFCK_RANGE",
+      "severity": "warning",
+      "certainty": "possible",
+      "message": "Variable validation permits an integer outside the provider range",
+      "range": {
+        "file": "main.tf",
+        "line": 4,
+        "column": 76,
+        "end_line": 4,
+        "end_column": 91
+      },
+      "related": [
+        {
+          "file": "main.tf",
+          "line": 9,
+          "column": 12,
+          "end_line": 9,
+          "end_column": 67
+        },
+        {
+          "file": "main.tf",
+          "line": 14,
+          "column": 19,
+          "end_line": 14,
+          "end_column": 37
+        }
+      ],
+      "id": "ab1e3e2eff0400e61352d421"
+    },
+    {
+      "address": "aws_sqs_queue.this",
+      "code": "TFCK_KEYS",
+      "severity": "deferred",
+      "certainty": "unknown",
+      "message": "Instance keys depend on unknown inputs",
+      "range": {
+        "file": "main.tf",
+        "line": 12,
+        "column": 3,
+        "end_line": 12,
+        "end_column": 31
+      },
+      "id": "c87d6b3a13fb4b35d10da89d"
+    },
+    {
+      "address": "aws_sqs_queue.this",
+      "code": "TFCK-V008",
+      "severity": "deferred",
+      "certainty": "unknown",
+      "message": "A provider constraint depends on an unknown value.",
+      "range": {
+        "file": "main.tf",
+        "line": 14,
+        "column": 19,
+        "end_line": 14,
+        "end_column": 37
+      },
+      "id": "70d816b0b3326f05946b5d6e"
+    }
+  ],
+  "deferred": 3,
+  "errors": 0
+}
