@@ -26,8 +26,8 @@ func TestCommands(t *testing.T) {
 		code   int
 		expect string
 	}{
-		{"diagnose --offline --format json", 0, "TFCK_KEYS"},
-		{"check --require-complete --format json", 3, "TFCK_KEYS"},
+		{"diagnose --offline --format json", 0, "TFCK_SCHEMA"},
+		{"check --require-complete --format json", 3, "TFCK_SCHEMA"},
 		{"diagnose --mode concrete --format sarif", 1, "TFCK_REQUIRED"},
 		{"debug", 0, "sample.x.each.value"},
 		{"explain local.id", 0, "dependencies"},
@@ -39,6 +39,9 @@ func TestCommands(t *testing.T) {
 		got := run(append(strings.Fields(c.args), "--root", root), &out, &stderr)
 		if got != c.code || !strings.Contains(out.String(), c.expect) || got != 2 && !json.Valid(out.Bytes()) {
 			t.Fatalf("%v: %d %s %s", c, got, out.String(), stderr.String())
+		}
+		if c.expect == "TFCK_SCHEMA" && strings.Contains(out.String(), "TFCK_KEYS") {
+			t.Fatal("input-only keys did not need deferral")
 		}
 		for _, secret := range []string{root, "private-marker"} {
 			if strings.Contains(out.String()+stderr.String(), secret) {

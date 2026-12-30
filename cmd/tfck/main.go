@@ -43,8 +43,8 @@ Options
   --profile compatible|strict    Enable additional checks in strict mode
   --schema FILE                  Provider schema snapshot
   --catalog FILE                 Reviewed constraint catalog
-  --provider-validation rpc --provider-bin FILE
-                                Run a trusted provider with process permissions
+  --provider-validation rpc      Run trusted providers with process permissions
+  --provider-bin FILE            Use an explicit executable instead of discovery (repeatable)
   --require-complete             Exit 3 on deferred checks
   --fail-on error|warning        Select the blocking severity
   --suppress FILE                Apply reviewed diagnostic IDs
@@ -88,13 +88,13 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	schema := fs.String("schema", "", "schema snapshot")
 	catalog := fs.String("catalog", "", "constraint catalog")
 	validation := fs.String("provider-validation", "static", "static or rpc")
-	binary := fs.String("provider-bin", "", "trusted executable")
 	offline := fs.Bool("offline", false, "forbid provider execution")
 	suppress := fs.String("suppress", "", "reviewed diagnostic waivers")
 	failOn := fs.String("fail-on", "error", "failure threshold")
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
-	var vars files
+	var vars, binaries files
 	fs.Var(&vars, "var-file", "concrete input file")
+	fs.Var(&binaries, "provider-bin", "trusted executable")
 	if fs.Parse(args) != nil || fs.NArg() > 1 || fs.NArg() > 0 && target != "" {
 		return fail(usage)
 	}
@@ -110,8 +110,15 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && *format != "sarif" {
 		return fail(usage)
 	}
-	if *validation != "static" && *validation != "rpc" || (*validation == "rpc") != (*binary != "") || *offline && *binary != "" {
-		return fail("RPC requires explicit --provider-validation rpc and --provider-bin without --offline")
+	rpc := *validation == "rpc"
+	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
+		return fail("RPC requires explicit --provider-validation rpc without --offline")
+	}
+	if rpc && command == "lsp" {
+		return fail("LSP requires static analysis")
+	}
+	if target != "" && (command == "diagnose" || command == "check" || command == "debug") {
+		*root = target
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -120,11 +127,16 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return fail("Cannot load schema or catalog")
 	}
 	defer reg.Close()
-	if command == "lsp" && *binary != "" {
-		return fail("LSP requires static analysis")
-	}
-	if *binary != "" {
-		if err := reg.Attach(ctx, *binary); err != nil {
+	if rpc {
+		if len(binaries) == 0 {
+			warnings, err := reg.AttachDiscovered(ctx, *root)
+			if err != nil {
+				return fail(err.Error())
+			}
+			for _, warning := range warnings {
+				fmt.Fprintln(errOut, warning)
+			}
+		} else if err := reg.Attach(ctx, binaries...); err != nil {
 			return fail("Provider unavailable")
 		}
 	}
@@ -161,9 +173,6 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		}
 		opt.Query = target
 	case "debug", "diagnose", "check":
-		if target != "" {
-			opt.Root = target
-		}
 	default:
 		return fail(usage)
 	}

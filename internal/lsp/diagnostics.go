@@ -86,24 +86,34 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 		return d.diagnostic(Diagnostic{Line: loc.Line, Column: loc.Column, EndLine: loc.EndLine, EndColumn: loc.EndColumn})
 	}
 	severity := map[string]int{"warning": 2, "info": 3, "deferred": 3, "hint": 4}[di.Severity]
-	item := object{"range": location(doc, target), "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": di.Message}
+	r := location(doc, target)
+	msg := di.Message
+	data := object{}
 	if di.ID != "" {
-		data := object{"id": di.ID, "certainty": di.Certainty}
-		if di.Address != "" {
-			data["address"] = di.Address
+		data["id"], data["certainty"] = di.ID, di.Certainty
+	}
+	if di.Address != "" {
+		data["address"] = di.Address
+	}
+	if di.Provider != "" {
+		data["provider"], data["provider_version"] = di.Provider, di.ProviderVersion
+	}
+	for _, detail := range [...]struct{ key, label, value string }{
+		{"expected", "Expected", di.Expected}, {"actual", "Actual", di.Actual},
+		{"suggestion", "Suggestion", di.Suggestion}, {"provider_message", "Provider message", di.ProviderMessage},
+	} {
+		if detail.value != "" {
+			data[detail.key] = detail.value
+			msg += "\n" + detail.label + ": " + shortDetail(detail.value)
 		}
-		if di.Provider != "" {
-			data["provider"] = di.Provider
-			data["provider_version"] = di.ProviderVersion
-		}
-		for key, value := range map[string]string{"expected": di.Expected, "actual": di.Actual, "suggestion": di.Suggestion, "provider_message": di.ProviderMessage} {
-			if value != "" {
-				data[key] = value
-			}
-		}
-		if anchor >= 0 {
-			data["relocated"] = true
-		}
+	}
+	if anchor >= 0 {
+		data["relocated"] = true
+	} else if di.Suggestion != "" {
+		data["editGuard"] = editGuard(doc, w.open[target.File], r, di.Code, di.Suggestion)
+	}
+	item := object{"range": r, "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": msg}
+	if len(data) > 0 {
 		item["data"] = data
 	}
 	if related {
@@ -138,4 +148,21 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 		}
 	}
 	return target.File, item
+}
+
+func shortDetail(s string) string {
+	var line strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == 120 {
+			line.WriteString("...")
+			break
+		}
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			r = ' '
+		}
+		line.WriteRune(r)
+		n++
+	}
+	return line.String()
 }

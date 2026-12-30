@@ -22,20 +22,37 @@ func TestProviderCLIRPCPrivacy(t *testing.T) {
 		t.Skip("run integration.sh for provider CLI privacy checks")
 	}
 	for _, tc := range []struct {
-		name, args string
-		private    bool
+		name, args, mode string
+		private          bool
 	}{
-		{"public", "settings { key = null }", false},
-		{"sensitive", `extra = sensitive("private_marker")`, true},
-		{"ephemeral", `extra = var.temp`, true},
-		{"schema sensitive", `settings { key = "private_marker" }`, true},
-		{"schema write-only", `settings { token = "private_marker" }`, true},
+		{"public", "settings { key = null }", "concrete", false},
+		{"sensitive", `extra = sensitive("private_marker")`, "concrete", true},
+		{"ephemeral", `extra = var.temp`, "concrete", true},
+		{"schema sensitive", `settings { key = "private_marker" }`, "concrete", true},
+		{"schema write-only", `settings { token = "private_marker" }`, "concrete", true},
+		{"marked static block", `settings { note = sensitive("private_marker") }`, "concrete", true},
+		{"public dynamic block", `dynamic "settings" {
+    for_each = var.members
+    content { note = "public" }
+  }`, "symbolic", false},
+		{"known dynamic block", `dynamic "settings" {
+    for_each = ["private_marker"]
+    content { note = sensitive(settings.value) }
+  }`, "concrete", true},
+		{"representative dynamic block", `dynamic "settings" {
+    for_each = var.members
+    content { note = sensitive("private_marker") }
+  }`, "symbolic", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			src := fmt.Sprintf(`variable "temp" {
   ephemeral = true
   default = "private_marker"
+}
+variable "members" {
+  type = list(string)
+  default = []
 }
 resource "fixture_item" "sample" {
   label = "repair_marker"
@@ -50,7 +67,7 @@ resource "fixture_item" "sample" {
 				if format == "debug" {
 					args = []string{"debug", dir}
 				}
-				args = append(args, "--mode", "concrete", "--provider-validation", "rpc", "--provider-bin", binary)
+				args = append(args, "--mode", tc.mode, "--provider-validation", "rpc", "--provider-bin", binary)
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 				cmd := exec.CommandContext(ctx, cli, args...)
 				out, err := cmd.CombinedOutput()

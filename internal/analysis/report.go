@@ -80,6 +80,7 @@ type session struct {
 	report   Report
 	sources  map[string][]byte
 	seen     map[string]bool
+	probed   map[probeKey]bool
 	possible int
 	budget   int
 }

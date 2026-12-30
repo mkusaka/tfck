@@ -104,11 +104,9 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		}
 	}
 	ctx := m.context(e, vars)
-	m.fallback(e, ctx)
+	m.fallback(e, ctx, vars)
 	m.checkNullUse(e, ctx)
-	if m.Strict {
-		strictKeys(m, e, ctx)
-	}
+	m.checkObjectKeys(e, ctx)
 	v, ds := e.Value(ctx)
 	if ds.HasErrors() {
 		m.evalDiags(e, ctx, v, ds)
@@ -124,6 +122,17 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			if f.Safe && f.NonNull {
 				u, marks := v.Unmark()
 				return u.RefineNotNull().WithMarks(marks)
+			}
+		}
+	}
+	if !v.IsKnown() && v.Type().Equals(cty.Set(cty.DynamicPseudoType)) {
+		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "toset" && !call.ExpandFinal && len(call.Args) == 1 {
+			if f, ok := call.Args[0].(*hclsyntax.ForExpr); ok && f.KeyExpr == nil {
+				// HCL loses the element type for a comprehension of unknown size.
+				// Reuse the representative-element inference before converting.
+				if sample := m.eval(f, vars); sample.Type().Equals(cty.List(cty.String)) {
+					return cty.UnknownVal(cty.Set(cty.String)).WithMarks(v.Marks(), sample.Marks())
+				}
 			}
 		}
 	}
@@ -202,7 +211,14 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	}
 	return v
 }
-func strictKeys(m *module, e hcl.Expression, ctx *hcl.EvalContext) {
+func (m *module) checkObjectKeys(e hcl.Expression, ctx *hcl.EvalContext) {
+	e = unparen(e)
+	if tuple, ok := e.(*hclsyntax.TupleConsExpr); ok {
+		for _, item := range tuple.Exprs {
+			m.checkObjectKeys(item, ctx)
+		}
+		return
+	}
 	obj, ok := e.(*hclsyntax.ObjectConsExpr)
 	if !ok {
 		return
@@ -214,10 +230,10 @@ func strictKeys(m *module, e hcl.Expression, ctx *hcl.EvalContext) {
 			continue
 		}
 		if seen[k.AsString()] {
-			m.add("TFCK_DUPLICATE_KEY", "error", "Duplicate object key", item.KeyExpr.Range())
+			m.add("TFCK_DUPLICATE_KEY", m.keySeverity(), "Duplicate object key", item.KeyExpr.Range())
 		}
 		seen[k.AsString()] = true
-		strictKeys(m, item.ValueExpr, ctx)
+		m.checkObjectKeys(item.ValueExpr, ctx)
 	}
 }
 func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
@@ -249,6 +265,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	nullable := flag("nullable", true)
 	sensitive, ephemeral := flag("sensitive", false), flag("ephemeral", false)
 	d.defaults = defs
+	d.exact = typ.WithoutOptionalAttributesDeep()
 	d.nonNull = !nullable
 	coerce := func(in input) cty.Value {
 		v := in.v
@@ -256,15 +273,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.add("TFCK_NULL", "error", "Variable cannot be null", in.r)
 			return cty.UnknownVal(typ)
 		}
-		if m.Strict && typ.IsObjectType() && v.Type().IsObjectType() {
-			if _, ok := in.expr.(*hclsyntax.ObjectConsExpr); ok {
-				for key := range v.Type().AttributeTypes() {
-					if !typ.HasAttribute(key) {
-						m.add("TFCK_EXTRA", "error", "Unexpected literal object attribute", in.r)
-					}
-				}
-			}
-		}
+		m.checkLiteralExtras(in.expr, typ)
 		if defs != nil && !v.IsNull() {
 			m.checkOptional(in.expr, defs)
 			v = defs.Apply(v)
@@ -278,8 +287,8 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.addDetails(details, "TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
 			return cty.UnknownVal(typ)
 		}
-		if m.Strict && v.Type().IsPrimitiveType() && !v.IsNull() && !v.Type().Equals(out.Type()) {
-			m.add("TFCK_COERCE", "warning", "Implicit primitive conversion", in.r)
+		if !v.IsNull() {
+			m.warnCoercion(in.expr, in.r, v.Type(), out.Type())
 		}
 		return out
 	}
@@ -287,6 +296,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	def := attrs["default"]
 	var fallback cty.Value
 	if def != nil {
+		m.checkObjectKeys(def.Expr, nil)
 		val, ds := def.Expr.Value(nil)
 		m.diags(ds)
 		fallback = coerce(input{val, def.Expr.Range(), def.Expr})

@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -19,77 +18,165 @@ type scalarDomain struct {
 	path             string
 	lower, upper     int64
 	lowerAt, upperAt hcl.Range
-	choices          map[string]bool
+	choices          map[string]hcl.Range
 	choicesAt        hcl.Range
 }
 
-func (m *module) refine(resource, k string, e hcl.Expression) {
-	if m.Concrete || m.parent != nil || m.Provider == nil {
+func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic) {
+	if m.Concrete || m.parent != nil || m.ctx.Err() != nil {
 		return
 	}
-	rules := m.Provider.Constraints(resource, k)
-	if len(rules) == 0 {
-		return
+	live := m.Provider.HasRPC(resource)
+	for _, k := range sorted(vals) {
+		a := attrs[k]
+		rules := m.Provider.Constraints(resource, k)
+		if a == nil || !live && len(rules) == 0 {
+			continue
+		}
+		domain := m.refine(a.Expr)
+		var via []hcl.Range
+		if domain.path == "" && m.possible > 0 {
+			domain, via = m.checkBounds(a.Expr)
+		}
+		if domain.path != "" && domain.lower <= domain.upper {
+			m.compareDomain(domain, rules, resource, k, vals, nested, baseline, live, append(via, a.Expr.Range())...)
+		}
 	}
+}
+
+func (m *module) refine(e hcl.Expression) scalarDomain {
 	path := attrPath(e)
 	name, ok := strings.CutPrefix(path, "var.")
 	if !ok || strings.Contains(name, ".") {
-		return
+		return scalarDomain{}
 	}
 	if _, set := m.inputs[name]; set {
-		return
+		return scalarDomain{}
 	}
 	d := m.items[path]
-	if d == nil || d.block == nil || !d.done || d.invalid || d.val.IsKnown() {
-		return
+	if d == nil || d.block == nil || !d.done || d.invalid || d.val.IsKnown() || d.val.ContainsMarked() {
+		return scalarDomain{}
 	}
 	typ := d.val.Type()
 	if typ != cty.Number && typ != cty.String {
-		return
+		return scalarDomain{}
+	}
+	validations := blocks(d.block.Body, "validation")
+	if len(validations) == 0 {
+		return scalarDomain{}
 	}
 	domain := newDomain(path)
-	for _, b := range blocks(d.block.Body, "validation") {
+	for _, b := range validations {
 		cond := attributes(b.Body)["condition"]
 		if cond == nil || !domain.intersect(cond.Expr, typ) {
-			return
+			return scalarDomain{}
 		}
 	}
-	m.compareDomain(domain, rules, e.Range())
+	return domain
 }
 
 func newDomain(path string) scalarDomain {
-	return scalarDomain{path: path, lower: math.MinInt64, upper: math.MaxInt64}
+	return scalarDomain{path: path, lower: minInt64, upper: maxInt64}
 }
 
-func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint, related ...hcl.Range) {
-	if domain.lower > domain.upper {
-		return
-	}
-	m.possible++
-	defer func() { m.possible-- }()
+type validationWitness struct {
+	value cty.Value
+	at    hcl.Range
+}
+
+type probeKey struct {
+	resource, attribute, value string
+	at                         hcl.Range
+}
+
+func (d scalarDomain) catalogMismatch(rules []provider.Constraint) validationWitness {
 	for _, rule := range rules {
 		switch rule.Kind {
 		case "integer_range":
-			at := hcl.Range{}
-			if domain.lowerAt.Filename != "" && domain.lower < rule.Min {
-				at = domain.lowerAt
-			}
-			if domain.upperAt.Filename != "" && domain.upper > rule.Max {
-				at = domain.upperAt
-			}
-			if at.Filename != "" {
-				m.add("TFCK_RANGE", "warning", "Variable validation permits an integer outside the provider range", at, related...)
-				return
+			if n, fromUpper, found := integerRangeWitness(d.lower, d.upper, rule.Min, rule.Max, d.lowerAt.Filename != "", d.upperAt.Filename != ""); found {
+				at := d.lowerAt
+				if fromUpper {
+					at = d.upperAt
+				}
+				return validationWitness{cty.NumberIntVal(n), at}
 			}
 		case "enum":
-			for choice := range domain.choices {
+			for _, choice := range sorted(d.choices) {
 				if !slices.Contains(rule.Values, choice) {
-					m.add("TFCK_ENUM", "warning", "Variable validation permits a value outside the provider enumeration", domain.choicesAt, related...)
-					return
+					return validationWitness{cty.StringVal(choice), d.choicesAt}
 				}
 			}
 		}
 	}
+	return validationWitness{}
+}
+
+func (d scalarDomain) witnesses() []validationWitness {
+	var out []validationWitness
+	if d.lowerAt.Filename != "" && (d.lower != d.upper || d.upperAt.Filename == "") {
+		out = append(out, validationWitness{cty.NumberIntVal(d.lower), d.lowerAt})
+	}
+	if d.upperAt.Filename != "" {
+		out = append(out, validationWitness{cty.NumberIntVal(d.upper), d.upperAt})
+	}
+	// shortcut: sample the first 16 choices in lexical order to bound RPC cost; revisit if large enums need full coverage.
+	choices := sorted(d.choices)
+	for _, choice := range choices[:min(len(choices), 16)] {
+		out = append(out, validationWitness{cty.StringVal(choice), d.choices[choice]})
+	}
+	return out
+}
+
+func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint, resource, attribute string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, live bool, related ...hcl.Range) {
+	code, catalogMsg := "TFCK_RANGE", "Variable validation permits an integer outside the provider range"
+	if domain.choices != nil {
+		code, catalogMsg = "TFCK_ENUM", "Variable validation permits a value outside the provider enumeration"
+	}
+	catalog := domain.catalogMismatch(rules)
+	m.possible++
+	defer func() { m.possible-- }()
+	if live {
+		for _, w := range domain.witnesses() {
+			if m.ctx.Err() != nil {
+				return
+			}
+			actual := provider.Display(w.value)
+			key := probeKey{resource, attribute, actual, w.at}
+			if w.value.Type() == cty.String {
+				key.value = w.value.AsString()
+			}
+			if m.probed[key] {
+				continue
+			}
+			if m.probed == nil {
+				m.probed = map[probeKey]bool{}
+			}
+			m.probed[key] = true
+			details, rejected := m.Provider.Probe(m.ctx, resource, attribute, vals, nested, baseline, w.value)
+			if !rejected {
+				continue
+			}
+			details.Expected = catalogExpectation(rules, code)
+			message := "Provider rejects a value permitted by variable validation"
+			if catalog.at.Filename != "" && w.value.RawEquals(catalog.value) {
+				message = catalogMsg
+				catalog = validationWitness{}
+			}
+			m.addDetails(details, code, "warning", message, w.at, related...)
+		}
+	}
+	if catalog.at.Filename != "" {
+		m.add(code, "warning", catalogMsg, catalog.at, related...)
+	}
+}
+
+func catalogExpectation(rules []provider.Constraint, code string) string {
+	for _, rule := range rules {
+		if code == "TFCK_RANGE" && rule.Kind == "integer_range" || code == "TFCK_ENUM" && rule.Kind == "enum" {
+			return rule.Expectation("")
+		}
+	}
+	return ""
 }
 
 func (d *scalarDomain) intersect(expr hcl.Expression, t cty.Type) bool {
@@ -107,7 +194,7 @@ func (d *scalarDomain) intersect(expr hcl.Expression, t cty.Type) bool {
 	if t != cty.String {
 		return false
 	}
-	allowed := map[string]bool{}
+	allowed := map[string]hcl.Range{}
 	if !enumChoices(expr, d.path, allowed) {
 		return false
 	}
@@ -116,7 +203,7 @@ func (d *scalarDomain) intersect(expr hcl.Expression, t cty.Type) bool {
 		d.choicesAt = expr.Range()
 	} else {
 		for candidate := range d.choices {
-			if !allowed[candidate] {
+			if _, ok := allowed[candidate]; !ok {
 				delete(d.choices, candidate)
 			}
 		}
@@ -164,28 +251,21 @@ func (d *scalarDomain) bound(x *hclsyntax.BinaryOpExpr) bool {
 		less, more = more, less
 	}
 	strict := x.Op == hclsyntax.OpLessThan || x.Op == hclsyntax.OpGreaterThan
-	if strict && less {
-		if n == math.MinInt64 {
-			return false
-		}
-		n--
+	lower, upper, setLower, setUpper, ok := tightenBounds(d.lower, d.upper, n, less, more, equal, strict)
+	if !ok {
+		return false
 	}
-	if strict && more {
-		if n == math.MaxInt64 {
-			return false
-		}
-		n++
+	d.lower, d.upper = lower, upper
+	if setLower {
+		d.lowerAt = x.Range()
 	}
-	if (more || equal) && n >= d.lower {
-		d.lower, d.lowerAt = n, x.Range()
-	}
-	if (less || equal) && n <= d.upper {
-		d.upper, d.upperAt = n, x.Range()
+	if setUpper {
+		d.upperAt = x.Range()
 	}
 	return true
 }
 
-func enumChoices(e hcl.Expression, path string, out map[string]bool) bool {
+func enumChoices(e hcl.Expression, path string, out map[string]hcl.Range) bool {
 	var values []hcl.Expression
 	switch x := e.(type) {
 	case *hclsyntax.ParenthesesExpr:
@@ -226,7 +306,7 @@ func enumChoices(e hcl.Expression, path string, out map[string]bool) bool {
 		if ds.HasErrors() || v.Type() != cty.String || !v.IsKnown() || v.IsNull() {
 			return false
 		}
-		out[v.AsString()] = true
+		out[v.AsString()] = expr.Range()
 	}
 	return true
 }

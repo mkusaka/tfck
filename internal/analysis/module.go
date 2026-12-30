@@ -29,6 +29,8 @@ type decl struct {
 	nonEmpty     bool
 	nonNull      bool
 	defaults     *typeexpr.Defaults
+	exact        cty.Type // shape from syntax or a type constraint, independent of val
+	eachType     cty.Type // shared by all instances of a for_each expansion
 	invalid      bool
 	block        *hcl.Block
 	expr         hcl.Expression
@@ -44,6 +46,7 @@ type module struct {
 	base        *hcl.EvalContext
 	items       map[string]*decl
 	inputs      map[string]input
+	children    map[string]*module
 	current     *decl
 	checks      []*hcl.Block
 	pending     []string
@@ -85,6 +88,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		attrs, ds := f.Body.JustAttributes()
 		s.diags(ds)
 		for k, a := range attrs {
+			m.checkObjectKeys(a.Expr, nil)
 			v, ds := a.Expr.Value(nil)
 			s.diags(ds)
 			m.inputs[k] = input{v, a.Expr.Range(), a.Expr}
@@ -336,6 +340,7 @@ func (m *module) resolve(k string) cty.Value {
 	v := cty.DynamicVal
 	if d.expr != nil {
 		v = m.eval(d.expr, nil)
+		d.exact = m.exactType(d.expr, nil, 0)
 	} else {
 		b := d.block
 		switch b.Type {
@@ -428,5 +433,22 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
 		return cty.DynamicVal
 	}
-	return child.run()
+	single := attrs["count"] == nil && attrs["for_each"] == nil
+	if single {
+		if m.children == nil {
+			m.children = map[string]*module{}
+		}
+		m.children[b.Labels[0]] = child
+	}
+	out := child.run()
+	if single && out.Type().IsObjectType() {
+		types := make(map[string]cty.Type)
+		for name := range out.Type().AttributeTypes() {
+			if a := attributes(child.items["output."+name].block.Body)["value"]; a != nil {
+				types[name] = child.exactType(a.Expr, nil, 0)
+			}
+		}
+		m.current.exact = cty.Object(types)
+	}
+	return out
 }

@@ -76,7 +76,9 @@ func (m *module) undeclared(key string, r hcl.Range) {
 			candidates = append(candidates, candidate)
 		}
 	}
-	details := provider.Details{Suggestion: provider.Closest(key, candidates)}
+	suggestion := provider.Closest(key, candidates)
+	prefix := key[:strings.LastIndexByte(key, '.')+1]
+	details := provider.Details{Suggestion: strings.TrimPrefix(suggestion, prefix)}
 	m.addDetails(details, "TFCK_REFERENCE", "error", "Undeclared reference "+key+". try and can cannot catch an undeclared name.", r)
 }
 

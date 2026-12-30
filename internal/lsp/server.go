@@ -33,7 +33,11 @@ type params struct {
 	ContentChanges []change
 	Position       position
 	NewName        string
-	Context        struct{ IncludeDeclaration bool }
+	Context        struct {
+		IncludeDeclaration bool
+		Only               []string
+		Diagnostics        []json.RawMessage
+	}
 }
 type message struct {
 	Method string
@@ -193,6 +197,7 @@ func capabilities() object {
 		"hoverProvider":    true, "definitionProvider": true, "referencesProvider": true,
 		"documentSymbolProvider": true, "renameProvider": object{"prepareProvider": true},
 		"completionProvider": object{"triggerCharacters": []string{"."}},
+		"codeActionProvider": object{"codeActionKinds": []string{quickFix}},
 	}}
 }
 
@@ -257,6 +262,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 	shutdown := false
 	dynamicWatch := false
 	relatedInformation := false
+	documentChanges := false
 	schedule := func(w *workspace, root string, edit bool) {
 		w.commit()
 		if w.cancel != nil {
@@ -347,12 +353,14 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 					}
 					Workspace struct {
 						DidChangeWatchedFiles struct{ DynamicRegistration bool }
+						WorkspaceEdit         struct{ DocumentChanges bool }
 					}
 				}
 			}
 			if json.Unmarshal(msg.Params, &init) == nil {
 				dynamicWatch = init.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
 				relatedInformation = init.Capabilities.TextDocument.PublishDiagnostics.RelatedInformation
+				documentChanges = init.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
 			}
 			s.send(object{"id": id, "result": capabilities()})
 			continue
@@ -440,6 +448,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		}
 		snap, names := w.snap, slices.Sorted(maps.Keys(w.docs))
 		open := maps.Clone(w.open)
+		doc, versioned := w.docs[name], documentChanges
 		ctx, stop := context.WithCancel(parent)
 		mu.Lock()
 		if active[string(id)] != nil {
@@ -452,10 +461,11 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		mu.Unlock()
 		wg.Go(func() {
 			defer func() { mu.Lock(); delete(active, string(id)); mu.Unlock(); stop() }()
-			m, err := loadModule(ctx, snap, names)
 			var result any
 			var code int
-			if err == nil {
+			if msg.Method == "textDocument/codeAction" {
+				result = codeActions(ctx, name, doc, open[name], versioned, p)
+			} else if m, err := loadModule(ctx, snap, names); err == nil {
 				result, code = m.request(msg.Method, root, name, open, p)
 			}
 			if ctx.Err() != nil {

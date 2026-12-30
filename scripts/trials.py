@@ -3,13 +3,13 @@
 
 import argparse
 import collections
-import json
 import hashlib
+import json
+import math
 import pathlib
 import subprocess
 import tempfile
 import time
-import math
 import urllib.request
 
 PROJECTS = {
@@ -18,6 +18,7 @@ PROJECTS = {
     "terraform-google-modules/terraform-google-network": "42394da38ac040c7486308a76f5cbdc5491b5780"
 }
 STANDARD = ("main", "outputs", "variables", "versions")
+GOLDEN = pathlib.Path(__file__).with_name("trials.json")
 
 
 def sources(name):
@@ -31,7 +32,7 @@ def sources(name):
                     yield f"modules/{child}/{stem}"
 
 
-def run(args, repository, revision, stage):
+def stage_sources(args, repository, revision, stage):
     name = repository.split("/")[1]
     root = stage / name
     size = 0
@@ -48,62 +49,78 @@ def run(args, repository, revision, stage):
         path.write_bytes(data)
         size += len(data)
         digest.update(hashlib.sha256(data).digest())
-    if args.verify:
-        golden = json.loads(pathlib.Path(__file__).with_name("trials.json").read_text())[name]
-        if golden["sha256"] != digest.hexdigest():
-            raise SystemExit(f"{name} source snapshot changed")
-        for profile in ("compatible", "strict"):
-            for mode in ("symbolic", "concrete"):
-                args.profile, args.mode = profile, mode
-                diagnose(args, root, name, size, golden[mode][profile])
-        args.profile, args.mode = "compatible", "symbolic"
-    if args.mutate or args.verify:
-        (root / "trial.tf").write_text(
-            'output "trial_missing" { value = var.tfck_undeclared }\n'
-            'resource "trial_probe" "numbers" { for_each = toset([1]) }\n',
-            encoding="utf-8",
-        )
-    diagnose(args, root, name, size)
+    return root, size, digest.hexdigest()
 
 
-def diagnose(args, root, name, size, expected=None):
-    result = subprocess.run(
-        [args.binary, "diagnose", "--profile", args.profile, "--mode", args.mode, "--format", "json", "--root", str(root)],
-        capture_output=True, timeout=60, check=False,
-    )
+def diagnose(args, root, size, profile, mode, provider_bin=None, measure=False, seeded=False):
+    label = f"{root.name} {profile} {mode}"
+    cmd = [args.binary, "diagnose", "--profile", profile, "--mode", mode, "--format", "json", "--root", str(root)]
+    if provider_bin:
+        cmd += ["--provider-validation", "rpc", "--provider-bin", provider_bin]
+        label += " (with provider)"
+    else:
+        label += " (without provider)"
+    if seeded:
+        label += " (seeded)"
+    result = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
     if result.returncode not in (0, 1):
-        raise SystemExit(f"{name}: unexpected status {result.returncode}")
+        raise SystemExit(f"{label}: unexpected status {result.returncode}")
     report = json.loads(result.stdout)
-    counts = collections.Counter(d["code"] for d in report["diagnostics"] or [])
-    print(name, size, "bytes", report["errors"], "errors", report["deferred"],
+    if result.returncode != int(report["errors"] > 0):
+        raise SystemExit(f"{label}: exit status mismatch")
+    diagnostics = report["diagnostics"] or []
+    counts = collections.Counter(d["code"] for d in diagnostics)
+    print(label, size, "bytes", report["errors"], "errors", report["deferred"],
           "deferred", dict(sorted(counts.items())))
-    if expected is not None:
-        if counts != expected or report["errors"] != expected.get("TFCK_REQUIRED", 0):
-            raise SystemExit(f"{name} {args.profile} {args.mode} needs diagnostic review")
-        if result.returncode != int(report["errors"] > 0):
-            raise SystemExit(f"{name} exit status mismatch")
-    if args.measure and (not args.verify or (expected is not None and
-            args.profile == "compatible" and args.mode == "symbolic")):
+    if measure:
         durations = []
         for _ in range(30):
             start = time.monotonic()
-            repeat = subprocess.run(result.args, capture_output=True, timeout=60, check=False)
+            repeat = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
             durations.append((time.monotonic() - start) * 1000)
-            if (repeat.returncode,repeat.stdout) != (result.returncode,result.stdout):
-                raise SystemExit(f"{name}: inconsistent repeated diagnosis")
-        print(name, "30 cold processes, p95 ms", round(sorted(durations)[math.ceil(len(durations)*0.95)-1], 1))
-    if args.mutate or (args.verify and expected is None):
-        detected = {(d["range"]["line"], d["code"]) for d in report["diagnostics"]
+            if (repeat.returncode, repeat.stdout) != (result.returncode, result.stdout):
+                raise SystemExit(f"{label}: inconsistent repeated diagnosis")
+        print(label, "30 cold processes, p95 ms", round(sorted(durations)[math.ceil(len(durations) * 0.95) - 1], 1))
+    if seeded:
+        detected = {(d["range"]["line"], d["code"]) for d in diagnostics
                     if d["range"]["file"] == "trial.tf" and d["severity"] == "error"}
         if not {(1, "TFCK_REFERENCE"), (2, "TFCK_EACH")} <= detected:
-            raise SystemExit(f"{name}: a seeded error was missed")
+            raise SystemExit(f"{label}: a seeded error was missed")
     if args.details:
-        for d in report["diagnostics"] or []:
+        for d in diagnostics:
             loc = d["range"]
             print(d["severity"], d["code"], loc["file"], loc["line"])
+    deferred = collections.Counter(d["code"] for d in diagnostics if d["severity"] == "deferred")
+    return report["errors"], dict(sorted(counts.items())), deferred
 
 
-if __name__ == "__main__":
+def print_coverage(profile, mode, projects):
+    def cell(counts):
+        if counts is None:
+            return "not run"
+        if not counts:
+            return "0"
+        by_code = ", ".join(f"{code}: {n}" for code, n in sorted(counts.items()))
+        return f"{sum(counts.values())} ({by_code})"
+
+    print(f"\nDeferred findings: {profile} {mode}")
+    print("| Project | Without provider | With provider |")
+    print("| --- | --- | --- |")
+    offline_total, rpc_total = collections.Counter(), collections.Counter()
+    rpc_runs = 0
+    for name, (offline, rpc) in projects.items():
+        print(f"| {name} | {cell(offline)} | {cell(rpc)} |")
+        offline_total.update(offline)
+        if rpc is not None:
+            rpc_total.update(rpc)
+            rpc_runs += 1
+    total = cell(rpc_total if rpc_runs else None)
+    if 0 < rpc_runs < len(projects):
+        total += f"; {rpc_runs}/{len(projects)} projects"
+    print(f"| Total | {cell(offline_total)} | {total} |")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="tfck", help="path to a built tfck executable")
     parser.add_argument("--sources", type=pathlib.Path, help="use existing source snapshots")
@@ -111,9 +128,68 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=("concrete", "symbolic"), default="symbolic")
     parser.add_argument("--measure", action="store_true", help="check repeatability over 30 cold CLI processes")
     parser.add_argument("--mutate", action="store_true", help="inject two errors in temporary copies")
-    parser.add_argument("--verify", action="store_true", help="check both modes and profiles, then seed two errors")
+    parser.add_argument("--provider-bin", action="append", default=[], metavar="NAME=FILE",
+                        help="trusted local executable for aws or google (repeatable)")
+    snapshot = parser.add_mutually_exclusive_group()
+    snapshot.add_argument("--verify", action="store_true", help="check both modes and profiles, then seed two errors")
+    snapshot.add_argument("--update", action="store_true", help="rewrite reviewed provider-free counts for both modes and profiles")
     parser.add_argument("--details", action="store_true")
-    options = parser.parse_args()
+    args = parser.parse_args(argv)
+    providers = {}
+    for assignment in args.provider_bin:
+        name, _, binary = assignment.partition("=")
+        if name not in ("aws", "google") or not binary or name in providers:
+            parser.error("--provider-bin requires aws=FILE or google=FILE, once per provider")
+        providers[name] = binary
+
+    matrix = args.verify or args.update
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8")) if matrix else {}
+    configurations = [(profile, mode) for profile in ("compatible", "strict")
+                      for mode in ("symbolic", "concrete")] if matrix else [(args.profile, args.mode)]
+    coverage = {config: {} for config in configurations}
+    failures = []
     with tempfile.TemporaryDirectory() as tmp:
         for repo, ref in PROJECTS.items():
-            run(options, repo, ref, pathlib.Path(tmp))
+            root, size, digest = stage_sources(args, repo, ref, pathlib.Path(tmp))
+            name = root.name
+            if matrix and golden[name]["sha256"] != digest:
+                raise SystemExit(f"{name} source snapshot changed")
+            binary = providers.get(name.split("-")[1])
+            for profile, mode in configurations:
+                label = f"{name} {profile} {mode}"
+                measure = args.measure and (not matrix or (profile, mode) == ("compatible", "symbolic"))
+                errors, counts, offline = diagnose(args, root, size, profile, mode, measure=measure)
+                if mode == "symbolic" and errors:
+                    failures.append(f"{label}: {errors} errors without provider")
+                elif matrix and (errors != counts.get("TFCK_REQUIRED", 0) or
+                                 args.verify and counts != golden[name][mode][profile]):
+                    failures.append(f"{label} needs diagnostic review")
+                if args.update:
+                    golden[name].setdefault(mode, {})[profile] = counts
+                rpc = None
+                if binary:
+                    errors, _, rpc = diagnose(args, root, size, profile, mode, provider_bin=binary)
+                    if mode == "symbolic" and errors:
+                        failures.append(f"{label}: {errors} errors with provider")
+                coverage[profile, mode][name] = (offline, rpc)
+            if args.mutate or args.verify:
+                (root / "trial.tf").write_text(
+                    'output "trial_missing" { value = var.tfck_undeclared }\n'
+                    'resource "trial_probe" "numbers" { for_each = toset([1]) }\n',
+                    encoding="utf-8",
+                )
+                profile, mode = ("compatible", "symbolic") if args.verify else (args.profile, args.mode)
+                diagnose(args, root, size, profile, mode, seeded=True)
+    for (profile, mode), projects in coverage.items():
+        print_coverage(profile, mode, projects)
+    if failures:
+        raise SystemExit("\n".join(failures))
+    if args.update:
+        with tempfile.TemporaryDirectory(dir=GOLDEN.parent) as tmp:
+            updated = pathlib.Path(tmp) / GOLDEN.name
+            updated.write_text(json.dumps(golden, indent=2) + "\n", encoding="utf-8")
+            updated.replace(GOLDEN)
+
+
+if __name__ == "__main__":
+    main()

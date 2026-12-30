@@ -3,15 +3,9 @@
     "sha256": "02e9f0012c012ba6d6101cbf2fd9a795d4018516f5aca6acbba15ed7ce2b7e35",
     "symbolic": {
       "compatible": {
-        "TFCK_COUNT": 82,
-        "TFCK_DYNAMIC": 7,
-        "TFCK_KEYS": 2,
         "TFCK_SCHEMA": 84
       },
       "strict": {
-        "TFCK_COUNT": 82,
-        "TFCK_DYNAMIC": 7,
-        "TFCK_KEYS": 2,
         "TFCK_NULL_META": 1,
         "TFCK_NULL_USE": 28,
         "TFCK_SCHEMA": 84
@@ -31,16 +25,10 @@
     "symbolic": {
       "compatible": {
         "TFCK_CONDITION": 2,
-        "TFCK_COUNT": 2,
-        "TFCK_DYNAMIC": 1,
-        "TFCK_KEYS": 3,
         "TFCK_SCHEMA": 5
       },
       "strict": {
         "TFCK_CONDITION": 2,
-        "TFCK_COUNT": 2,
-        "TFCK_DYNAMIC": 1,
-        "TFCK_KEYS": 3,
         "TFCK_NULL_USE": 6,
         "TFCK_SCHEMA": 5
       }
@@ -59,16 +47,14 @@
     "symbolic": {
       "compatible": {
         "TFCK_CONDITION": 1,
-        "TFCK_COUNT": 2,
-        "TFCK_DYNAMIC": 8,
-        "TFCK_KEYS": 4,
+        "TFCK_DYNAMIC": 3,
+        "TFCK_KEYS": 1,
         "TFCK_SCHEMA": 8
       },
       "strict": {
         "TFCK_CONDITION": 1,
-        "TFCK_COUNT": 2,
-        "TFCK_DYNAMIC": 8,
-        "TFCK_KEYS": 4,
+        "TFCK_DYNAMIC": 3,
+        "TFCK_KEYS": 1,
         "TFCK_NULL_USE": 8,
         "TFCK_SCHEMA": 8
       }
@@ -76,14 +62,12 @@
     "concrete": {
       "compatible": {
         "TFCK_CONDITION": 1,
-        "TFCK_DYNAMIC": 2,
         "TFCK_KEYS": 1,
         "TFCK_REQUIRED": 3,
         "TFCK_SCHEMA": 2
       },
       "strict": {
         "TFCK_CONDITION": 1,
-        "TFCK_DYNAMIC": 2,
         "TFCK_KEYS": 1,
         "TFCK_REQUIRED": 3,
         "TFCK_SCHEMA": 2

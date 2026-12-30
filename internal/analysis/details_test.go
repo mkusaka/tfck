@@ -12,6 +12,7 @@ variable "enabled" { type = bool }
 locals { config = {name="sample", port=42} }
 module "worker" { source = "./child" }
 resource "sample_item" "worker" {}
+data "sample_item" "worker" {}
 `)
 	o.Files["child/main.tf"] = []byte(`output "name" { value = "sample" }`)
 	for _, tc := range []struct {
@@ -26,10 +27,12 @@ resource "sample_item" "worker" {}
 		{"{for item in var.items : item.naem => item.name}", "Unsupported attribute", "name", "name", "", true},
 		{`[for item in var.items : item.name if item.naem != ""]`, "Unsupported attribute", "name", "name", "", true},
 		{"local.config.unrelated", "Unsupported attribute", "", "name, port", "", false},
-		{"try(var.settigns, null)", "Undeclared reference", "var.settings", "", "", false},
-		{"local.confg", "Undeclared reference", "local.config", "", "", false},
-		{"module.workre", "Undeclared reference", "module.worker", "", "", false},
-		{"sample_item.workre.id", "Undeclared reference", "sample_item.worker", "", "", false},
+		{"try(var.settigns, null)", "Undeclared reference", "settings", "", "", false},
+		{"local.confg", "Undeclared reference", "config", "", "", false},
+		{"module.workre", "Undeclared reference", "worker", "", "", false},
+		{"sample_item.workre.id", "Undeclared reference", "worker", "", "", false},
+		{"data.sample_item.workre.id", "Undeclared reference", "worker", "", "", false},
+		{"data.sample_itm.worker.id", "Undeclared reference", "data.sample_item.worker", "", "", false},
 		{"sample_itm.worker.id", "Undeclared reference", "sample_item.worker", "", "", false},
 		{"length(local.config.port)", "Error in function call", "", "string, list, tuple, set, map or object", "number", false},
 		{"upper(local.config)", "Invalid function argument", "", "string", "object({name=string, port=number})", false},

@@ -71,6 +71,8 @@ The candidate job runs independently of the main CI, compatibility and proof che
 - Record the source commit, exact Go version, candidate workflow run and test evidence.
 - Run two clean builds with the same toolchain and compare SHA256SUMS.
 - Verify the checksum before extracting. Run the CLI and editor smoke tests on each supported platform. Cross-compilation alone does not test execution.
+- Run the CLI acceptance tables with `go test ./cmd/tfck -run '^TestAcceptance'` and confirm both pass.
+- Review what remains unchecked in the [public module trials](trials.md) with the matching AWS and Google providers attached. Confirm all three modules report zero symbolic errors with and without providers.
 - Inspect binaries, archives and diagnostics for unexpected paths and values.
 - Keep previous verified artifacts available for rollback. If a candidate fails, fix the source and rebuild from a new commit.
 

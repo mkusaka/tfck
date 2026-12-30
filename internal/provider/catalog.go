@@ -166,7 +166,7 @@ func (c Constraint) checkGroup(name string, attrs map[string]cty.Value, ds *diag
 		bad, maybe = cardinality(known, upper, c.Kind == "exactly_one_of")
 	}
 	if bad {
-		ds.fail("TFCK-V007", name, "Provider argument combination violates "+c.Kind+".", Details{Expected: c.expectation(name), Actual: Display(attrs[name])})
+		ds.fail("TFCK-V007", name, "Provider argument combination violates "+c.Kind+".", Details{Expected: c.Expectation(name), Actual: Display(attrs[name])})
 	} else if maybe {
 		ds.deferCheck(name)
 	}
@@ -206,11 +206,12 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 		valid = slices.Contains(c.Values, x.AsString())
 	}
 	if !valid {
-		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".", Details{Expected: c.expectation(name), Actual: Display(v)})
+		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".", Details{Expected: c.Expectation(name), Actual: Display(v)})
 	}
 }
 
-func (c Constraint) expectation(name string) string {
+// Expectation describes the constraint on the named argument.
+func (c Constraint) Expectation(name string) string {
 	switch c.Kind {
 	case "integer_range":
 		return fmt.Sprintf("integer between %d and %d", c.Min, c.Max)

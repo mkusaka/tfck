@@ -18,7 +18,7 @@ go build -trimpath -o tfck ./cmd/tfck
 ./tfck explain 'local.queues["worker"].seconds' --root examples/queues --var-file sample.inputs
 ```
 
-The queue example deliberately allows integer delays up to 1200 while the illustrative catalog caps them at 900. With no inputs the range mismatch is possible. Add `--var-file sample.inputs` to the first command to see the failing input and related expressions. Fixtures are synthetic. They are not an authoritative AWS ruleset.
+The queue example deliberately allows integer delays up to 1200 while the illustrative catalog caps them at 900. With no inputs the range mismatch is possible. A live provider can also reject the 1200 endpoint without the catalog. Add `--var-file sample.inputs` to the first command to see the failing input and related expressions. Fixtures are synthetic. They are not an authoritative AWS ruleset.
 
 ## Commands
 
@@ -31,11 +31,13 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
 | `lsp` | Start the language server over standard input/output |
 
-Symbolic mode keeps variables unknown even with defaults. Concrete mode reads defaults, terraform.tfvars, terraform.tfvars.json, auto variable files in filename order and repeated explicit variable files in argument order. An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` for extra literal and conversion diagnostics.
+Symbolic mode keeps variables unknown even with defaults. Concrete mode reads defaults, terraform.tfvars, terraform.tfvars.json, auto variable files in filename order and repeated explicit variable files in argument order. An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions.
 
 The [JSON contract](docs/diagnostics.schema.json) uses relative filenames, 1-based Unicode code point columns and exclusive ends. Diagnostics have stable IDs for identical inputs. Exit status 2 means invocation or processing failure, 1 means errors, 3 means unresolved checks with `--require-complete`, and 0 means no blocking diagnostics. Use `--fail-on warning` to block on review findings as well. Inspect deferred counts even on success. Findings can include the offending value, the expected contract, a suggested replacement and the provider message. SARIF puts these details in result properties. Values marked sensitive or ephemeral are omitted. RPC findings also omit both the value and provider message if any configuration value is marked or a non-null schema-sensitive or write-only input is supplied. Source snippets are omitted; relative filenames, declaration identifiers and valid identifiers in unmarked object types can be visible. Treat reports as project data.
 
-An optional schema snapshot comes from `terraform providers schema -json` in an already initialized, trusted environment. Use `--provider-validation rpc --provider-bin FILE` only for a trusted local executable. This executes third-party code with process permissions. `--offline` rejects execution. No automatic installs. See [provider limits](internal/provider/README.md).
+An optional schema snapshot comes from `terraform providers schema -json` in an already initialized, trusted environment. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
+
+`tfck diagnose DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin FILE` to select trusted executables explicitly instead of discovery. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. See [provider limits](internal/provider/README.md).
 
 ## Engineering
 

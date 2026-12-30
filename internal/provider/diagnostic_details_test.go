@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -13,8 +14,12 @@ func TestRPCDetailsVisibility(t *testing.T) {
 		"key": {AttributeType: cty.String, Sensitive: true}, "token": {AttributeType: cty.String, WriteOnly: true}, "public": {AttributeType: cty.String},
 	}}
 	for _, mode := range []tfjson.SchemaNestingMode{"single", "list", "set", "map"} {
+		var maxItems uint64
+		if mode == "set" {
+			maxItems = 1
+		}
 		b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{
-			"nested": {NestingMode: mode, Block: child},
+			"nested": {NestingMode: mode, Block: child, MaxItems: maxItems},
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -39,13 +44,60 @@ func TestRPCDetailsVisibility(t *testing.T) {
 			case "map":
 				nested = cty.ObjectVal(map[string]cty.Value{"entry": obj})
 			}
-			var ds diagnostics
 			attrs := map[string]cty.Value{"nested": nested}
-			config := b.normalize("", attrs, &ds, true)
-			if len(ds) > 0 || rpcDetailsAllowed(config, attrs) != tc.show {
-				t.Fatalf("%s.%s: incorrect RPC visibility (%v)", mode, tc.field, ds)
+			var calls int
+			b.rpc = func(_ context.Context, _ string, config cty.Value, _ cty.Type, show bool) []Diagnostic {
+				calls++
+				if show != tc.show || config.ContainsMarked() {
+					t.Fatalf("%s.%s: incorrect RPC visibility", mode, tc.field)
+				}
+				return nil
+			}
+			item := BlockInstance{Value: obj}
+			if mode == "map" {
+				item.Label = cty.StringVal("entry")
+			}
+			if ds := b.validate(t.Context(), "example", attrs, nil); len(ds) > 0 {
+				t.Fatal(ds)
+			}
+			if ds := b.validate(t.Context(), "example", attrs, NestedBlocks{"nested": {Instances: []BlockInstance{item}}}); len(ds) > 0 || calls != 2 {
+				t.Fatalf("%s.%s: RPC not dispatched (%v)", mode, tc.field, ds)
 			}
 		}
+	}
+}
+
+func TestRPCDetailsForDroppedNestedInputs(t *testing.T) {
+	child := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+		"key": {AttributeType: cty.String, Sensitive: true},
+	}}
+	b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{
+		"single":  {NestingMode: "single", Block: child},
+		"labeled": {NestingMode: "map", Block: child},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	b.rpc = func(_ context.Context, _ string, config cty.Value, _ cty.Type, show bool) []Diagnostic {
+		calls++
+		if show || config.ContainsMarked() {
+			t.Fatal("discarded input let RPC details through")
+		}
+		return nil
+	}
+	blocks := NestedBlocks{
+		"single": {UnknownCount: true, Instances: []BlockInstance{
+			{Value: cty.EmptyObjectVal},
+			{Value: cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("private")}), Sample: true},
+		}},
+		"labeled": {Instances: []BlockInstance{{Value: cty.EmptyObjectVal, Label: cty.StringVal("private").Mark("sensitive")}}},
+	}
+	for name, group := range blocks {
+		b.validate(t.Context(), "example", map[string]cty.Value{name: cty.DynamicVal}, NestedBlocks{name: group})
+	}
+	if calls != len(blocks) {
+		t.Fatal("RPC not dispatched")
 	}
 }
 
