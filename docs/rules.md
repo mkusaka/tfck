@@ -4,12 +4,14 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 ## Comparing input validation with provider constraints
 
-A catalog can declare an inclusive integer range or allowed string values for a resource argument. tfck follows direct variable assignments and supported projections of `each.value` from a map of objects. For the latter, it recognizes an unfiltered `alltrue([for item in values(var.items) : ...])` validation or a comprehension over the map itself.
+tfck can compare input validation with a catalog, a live provider, or both. A catalog can declare an inclusive integer range or allowed string values for a resource argument. tfck follows direct variable assignments and supported projections of `each.value` from a map of objects. For the latter, it recognizes an unfiltered `alltrue([for item in values(var.items) : ...])` validation or a comprehension over the map itself.
 
 - **TFCK_RANGE** reports an explicit integer endpoint beyond the provider's range. For example, `var.delay >= 0 && var.delay <= 1200` allows values above a provider maximum of 900. Adding another validation with `var.delay < 901` closes this gap. Integer guards such as `floor(var.delay) == var.delay` are supported.
 - **TFCK_ENUM** reports a string explicitly allowed by a validation and excluded by the provider enumeration. Supported forms include `contains(["small","large"],var.size)` and equality alternatives joined with `||`.
 
-These checks intersect supported validations for the same input. They skip impossible intersections, missing endpoints, unsupported conditions, explicit inputs, child modules and concrete mode. They compare integer witnesses only. Fractional values and general logical implications are outside their scope. The warning points to the validation and links the provider assignment as related evidence.
+These checks intersect supported validations for the same input. They skip impossible intersections, missing endpoints, unsupported conditions, explicit inputs, sensitive or ephemeral inputs, child modules and concrete mode. Fractional bounds and general logical implications are outside their scope. The warning points to the validation and links the provider assignment as related evidence.
+
+With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when the provider reports an error on that exact argument and the baseline had no error there. The warning shows the rejected value and, when available, the matching catalog constraint. A catalog and RPC rejection of the same witness produce one warning. Each resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
 
 ## Redundant fallbacks
 
