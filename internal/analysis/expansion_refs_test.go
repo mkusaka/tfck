@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/mkusaka/tfck/internal/provider"
@@ -51,6 +52,8 @@ func TestExpansionChecks(t *testing.T) {
 		{"fractional arm", "count = var.create ? 1 : 0.5", "TFCK_COUNT"},
 		{"negative arm", "count = var.create ? 1 : -1", "TFCK_COUNT"},
 		{"apply-dependent count guard", `count = local.derived == "" ? 1 : 0`, "TFCK_APPLY_KEYS"},
+		{"apply-dependent unproven count", `count = local.derived == "" ? var.n : 0`, "TFCK_APPLY_KEYS TFCK_COUNT"},
+		{"ambiguous and apply-dependent count", `count = local.derived == data.sample.remote.name ? 1 : 0`, "TFCK_COUNT"},
 		{"data-dependent count guard", `count = data.sample.remote.name == "" ? 1 : 0`, "TFCK_COUNT"},
 		{"configured count guard", `count = aws_sqs_queue.app[0].name == "" ? 1 : 0`, ""},
 		{"count ignores splat values", "count = length(aws_sqs_queue.app[*].arn)", ""},
@@ -60,7 +63,9 @@ func TestExpansionChecks(t *testing.T) {
 		{"resource splat", "for_each = toset(aws_sqs_queue.app[*].arn)", "TFCK_APPLY_KEYS"},
 		{"singleton splat", "for_each = toset(aws_sqs_queue.singleton[*].arn)", "TFCK_APPLY_KEYS"},
 		{"resource alias", "for_each = toset([local.derived])", "TFCK_APPLY_KEYS"},
-		{"computed map key", `for_each = { (local.derived) = "value" }`, "TFCK_APPLY_KEYS"},
+		{"apply-dependent unproven keys", `for_each = local.derived == "" ? var.uncertain : var.items`, "TFCK_APPLY_KEYS TFCK_KEYS"},
+		{"ambiguous and apply-dependent keys", "for_each = toset([local.derived, data.sample.remote.name])", "TFCK_KEYS"},
+		{"computed map key", `for_each = { (local.derived) = "value" }`, "TFCK_APPLY_KEYS TFCK_KEYS"},
 		{"value only", "for_each = { app = local.derived }", ""},
 		{"chaining", "for_each = aws_sqs_queue.origin", ""},
 		{"projecting keys", "for_each = toset([for k, v in aws_sqs_queue.origin : k])", ""},
@@ -164,21 +169,25 @@ func assertExpansionDiagnostic(t *testing.T, r Report, address, code string) {
 	if r.Errors != 0 {
 		t.Fatalf("unexpected errors: %+v", r.Diagnostics)
 	}
-	severity, certainty := "deferred", "unknown"
-	if code == "TFCK_APPLY_KEYS" {
-		severity, certainty = "warning", "possible"
+	want := map[string]bool{}
+	for _, code := range strings.Fields(code) {
+		want[code] = true
 	}
 	for _, d := range r.Diagnostics {
 		if d.Address != address {
 			continue
 		}
-		if d.Code != code || d.Severity != severity || d.Certainty != certainty {
+		severity, certainty := "deferred", "unknown"
+		if d.Code == "TFCK_APPLY_KEYS" || d.Code == "TFCK_NULL_META" {
+			severity, certainty = "warning", "possible"
+		}
+		if !want[d.Code] || d.Severity != severity || d.Certainty != certainty {
 			t.Errorf("%s: unexpected diagnostic %+v (want %q)", address, d, code)
 		} else {
-			code = ""
+			delete(want, d.Code)
 		}
 	}
-	if code != "" {
+	for code := range want {
 		t.Errorf("%s: missing %s; got %+v", address, code, r.Diagnostics)
 	}
 }

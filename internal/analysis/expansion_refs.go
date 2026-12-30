@@ -6,15 +6,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
-)
-
-type expansionDependency int
-
-const (
-	expansionPlan expansionDependency = iota
-	expansionApply
-	expansionUnknown // Ambiguity takes precedence over an apply dependency.
 )
 
 // Bound expression and reference work, including cycles and repeated aliases.
@@ -338,7 +331,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	if root == "path" || root == "terraform" {
 		return expansionPlan
 	}
-	if len(tr) < 2 || root == "data" {
+	if len(tr) < 2 || root == "data" || root == "ephemeral" {
 		return expansionUnknown
 	}
 	name := traversalName(tr[1])
@@ -351,7 +344,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	case "var":
 		if m.parent != nil {
 			if arg, ok := m.inputs[name]; ok {
-				return w.expr(m.parent, arg.expr, tail, keys, nil)
+				return w.expr(m.parent, arg.expr, tail, keys, w.iteration(m.parent, attributes(m.caller.block.Body)))
 			}
 		}
 		return expansionPlan
@@ -370,6 +363,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	if meta == nil {
 		meta = attrs["count"]
 	}
+	var index cty.Value
 	if meta != nil {
 		dep = w.expr(m, meta.Expr, nil, meta == attrs["for_each"], nil)
 		if len(tail) == 0 && keys {
@@ -378,9 +372,11 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 		if len(tail) == 0 {
 			return expansionUnknown
 		}
-		if _, ok := tail[0].(hcl.TraverseIndex); !ok {
+		ix, ok := tail[0].(hcl.TraverseIndex)
+		if !ok {
 			return expansionUnknown
 		}
+		index = ix.Key
 		tail = tail[1:]
 	} else if len(tail) > 0 && autoSplat(tail[0]) {
 		tail = tail[1:]
@@ -393,39 +389,42 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	}
 	field := traversalName(tail[0])
 	if root == "module" {
-		if child := m.children[name]; child != nil {
-			if out := child.items["output."+field]; out != nil && !out.invalid {
-				if a := attributes(out.block.Body)["value"]; a != nil {
-					return max(dep, w.expr(child, a.Expr, tail[1:], keys, nil))
-				}
+		call := m.calls[name]
+		if call == nil || len(call.instances) == 0 {
+			return expansionUnknown
+		}
+		children, shape := call.instances, call.shape
+		if index != cty.NilVal && index.IsKnown() && shape.IsKnown() {
+			slot, ds := hcl.Index(shape, index, nil)
+			if ds.HasErrors() || slot.Type() != cty.Number {
+				return expansionUnknown
+			}
+			i, _ := slot.AsBigFloat().Int64()
+			children = children[i : i+1]
+		}
+		for _, child := range children {
+			out := child.items["output."+field]
+			if out == nil || out.invalid || out.active {
+				return expansionUnknown
+			}
+			a := attributes(out.block.Body)["value"]
+			if a == nil {
+				return expansionUnknown
+			}
+			dep = max(dep, w.expr(child, a.Expr, tail[1:], keys, nil))
+			if dep == expansionUnknown {
+				break
 			}
 		}
+		return dep
 	} else if d.block.Type == "resource" && field != "" {
 		if a := attrs[field]; a != nil {
-			var inner expansionScope
-			if meta != nil {
-				inner = expansionScope{}
-				if meta == attrs["for_each"] {
-					inner["each"] = func(p hcl.Traversal, keys bool) expansionDependency {
-						if len(p) > 0 {
-							switch traversalName(p[0]) {
-							case "key":
-								return dep
-							case "value":
-								return w.expr(m, meta.Expr, elementPath(p[1:]), keys, nil)
-							}
-						}
-						return expansionUnknown
-					}
-				} else {
-					inner["count"] = func(hcl.Traversal, bool) expansionDependency { return dep }
-				}
-			}
-			return max(dep, w.expr(m, a.Expr, tail[1:], keys, inner))
+			return max(dep, w.expr(m, a.Expr, tail[1:], keys, w.iteration(m, attrs)))
 		}
-		if m.Provider.Computed(root, field) {
+		resource := provider.ResourceKey(m.resourceProvider(root, attrs["provider"]), root)
+		if m.Provider.Computed(resource, field) {
 			if keys && len(tail) == 1 {
-				t := m.Provider.Type(root).AttributeType(field)
+				t := m.Provider.Type(resource).AttributeType(field)
 				if t.IsObjectType() || t.IsTupleType() {
 					return dep
 				}
@@ -434,6 +433,63 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 		}
 	}
 	return expansionUnknown
+}
+
+func (w *expansionWalk) iteration(m *module, attrs hcl.Attributes) expansionScope {
+	if a := attrs["for_each"]; a != nil {
+		return expansionScope{"each": func(path hcl.Traversal, keys bool) expansionDependency {
+			if len(path) > 0 {
+				switch traversalName(path[0]) {
+				case "key":
+					return w.expr(m, a.Expr, nil, true, nil)
+				case "value":
+					return w.expr(m, a.Expr, elementPath(path[1:]), keys, nil)
+				}
+			}
+			return expansionUnknown
+		}}
+	}
+	if a := attrs["count"]; a != nil {
+		return expansionScope{"count": func(hcl.Traversal, bool) expansionDependency {
+			return w.expr(m, a.Expr, nil, false, nil)
+		}}
+	}
+	return nil
+}
+
+// Recognize projections of collection keys even when cty cannot represent
+// non-null elements in a collection of unknown size.
+func expansionNonNullElements(m *module, e hcl.Expression, depth int) bool {
+	if depth > 24 {
+		return false
+	}
+	switch x := unparen(e).(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		if path := attrPath(x); strings.HasPrefix(path, "local.") {
+			if d := m.items[path]; d != nil && d.done && !d.invalid {
+				return expansionNonNullElements(m, d.expr, depth+1)
+			}
+		}
+	case *hclsyntax.FunctionCallExpr:
+		if !x.ExpandFinal && len(x.Args) == 1 {
+			switch strings.TrimPrefix(x.Name, "core::") {
+			case "keys":
+				return true
+			case "toset", "tolist":
+				return expansionNonNullElements(m, x.Args[0], depth+1)
+			}
+		}
+	case *hclsyntax.ForExpr:
+		tr, ok := unparen(x.ValExpr).(*hclsyntax.ScopeTraversalExpr)
+		if x.KeyExpr == nil && x.KeyVar != "" && ok && len(tr.Traversal) == 1 && tr.Traversal.RootName() == x.KeyVar && x.KeyVar != x.ValVar {
+			t := m.exactType(x.CollExpr, nil, 0)
+			if d := m.items[attrPath(x.CollExpr)]; d != nil && d.done && !d.invalid {
+				t = d.val.Type()
+			}
+			return t.IsMapType() || t.IsListType() || t.IsObjectType() || t.IsTupleType()
+		}
+	}
+	return false
 }
 
 func (m *module) applyKeys(message string, r hcl.Range) {

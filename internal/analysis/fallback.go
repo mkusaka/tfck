@@ -2,9 +2,9 @@ package analysis
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
-	"github.com/agext/levenshtein"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -196,13 +196,8 @@ func (w *fallbackWalker) hiddenAttribute(t cty.Type, key string, r hcl.Range) bo
 }
 
 func attributeDetails(t cty.Type, key string) provider.Details {
-	d := provider.Details{Actual: key}
-	best := 3
-	for _, name := range sorted(t.AttributeTypes()) {
-		if distance := levenshtein.Distance(key, name, nil); distance < best {
-			best, d.Suggestion = distance, name
-		}
-	}
+	d := provider.Names(key, maps.Keys(t.AttributeTypes()))
+	d.Actual = key
 	return d
 }
 

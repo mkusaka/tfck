@@ -52,7 +52,11 @@ Each archive contains the project [MIT license](../LICENSE), README, executable 
 
 The script queries production imports of `./cmd/tfck` on all six targets, even for a single-target build. It sorts and deduplicates module identities and uses versioned replacement sources, including `github.com/magodo/terraform-json`. Local replacements stop packaging. For each dependency the script labels and includes the contents of module-root `LICENSE*`, `LICENCE*`, `COPYING*`, `NOTICE*` and `PATENTS*` files. A missing license or an empty matching file fails the build.
 
-To retrieve an exact dependency source, use `go mod download module@version` with the name and version in the notices. Review the module checksums against [go.sum](../go.sum) at the candidate revision and inspect any package-specific redistribution terms before publication. Run `go version -m` on the executable to inspect the target's build settings and linked modules. The notice inventory covers the union of all target dependencies.
+The current inventory covers 31 external runtime modules and includes 40 license and notice files. To retrieve an exact dependency source, use `go mod download module@version` with the name and version in the notices. Review the module checksums against [go.sum](../go.sum) at the candidate revision and inspect any package-specific redistribution terms before publication. Run `go version -m` on the executable to inspect the target's build settings and linked modules. The notice inventory covers the union of all target dependencies.
+
+## Dependency maintenance
+
+Dependabot proposes weekly grouped updates for Go modules and GitHub Actions. Review Go updates with `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` before and after, and rerun the Terraform 1.15.0 differential and provider integration. Workflow actions use full commit SHAs with version comments; `pinact run -u` refreshes those pins without changing the Terraform oracle version.
 
 ## Compatibility and evidence
 
@@ -71,14 +75,14 @@ The candidate job runs independently of the main CI, compatibility and proof che
 - Record the source commit, exact Go version, candidate workflow run and test evidence.
 - Run two clean builds with the same toolchain and compare SHA256SUMS.
 - Verify the checksum before extracting. Run the CLI and editor smoke tests on each supported platform. Cross-compilation alone does not test execution.
-- Run the CLI acceptance tables with `TFCK_ACCEPT_NEXT=1 go test ./cmd/tfck -run '^TestAcceptance'` and confirm both pass.
+- Run the CLI acceptance tables with `go test ./cmd/tfck -run '^TestAcceptance'` and confirm both pass.
 - Review what remains unchecked in the [public module trials](trials.md) with the matching AWS and Google providers attached. Confirm all three modules report zero symbolic errors with and without providers.
 - Inspect binaries, archives and diagnostics for unexpected paths and values.
 - Keep previous verified artifacts available for rollback. If a candidate fails, fix the source and rebuild from a new commit.
 
 ## Development verification
 
-Two standalone Linux amd64 builds using Go 1.27.5 with `-gcflags=all=-dwarf=false` produced byte-identical archives and checksum manifests. The checksum verified before extraction. The README and project LICENSE matched the checkout byte for byte. Inspection of all six dependency sets confirmed the notices included 35 files from 27 external runtime modules, including the secondary libyaml license, plus the bundled writer attribution. No build workspace prefix appeared in the archived files. An isolated fixture with a local module replacement failed before packaging.
+Two standalone Linux amd64 builds using Go 1.27.5 with `-gcflags=all=-dwarf=false` produced byte-identical archives and checksum manifests. The checksum verified before extraction. The README and project LICENSE matched the checkout byte for byte. Inspection of all six dependency sets confirmed the notices included the module licenses, the secondary libyaml license and the bundled writer attribution. No build workspace prefix appeared in the archived files. An isolated fixture with a local module replacement failed before packaging.
 
 The extracted executable passed both JSON schema checks, the stdio editor tests and the Terraform 1.15.0 nullability differential. These local checks cover one target. The workflow separately compares two complete builds and tests selected native platforms. Record its actual results for the exact commit before shipping.
 

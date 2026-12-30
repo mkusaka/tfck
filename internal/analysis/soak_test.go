@@ -37,6 +37,17 @@ output "value" { value = module.inner.value }
 	if r := check(t, opt); r.Errors != 1 {
 		t.Fatal(r.Diagnostics)
 	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(opt.Root, "outer/inner/link.txt")); err != nil {
+		t.Skip("Symlinks unavailable")
+	}
+	opt.Files["outer/inner/main.tf"] = []byte(`output "value" { value = file("${path.module}/link.txt") }`)
+	if r := check(t, opt); r.Errors != 0 || r.Answer.Known {
+		t.Fatal(r.Diagnostics, r.Answer)
+	}
 }
 
 func TestCheckDataSourceIsLocallyVisible(t *testing.T) {
@@ -65,20 +76,34 @@ check "probe" {
 }
 
 func TestEphemeralResourceDeclaresOpaqueMarkedResult(t *testing.T) {
-	opt := snapshot(t, `ephemeral "example_token" "item" {
+	const source = `ephemeral "sample_item" "item" {
  count = 1
 }
-locals { result = ephemeral.example_token.item[0].value }
-`)
+locals { result = ephemeral.sample_item.item[0].preview }
+`
+	opt := snapshot(t, source)
+	path := filepath.Join(opt.Root, "schema.json")
+	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/sample":`+selectionPreview+`}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	opt.Provider, err = provider.Load(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	opt.Query = "local.result"
 	for _, strict := range []bool{false, true} {
 		opt.Strict = strict
 		r := check(t, opt)
-		if r.Errors != 0 || !r.Answer.Sensitive || r.Answer.Known || r.Deferred != 1 {
+		if r.Errors != 0 || !r.Answer.Sensitive || r.Answer.Known || r.Deferred != 0 {
 			t.Fatal(r.Diagnostics, r.Answer)
 		}
 	}
-	opt.Files["main.tf"] = []byte(`locals { result = try(ephemeral.example_token.missing.value, null) }`)
+	opt.Files["main.tf"] = []byte(strings.Replace(source, "count = 1", "count = 1\n unsupported = true", 1))
+	if r := check(t, opt); r.Errors != 1 || r.Diagnostics[0].Code != "TFCK-V001" {
+		t.Fatal(r.Diagnostics)
+	}
+	opt.Files["main.tf"] = []byte(`locals { result = try(ephemeral.sample_item.missing.preview, null) }`)
 	if r := check(t, opt); r.Errors != 1 || r.Diagnostics[0].Code != "TFCK_REFERENCE" {
 		t.Fatal(r.Diagnostics)
 	}
@@ -137,7 +162,7 @@ func TestNestedComputedAttributeCanBeRead(t *testing.T) {
 }
 output "id" { value = example_item.item.details[0].id }
 `)
-	const schema = `{"format_version":"1.0","provider_schemas":{"example":{"resource_schemas":{"example_item":{"block":{"block_types":{"details":{"nesting_mode":"list","block":{"attributes":{"name":{"type":"string","required":true},"id":{"type":"string","computed":true}}}}}}}}}}}`
+	const schema = `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"resource_schemas":{"example_item":{"block":{"block_types":{"details":{"nesting_mode":"list","block":{"attributes":{"name":{"type":"string","required":true},"id":{"type":"string","computed":true}}}}}}}}}}}`
 	path := filepath.Join(opt.Root, "schema.json")
 	if err := os.WriteFile(path, []byte(schema), 0600); err != nil {
 		t.Fatal(err)

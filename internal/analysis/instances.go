@@ -6,12 +6,14 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	a := attributes(b.Body)
+	m.dependsOn(a)
 	instance := 0
 	one := func(scope bindings) cty.Value {
 		if len(scope) > 0 {
@@ -35,22 +37,16 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		if b.Type == "module" {
-			args := map[string]input{}
-			for _, k := range sorted(a) {
-				switch k {
-				case "source", "version", "providers", "for_each", "count", "depends_on":
-					continue
-				}
-				e := a[k].Expr
-				args[k] = input{m.eval(e, scope), e.Range(), e}
+			call := m.calls[b.Labels[0]]
+			child := m.child(b, a, scope)
+			if child == nil {
+				call.unavailable = append(call.unavailable, scope)
+				return cty.DynamicVal
 			}
-			return m.child(b, a, args)
-		}
-		if b.Type == "ephemeral" {
-			m.checkStaticReferences(a, scope)
-			m.checkNestedReferences(b.Body, scope)
-			m.add("TFCK_SCOPE", "deferred", "Ephemeral resource validation unavailable", b.DefRange)
-			return cty.DynamicVal
+			index := len(call.instances)
+			call.instances = append(call.instances, child)
+			m.children = append(m.children, child)
+			return cty.NumberIntVal(int64(index))
 		}
 		return m.resource(key, b, a, scope, instance)
 	}
@@ -75,16 +71,25 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			if m.report.Errors == before {
 				dep = walk.expr(m, x.Expr, nil, false, nil)
 			}
-			switch {
-			case dep == expansionApply:
+			proven := dep != expansionUnknown && walk.count(m, x.Expr, v)
+			warn, deferred := countExpansionDecision(dep, proven)
+			if warn {
 				m.applyKeys("Count may depend on an attribute computed at apply", x.Range)
-			case dep != expansionPlan || !walk.count(m, x.Expr, v):
+			}
+			if deferred {
 				m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
 			}
+			m.current.virtual = true
 			m.possible++
 			sample := at(cty.UnknownVal(cty.Number).RefineNotNull())
 			m.possible--
-			return cty.UnknownVal(cty.List(sample.Type()))
+			result := cty.UnknownVal(cty.List(sample.Type()))
+			if lower, _ := v.Range().NumberLowerBound(); lower.IsKnown() {
+				if n, acc := lower.AsBigFloat().Int64(); acc == 0 && n > 0 && n <= int64(m.budget) {
+					result = result.Refine().CollectionLengthLowerBound(int(n)).NewValue()
+				}
+			}
+			return result
 		}
 		size, acc := v.AsBigFloat().Int64()
 		if acc != 0 || size < 0 {
@@ -153,6 +158,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if t.IsCollectionType() {
 			item = cty.UnknownVal(t.ElementType())
 		}
+		m.current.virtual = true
 		m.possible++
 		key := cty.UnknownVal(cty.String).RefineNotNull()
 		if t.IsSetType() {
@@ -160,11 +166,18 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		sample := at(key, item)
 		m.possible--
-		switch {
-		case dep == expansionApply:
+		stringSet := t.IsSetType() && t.ElementType() == cty.String
+		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
+		if warn {
 			m.applyKeys("Instance keys may depend on an attribute computed at apply", x.Range)
-		case dep != expansionPlan || t == cty.DynamicPseudoType || t.IsSetType() && t.ElementType() != cty.String:
+		}
+		if deferred {
 			m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
+		}
+		if m.Strict && !m.Concrete && dep == expansionPlan && stringSet && !nonNullSetKeys(v) && !expansionNonNullElements(m, x.Expr, 0) {
+			m.possible++
+			m.add("TFCK_NULL_META", "warning", "An input set may contain a null instance key", x.Expr.Range())
+			m.possible--
 		}
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
@@ -191,6 +204,19 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	return cty.ObjectVal(out)
 }
 
+func nonNullSetKeys(v cty.Value) bool {
+	if !v.IsKnown() {
+		return v.Range().LengthUpperBound() == 0
+	}
+	for it := v.ElementIterator(); it.Next(); {
+		key, _ := it.Element()
+		if !key.Range().DefinitelyNotNull() {
+			return false
+		}
+	}
+	return true
+}
+
 func dynamicIterator(name string, attrs hcl.Attributes) string {
 	if a := attrs["iterator"]; a != nil {
 		return hcl.ExprAsKeyword(a.Expr)
@@ -205,13 +231,16 @@ func iteratorScope(scope bindings, name string, value cty.Value) bindings {
 	return inner
 }
 
-func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
+func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.NestedBlocks {
 	native, ok := body.(*hclsyntax.Body)
 	if !ok {
-		return
+		return nil
 	}
-	grouped := map[string][]cty.Value{}
+	grouped := provider.NestedBlocks{}
 	for _, block := range native.Blocks {
+		if m.ctx.Err() != nil {
+			break
+		}
 		if block.Type == "lifecycle" {
 			m.conditions(block.Body, "precondition", scope)
 			continue
@@ -221,16 +250,23 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			m.add("TFCK_SCOPE", "deferred", "Provisioner or connection validation unavailable", block.DefRange())
 			continue
 		}
-		add := func(name string, b hcl.Body, scope bindings) {
+		add := func(name string, b hcl.Body, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
-			for k, a := range attributes(b) {
-				obj[k] = m.eval(a.Expr, scope)
+			attrs := attributes(b)
+			for _, k := range sorted(attrs) {
+				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
-			m.nested(b, scope, obj)
-			grouped[name] = append(grouped[name], cty.ObjectVal(obj))
+			children := m.nested(b, scope, obj)
+			group := grouped[name]
+			group.Instances = append(group.Instances, provider.BlockInstance{Value: cty.ObjectVal(obj), Children: children, Label: label, Sample: sample})
+			grouped[name] = group
 		}
 		if block.Type != "dynamic" {
-			add(block.Type, block.Body, scope)
+			label := cty.NilVal
+			if len(block.Labels) > 0 {
+				label = cty.StringVal(block.Labels[0])
+			}
+			add(block.Type, block.Body, scope, label, false)
 			continue
 		}
 		if len(block.Labels) != 1 {
@@ -251,57 +287,158 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) {
 			continue
 		}
 		coll, marks := m.eval(a.Expr, scope).Unmark()
-		if labels := attrs["labels"]; labels != nil {
-			m.checkReferenceExpr(labels.Expr, iteratorScope(scope, iter, cty.DynamicVal))
-		}
-		if !coll.IsKnown() || (!coll.IsNull() && coll.CanIterateElements() && coll.LengthInt() == 0) {
-			m.checkNestedBody(contents[0].Body, iteratorScope(scope, iter, cty.DynamicVal))
-		}
-		if !coll.IsKnown() {
-			vals[name] = cty.DynamicVal
-			m.add("TFCK_DYNAMIC", "deferred", "Unknown dynamic block count", a.Range)
-			continue
-		}
-		if coll.IsNull() || !coll.CanIterateElements() {
+		labels := attrs["labels"]
+		t := coll.Type()
+		if coll.IsNull() || t != cty.DynamicPseudoType && !coll.CanIterateElements() {
 			m.add("TFCK_DYNAMIC", "error", "Invalid dynamic collection", a.Range)
 			continue
 		}
-		for it := coll.ElementIterator(); it.Next(); {
+		at := func(key, value cty.Value, sample bool) {
+			if iter == "each" && m.current != nil {
+				// This iterator shadows the resource's own each.
+				outer := m.current.eachType
+				m.current.eachType = cty.NilType
+				defer func() { m.current.eachType = outer }()
+			}
+			item := cty.ObjectVal(bindings{"key": key, "value": value}).WithMarks(marks)
+			inner := iteratorScope(scope, iter, item)
+			label := cty.NilVal
+			if labels != nil {
+				v, vmarks := m.eval(labels.Expr, inner).Unmark()
+				label = cty.DynamicVal.WithMarks(vmarks)
+				if v.IsKnown() && !v.IsNull() && (v.Type().IsListType() || v.Type().IsTupleType()) {
+					switch v.LengthInt() {
+					case 0:
+						label = cty.NilVal
+					case 1:
+						if converted, err := convert.Convert(v.Index(cty.Zero), cty.String); err == nil {
+							label = converted.WithMarks(vmarks)
+						}
+					}
+				}
+			}
+			add(name, contents[0].Body, inner, label, sample)
+		}
+		unknownCount := func() {
+			group := grouped[name]
+			group.UnknownCount = true
+			grouped[name] = group
+		}
+		reserve := func() bool {
 			if m.ctx.Err() != nil {
-				return
+				unknownCount()
+				return false
 			}
 			m.budget--
 			if m.budget < 0 {
-				vals[name] = cty.DynamicVal
+				unknownCount()
 				m.add("TFCK_LIMIT", "deferred", "Dynamic expansion exceeds budget", a.Range)
-				break
+				return false
 			}
+			return true
+		}
+		empty := t.IsObjectType() && len(t.AttributeTypes()) == 0 || t.IsTupleType() && t.Length() == 0 || t.IsCollectionType() && coll.Range().LengthUpperBound() == 0
+		if !empty && (!coll.IsKnown() || t.IsSetType() && !coll.Length().IsKnown()) {
+			unknownCount()
+			key, value := dynamicElement(t)
+			if value.Type() == cty.DynamicPseudoType {
+				m.add("TFCK_DYNAMIC", "deferred", "Dynamic block element type is unknown", a.Range)
+			}
+			if reserve() {
+				m.possible++
+				at(key, value, true)
+				m.possible--
+			}
+			continue
+		}
+		if empty || coll.LengthInt() == 0 {
+			inner := iteratorScope(scope, iter, cty.DynamicVal)
+			if labels != nil {
+				m.checkReferenceExpr(labels.Expr, inner)
+			}
+			m.checkNestedBody(contents[0].Body, inner)
+			continue
+		}
+		for it := coll.ElementIterator(); it.Next() && reserve(); {
 			k, v := it.Element()
-			item := cty.ObjectVal(bindings{"key": k, "value": v}).WithMarks(marks)
-			inner := iteratorScope(scope, iter, item)
-			if iter == "each" && m.current != nil {
-				outer := m.current.eachType
-				m.current.eachType = cty.NilType
-				add(name, contents[0].Body, inner)
-				m.current.eachType = outer
-			} else {
-				add(name, contents[0].Body, inner)
+			at(k, v, false)
+		}
+	}
+	for name, group := range grouped {
+		vals[name] = nestedValue(group)
+	}
+	return grouped
+}
+
+func dynamicElement(t cty.Type) (key, value cty.Value) {
+	kt, vt := cty.String, cty.DynamicPseudoType
+	switch {
+	case t.IsCollectionType():
+		vt = t.ElementType()
+		if t.IsSetType() {
+			kt = vt
+		} else if t.IsListType() {
+			kt = cty.Number
+		}
+	case t.IsTupleType(), t.IsObjectType():
+		var types []cty.Type
+		if t.IsTupleType() {
+			kt = cty.Number
+			types = t.TupleElementTypes()
+		} else {
+			for _, ty := range t.AttributeTypes() {
+				types = append(types, ty)
 			}
 		}
+		if len(types) > 0 {
+			vt = types[0]
+			for _, ty := range types[1:] {
+				if !ty.Equals(vt) {
+					// Heterogeneous entries have no single safe representative type.
+					vt = cty.DynamicPseudoType
+					break
+				}
+			}
+		}
+	default:
+		kt = cty.DynamicPseudoType
 	}
-	for k, list := range grouped {
-		// An unknown sibling or truncated expansion makes the entire count unknown.
-		if existing := vals[k]; existing == cty.NilVal || existing.IsKnown() {
-			vals[k] = cty.TupleVal(list)
+	key = cty.UnknownVal(kt)
+	if !t.IsSetType() && kt != cty.DynamicPseudoType {
+		key = key.RefineNotNull()
+	}
+	return key, cty.UnknownVal(vt)
+}
+func nestedValue(group provider.BlockGroup) cty.Value {
+	if group.UnknownCount {
+		return cty.DynamicVal
+	}
+	items := make([]cty.Value, 0, len(group.Instances))
+	keyed := bindings{}
+	for _, item := range group.Instances {
+		if label := item.Label; label != cty.NilVal {
+			if !label.IsKnown() || label.IsNull() || label.IsMarked() {
+				return cty.DynamicVal.WithMarks(label.Marks())
+			}
+			keyed[label.AsString()] = item.Value
+		} else {
+			items = append(items, item.Value)
 		}
 	}
+	if len(keyed) != 0 {
+		return cty.ObjectVal(keyed)
+	}
+	return cty.TupleVal(items)
 }
+
 func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {
 	name := b.Labels[0]
-	if b.Type == "data" {
-		name = "data." + name
+	address := m.resourceProvider(name, attrs["provider"])
+	if b.Type != "resource" {
+		name = b.Type + "." + name
 	}
-	t := m.Provider.Type(name)
+	resource := provider.ResourceKey(address, name)
+	t := m.Provider.Type(resource)
 	vals := bindings{}
 	for _, k := range sorted(attrs) {
 		switch k {
@@ -316,7 +453,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		v := m.eval(a.Expr, scope)
 		m.checkResourceCoercion(t, k, a.Expr, v)
 		if m.Trace {
-			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps))
+			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(resource, k, v), a.Expr.Range(), sorted(m.current.deps))
 			node.Kind = "assignment"
 			node.Instance = instance
 			node.Virtual = m.possible > 0
@@ -324,12 +461,15 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		}
 		vals[k] = v
 	}
-	m.nested(b.Body, scope, vals)
+	nested := m.nested(b.Body, scope, vals)
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
 	}
-	diagnostics := m.Provider.Validate(m.ctx, name, vals)
-	m.checkValidation(name, attrs, vals, diagnostics)
+	var diagnostics []provider.Diagnostic
+	if address != "" {
+		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
+		m.checkValidation(resource, attrs, vals, nested, diagnostics)
+	}
 	for _, d := range diagnostics {
 		r := b.DefRange
 		var rel []hcl.Range
@@ -340,22 +480,36 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 				r = origin
 			}
 		}
-		m.ruleSource = name
+		m.ruleSource = resource
+		if d.Possible {
+			m.possible++
+		}
 		m.addDetails(d.Details, d.Code, d.Severity, d.Message, r, rel...)
+		if d.Possible {
+			m.possible--
+		}
 		m.ruleSource = ""
 	}
+	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
-				vals[k] = m.Provider.ResultValue(name, k, v)
+				vals[k] = m.Provider.ResultValue(resource, k, v)
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
-			vals[k] = m.Provider.MarkSensitive(name, k, vals[k])
+			vals[k] = m.Provider.MarkSensitive(resource, k, vals[k])
 		}
+		result = cty.ObjectVal(vals)
 	} else {
-		m.add("TFCK_SCHEMA", "deferred", "Provider schema unavailable", b.DefRange)
-		return cty.DynamicVal
+		message := "Provider schema unavailable"
+		if address != "" {
+			message += " for " + address
+		}
+		m.add("TFCK_SCHEMA", "deferred", message, b.DefRange)
 	}
-	return cty.ObjectVal(vals)
+	if b.Type == "ephemeral" {
+		result = result.Mark("ephemeral")
+	}
+	return result
 }

@@ -1,8 +1,11 @@
 package analysis
 
 import (
+	"strings"
+
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -21,36 +24,63 @@ func (m *module) checkStaticReferences(attrs hcl.Attributes, scope bindings) {
 
 func (m *module) checkReferenceExpr(expr hcl.Expression, scope bindings) {
 	for _, tr := range expr.Variables() {
-		if len(tr) < 2 {
+		if _, ok := scope[tr.RootName()]; ok {
 			continue
 		}
-		root := tr.RootName()
-		if _, ok := scope[root]; ok {
-			continue
-		}
-		attr, ok := tr[1].(hcl.TraverseAttr)
-		if !ok {
-			continue
-		}
-		key := root + "." + attr.Name
-		switch root {
-		case "data", "ephemeral":
-			if len(tr) < 3 {
-				continue
-			}
-			item, ok := tr[2].(hcl.TraverseAttr)
-			if !ok {
-				continue
-			}
-			key += "." + item.Name
-		case "var", "local", "module":
-		default:
-			continue
-		}
-		if m.items[key] == nil {
-			m.add("TFCK_REFERENCE", "error", "Undeclared reference. try and can cannot catch an undeclared name.", tr.SourceRange())
+		key := referenceKey(tr)
+		if _, scoped := scope[key]; !scoped && key != "" && m.items[key] == nil {
+			m.undeclared(key, tr.SourceRange())
 		}
 	}
+}
+
+func referenceKey(tr hcl.Traversal) string {
+	if len(tr) < 2 {
+		return ""
+	}
+	attr, ok := tr[1].(hcl.TraverseAttr)
+	if !ok {
+		return ""
+	}
+	root := tr.RootName()
+	key := root + "." + attr.Name
+	switch root {
+	case "path", "terraform", "count", "each", "self", "resource", "action", "list":
+		return ""
+	case "data", "ephemeral":
+		if len(tr) > 2 {
+			if item, ok := tr[2].(hcl.TraverseAttr); ok {
+				return key + "." + item.Name
+			}
+		}
+		return ""
+	}
+	return key
+}
+
+func (m *module) undeclared(key string, r hcl.Range) {
+	if safeAddress(key) != key {
+		m.add("TFCK_REFERENCE", "error", "Undeclared reference", r)
+		return
+	}
+	root, _, _ := strings.Cut(key, ".")
+	kind := "resource"
+	switch root {
+	case "var":
+		kind = "variable"
+	case "data", "ephemeral", "module", "local":
+		kind = root
+	}
+	var candidates []string
+	for candidate, d := range m.items {
+		if kind == "local" && d.block == nil || d.block != nil && d.block.Type == kind {
+			candidates = append(candidates, candidate)
+		}
+	}
+	suggestion := provider.Closest(key, candidates)
+	prefix := key[:strings.LastIndexByte(key, '.')+1]
+	details := provider.Details{Suggestion: strings.TrimPrefix(suggestion, prefix)}
+	m.addDetails(details, "TFCK_REFERENCE", "error", "Undeclared reference "+key+". try and can cannot catch an undeclared name.", r)
 }
 
 // Nested provider arguments can have names such as source or version, so

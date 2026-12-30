@@ -6,8 +6,18 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 - **TFCK_COUNT** is deferred if tfck cannot prove an unknown count is a non-negative integer, as with an unconstrained `var.n`. The proof handles non-negative integer literals, conditionals, `length`, `min` and `max`, local aliases, addition and multiplication.
 - **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown input maps or sets of strings and key-preserving projections need no deferral. Unknown map values do not determine instance keys.
-- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. Data sources, missing schema information and ambiguous dependencies stay deferred.
-- **TFCK_CONDITION** stays deferred when a condition cannot be decided.
+- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent for these expansion checks.
+- **TFCK_NULL_META** warns in strict symbolic mode about nullable inputs used directly for expansion or potentially null elements in a plan-known string set. A possibly null set element does not defer the key check. Concrete null keys still fail in both profiles.
+- **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
+- A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
+
+## Dynamic blocks
+
+When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
+
+## Repair details
+
+Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
 ## Comparing input validation with provider constraints
 
@@ -16,9 +26,9 @@ tfck can compare input validation with a catalog, a live provider, or both. A ca
 - **TFCK_RANGE** reports an explicit integer endpoint beyond the provider's range. For example, `var.delay >= 0 && var.delay <= 1200` allows values above a provider maximum of 900. Adding another validation with `var.delay < 901` closes this gap. Integer guards such as `floor(var.delay) == var.delay` are supported.
 - **TFCK_ENUM** reports a string explicitly allowed by a validation and excluded by the provider enumeration. Supported forms include `contains(["small","large"],var.size)` and equality alternatives joined with `||`.
 
-These checks intersect supported validations for the same input. They skip impossible intersections, missing endpoints, unsupported conditions, explicit inputs, sensitive or ephemeral inputs, child modules and concrete mode. Fractional bounds and general logical implications are outside their scope. The warning points to the validation and links the provider assignment as related evidence.
+These checks intersect supported validations for the same input. For an integer range, only an explicit lower endpoint below the provider minimum or an explicit upper endpoint above its maximum triggers a catalog warning. They skip impossible intersections, unsupported conditions, explicit inputs, sensitive or ephemeral inputs, child modules and concrete mode. Fractional bounds and general logical implications are outside their scope. The warning points to the validation and links the provider assignment as related evidence.
 
-With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when the provider reports an error on that exact argument and the baseline had no error there. The warning shows the rejected value and, when available, the matching catalog constraint. A catalog and RPC rejection of the same witness produce one warning. Each resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
+With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when it completes without cancellation and the provider reports an error on that exact argument that was not present in the completed baseline. The warning can show the rejected value, provider message and matching catalog constraint. RPC details follow the same privacy rules as other provider findings. A catalog and RPC rejection of the same witness produce one warning. Each provider source, resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
 
 ## Redundant fallbacks
 
@@ -79,6 +89,8 @@ The oracle also accepts `nullable` written as a convertible constant string. Wit
 
 ## Module call sites
 
+Reading an output pulls in the inputs and declarations that output uses. A caller can feed an independent output back into another input without creating a cycle. `count`, `for_each`, and `depends_on` apply to the whole call. tfck still reports **TFCK_CYCLE** for a circular value or ordering dependency and checks declarations that no output references.
+
 A successfully analyzed single module call exports its declared outputs as attributes. For a declared output named `owner`, a caller's `try(module.worker.owner, "unknown")` returns the output even when the value is null. Likewise, `can(module.worker.owner)` cannot distinguish a null output from a populated one. These warnings refer to the caller. Warnings for fallback logic in the child still refer to its own expressions.
 
 The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
@@ -87,7 +99,7 @@ Output existence and value precision are independent. For unknown input objects,
 
 ## Runtime-owned values
 
-Native calls to functions from an explicitly required provider produce unknown results and defer validation, including inside `try` and `can`. An `ephemeral` resource has an opaque, marked result; tfck checks its expansion and declaration references but does not open or validate the resource. Within a `check`, a scoped data source resolves to an unknown value only in that check. Provisioner and connection blocks are not provider arguments; tfck checks declaration references in them and defers the remaining validation.
+Native calls to functions from an explicitly required provider produce unknown results and defer validation, including inside `try` and `can`. Within a `check`, a scoped data source resolves to an unknown value only in that check. Provisioner and connection blocks are not provider arguments; tfck checks declaration references in them and defers the remaining validation.
 
 `lifecycle.ignore_changes` paths are relative to the resource. They are not declaration references, even when the resource expands to zero instances. Unquoted input type shorthands `list` and `map` mean `list(any)` and `map(any)`; quoted legacy type declarations in native HCL remain errors.
 
@@ -97,4 +109,6 @@ A configured nested block may not contain its computed output fields yet. When t
 
 - A failed single-input validation points to the actual assignment and links the condition. A condition using other inputs stays at the condition.
 - If a configured input disappears while editing, the editor emits `TFCK_INPUT_UNAVAILABLE` and preserves symbolic findings. The CLI returns exit 2 for a missing explicit input.
+- A resource, data source, or ephemeral resource uses the local name and optional alias from `provider`, or the name before the first underscore in its type. Each module maps local names through `required_providers` (otherwise `hashicorp/NAME`), and a module call can remap configurations with `providers`. Terraform's built-in provider is `terraform.io/builtin/terraform`.
+- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.

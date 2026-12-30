@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -47,8 +50,20 @@ func (r *Registry) loadCatalog(path string) error {
 	if decodeStrict(data, &doc) != nil || doc.Version != 1 || doc.validate() != nil {
 		return invalidCatalog
 	}
-	r.rules = doc.Resources
-	r.provenance = doc.Provenance
+	if len(doc.Provenance) == 0 {
+		r.rules = doc.Resources
+		return nil
+	}
+	r.rules = make(resources, len(doc.Resources))
+	r.provenance = make(map[string]source, len(doc.Provenance))
+	for name, src := range doc.Provenance {
+		src.Provider = SourceAddress(src.Provider)
+		if src.Provider == "" {
+			return invalidCatalog
+		}
+		key := ResourceKey(src.Provider, name)
+		r.rules[key], r.provenance[key] = doc.Resources[name], src
+	}
 	return nil
 }
 
@@ -121,9 +136,17 @@ func (doc catalog) validate() error {
 	return nil
 }
 
+func (r *Registry) catalogKey(resource string) string {
+	if len(r.provenance) > 0 {
+		return qualifiedResource(resource)
+	}
+	_, name := resourceParts(resource)
+	return name
+}
+
 // Constraints returns the read-only constraints on a provider argument.
 func (r *Registry) Constraints(resource, attribute string) []Constraint {
-	if rules := r.rules[resource][attribute]; rules != nil {
+	if rules := r.rules[r.catalogKey(resource)][attribute]; rules != nil {
 		return rules
 	}
 	return []Constraint{}
@@ -163,7 +186,7 @@ func (c Constraint) checkGroup(name string, attrs map[string]cty.Value, ds *diag
 		bad, maybe = cardinality(known, upper, c.Kind == "exactly_one_of")
 	}
 	if bad {
-		ds.fail("TFCK-V007", name, "Provider argument combination violates "+c.Kind+".")
+		ds.fail("TFCK-V007", name, "Provider argument combination violates "+c.Kind+".", Details{Expected: c.Expectation(name), Actual: Display(attrs[name])})
 	} else if maybe {
 		ds.deferCheck(name)
 	}
@@ -178,20 +201,20 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 	if v == cty.NilVal || v.IsNull() {
 		return
 	}
-	v, _ = v.Unmark()
 	ty := cty.String
 	if c.Kind == "integer_range" {
 		ty = cty.Number
 	}
 	x, err := convert.Convert(v, ty)
 	if err != nil {
-		mismatch(name, ty, ds)
+		mismatch(name, ty, v, ds)
 		return
 	}
 	if !x.IsKnown() {
 		ds.deferCheck(name)
 		return
 	}
+	x, _ = x.Unmark()
 	var valid bool
 	switch c.Kind {
 	case "integer_range":
@@ -203,6 +226,40 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 		valid = slices.Contains(c.Values, x.AsString())
 	}
 	if !valid {
-		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".")
+		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".", Details{Expected: c.Expectation(name), Actual: Display(v)})
 	}
+}
+
+// Expectation describes the constraint on the named argument.
+func (c Constraint) Expectation(name string) string {
+	switch c.Kind {
+	case "integer_range":
+		return fmt.Sprintf("integer between %d and %d", c.Min, c.Max)
+	case "regex":
+		return "string matching " + Display(cty.StringVal(c.Pattern))
+	case "enum":
+		values := make([]string, len(c.Values))
+		for i, v := range c.Values {
+			values[i] = Display(cty.StringVal(v))
+		}
+		return "one of " + strings.Join(values, ", ")
+	}
+	names := append([]string{name}, c.Fields...)
+	for i, field := range names {
+		if !hclsyntax.ValidIdentifier(field) {
+			names[i] = "<redacted>"
+		}
+	}
+	peers := strings.Join(names[1:], ", ")
+	switch c.Kind {
+	case "exactly_one_of":
+		return "exactly one of " + strings.Join(names, ", ")
+	case "at_least_one_of":
+		return "at least one of " + strings.Join(names, ", ")
+	case "conflicts_with":
+		return "do not set " + names[0] + " together with any of " + peers
+	case "required_with":
+		return "set " + names[0] + " when any of these are set: " + peers
+	}
+	return ""
 }

@@ -1,8 +1,6 @@
 package analysis
 
 import (
-	"fmt"
-	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -24,7 +22,7 @@ type scalarDomain struct {
 	choicesAt        hcl.Range
 }
 
-func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bindings, baseline []provider.Diagnostic) {
+func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic) {
 	if m.Concrete || m.parent != nil || m.ctx.Err() != nil {
 		return
 	}
@@ -41,7 +39,7 @@ func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bin
 			domain, via = m.checkBounds(a.Expr)
 		}
 		if domain.path != "" && domain.lower <= domain.upper {
-			m.compareDomain(domain, rules, resource, k, vals, baseline, live, append(via, a.Expr.Range())...)
+			m.compareDomain(domain, rules, resource, k, vals, nested, baseline, live, append(via, a.Expr.Range())...)
 		}
 	}
 }
@@ -78,7 +76,7 @@ func (m *module) refine(e hcl.Expression) scalarDomain {
 }
 
 func newDomain(path string) scalarDomain {
-	return scalarDomain{path: path, lower: math.MinInt64, upper: math.MaxInt64}
+	return scalarDomain{path: path, lower: minInt64, upper: maxInt64}
 }
 
 type validationWitness struct {
@@ -95,11 +93,12 @@ func (d scalarDomain) catalogMismatch(rules []provider.Constraint) validationWit
 	for _, rule := range rules {
 		switch rule.Kind {
 		case "integer_range":
-			if d.upperAt.Filename != "" && d.upper > rule.Max {
-				return validationWitness{cty.NumberIntVal(d.upper), d.upperAt}
-			}
-			if d.lowerAt.Filename != "" && d.lower < rule.Min {
-				return validationWitness{cty.NumberIntVal(d.lower), d.lowerAt}
+			if n, fromUpper, found := integerRangeWitness(d.lower, d.upper, rule.Min, rule.Max, d.lowerAt.Filename != "", d.upperAt.Filename != ""); found {
+				at := d.lowerAt
+				if fromUpper {
+					at = d.upperAt
+				}
+				return validationWitness{cty.NumberIntVal(n), at}
 			}
 		case "enum":
 			for _, choice := range sorted(d.choices) {
@@ -128,7 +127,7 @@ func (d scalarDomain) witnesses() []validationWitness {
 	return out
 }
 
-func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint, resource, attribute string, vals bindings, baseline []provider.Diagnostic, live bool, related ...hcl.Range) {
+func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint, resource, attribute string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, live bool, related ...hcl.Range) {
 	code, catalogMsg := "TFCK_RANGE", "Variable validation permits an integer outside the provider range"
 	if domain.choices != nil {
 		code, catalogMsg = "TFCK_ENUM", "Variable validation permits a value outside the provider enumeration"
@@ -153,10 +152,11 @@ func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint,
 				m.probed = map[probeKey]bool{}
 			}
 			m.probed[key] = true
-			if !m.Provider.Probe(m.ctx, resource, attribute, vals, baseline, w.value) {
+			details, rejected := m.Provider.Probe(m.ctx, resource, attribute, vals, nested, baseline, w.value)
+			if !rejected {
 				continue
 			}
-			details := provider.Details{Actual: actual, Expected: catalogExpectation(rules, code)}
+			details.Expected = catalogExpectation(rules, code)
 			message := "Provider rejects a value permitted by variable validation"
 			if catalog.at.Filename != "" && w.value.RawEquals(catalog.value) {
 				message = catalogMsg
@@ -172,15 +172,8 @@ func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint,
 
 func catalogExpectation(rules []provider.Constraint, code string) string {
 	for _, rule := range rules {
-		if code == "TFCK_RANGE" && rule.Kind == "integer_range" {
-			return fmt.Sprintf("integer in [%d, %d]", rule.Min, rule.Max)
-		}
-		if code == "TFCK_ENUM" && rule.Kind == "enum" {
-			values := make([]string, 0, len(rule.Values))
-			for _, v := range rule.Values {
-				values = append(values, provider.Display(cty.StringVal(v)))
-			}
-			return "one of " + strings.Join(values, ", ")
+		if code == "TFCK_RANGE" && rule.Kind == "integer_range" || code == "TFCK_ENUM" && rule.Kind == "enum" {
+			return rule.Expectation("")
 		}
 	}
 	return ""
@@ -258,23 +251,16 @@ func (d *scalarDomain) bound(x *hclsyntax.BinaryOpExpr) bool {
 		less, more = more, less
 	}
 	strict := x.Op == hclsyntax.OpLessThan || x.Op == hclsyntax.OpGreaterThan
-	if strict && less {
-		if n == math.MinInt64 {
-			return false
-		}
-		n--
+	lower, upper, setLower, setUpper, ok := tightenBounds(d.lower, d.upper, n, less, more, equal, strict)
+	if !ok {
+		return false
 	}
-	if strict && more {
-		if n == math.MaxInt64 {
-			return false
-		}
-		n++
+	d.lower, d.upper = lower, upper
+	if setLower {
+		d.lowerAt = x.Range()
 	}
-	if (more || equal) && n >= d.lower {
-		d.lower, d.lowerAt = n, x.Range()
-	}
-	if (less || equal) && n <= d.upper {
-		d.upper, d.upperAt = n, x.Range()
+	if setUpper {
+		d.upperAt = x.Range()
 	}
 	return true
 }

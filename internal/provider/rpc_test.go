@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
@@ -38,7 +41,7 @@ func TestFailedPluginStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	before := r.types["aws_sqs_queue"]
+	before := r.schema("aws_sqs_queue")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := r.Attach(canceled, binary); err != errAttach {
@@ -53,7 +56,7 @@ func TestFailedPluginStartup(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("plugin did not run")
 	}
-	if before == nil || r.types["aws_sqs_queue"] != before || len(r.clients) != 0 {
+	if before == nil || r.schema("aws_sqs_queue") != before || len(r.clients) != 0 {
 		t.Fatal("failed attachment mutated the registry")
 	}
 }
@@ -65,7 +68,7 @@ func TestLiveProvider(t *testing.T) {
 	}
 	binary := os.Getenv("TFCK_TEST_FIXTURE")
 	if binary == "" {
-		t.Fatal("missing v6 provider fixture")
+		t.Skip("v6 provider fixture not configured")
 	}
 	catalog := filepath.Join(t.TempDir(), "catalog.json")
 	f, err := os.Create(catalog)
@@ -122,15 +125,35 @@ func TestLiveProvider(t *testing.T) {
 		t.Fatal("plugin termination must defer validation")
 	}
 	r.Close()
-	if len(r.clients) != 0 || view.types["local_file"].rpc != nil || view.types["random_string"].rpc != nil || view.types["fixture_item"].rpc != nil {
+	if len(r.clients) != 0 || view.schema("local_file").rpc != nil || view.schema("random_string").rpc != nil || view.schema("fixture_item").rpc != nil {
 		t.Fatal("close did not detach every client from the pinned view")
 	}
 }
 
 func TestPathRedaction(t *testing.T) {
 	p := tftypes.NewAttributePath().WithAttributeName("tags").WithElementKeyString("secret").WithAttributeName("value")
-	if got := rpcDiagnostic(false, p).Attribute; got != "tags.value" {
+	if got := rpcDiagnostic(false, p, "", "", cty.NilVal).Attribute; got != "tags.value" {
 		t.Fatal("unexpected path")
+	}
+}
+
+func TestRPCDetails(t *testing.T) {
+	field := tftypes.AttributeName("key")
+	path := tftypes.NewAttributePathWithSteps([]tftypes.AttributePathStep{tftypes.AttributeName("items"), tftypes.ElementKeyInt(0), &field})
+	config := cty.ObjectVal(map[string]cty.Value{"items": cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("bad")})})})
+	posix := filepath.ToSlash(filepath.Join(t.TempDir(), "file with spaces"))
+	windows := strings.Join([]string{"C:", "private_marker", "file with spaces"}, string(rune(92)))
+	unc := string(rune(92)) + string(rune(92)) + strings.Replace(windows, "C:", "server", 1)
+	for _, filename := range []string{posix, windows, unc} {
+		for _, text := range []string{"open " + filename, "open \"" + filename + "\" and retry", "open '" + filename + "' and retry"} {
+			d := rpcDiagnostic(false, path, "Bad\x00 key\n", text+"\n"+strings.Repeat("x", 1200), config)
+			if d.Attribute != "items.key" || d.Actual != `"bad"` || !strings.HasPrefix(d.ProviderMessage, "Bad key open ") || strings.Contains(d.ProviderMessage, "file with spaces") || strings.Contains(d.ProviderMessage, "private_marker") || utf8.RuneCountInString(d.ProviderMessage) > 1024 || strings.IndexFunc(d.ProviderMessage, unicode.IsControl) >= 0 {
+				t.Fatal(d)
+			}
+		}
+	}
+	if d := rpcDiagnostic(false, path, "echo", "private_marker", cty.NilVal); d.Details != (Details{}) {
+		t.Fatal("details for private resource")
 	}
 }
 
@@ -159,7 +182,7 @@ func TestLiveSDK(t *testing.T) {
 		t.Fatal("SDKv2 validator did not return one redacted error")
 	}
 	r.Close()
-	if len(r.clients) != 0 || r.types["local_file"].rpc != nil {
+	if len(r.clients) != 0 || r.schema("local_file").rpc != nil {
 		t.Fatal("SDKv2 client did not detach")
 	}
 }

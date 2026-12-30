@@ -14,7 +14,7 @@ Goal: find configuration errors before planning, without state, credentials or b
 
 ## Decisions
 
-Use Go for the public HCL, cty and provider ecosystem. Keep the analysis graph independent from both the editor and the provider transport. Reimplement missing semantics from observable behavior and public specifications. Avoid Terraform internal packages. Treat provider execution as an explicit trust decision. Keep values out of the debug protocol.
+Use Go for the public HCL, cty and provider ecosystem. Keep the analysis graph independent from both the editor and the provider transport. Reimplement missing semantics from observable behavior and public specifications. Avoid Terraform internal packages. Treat provider execution as an explicit trust decision. Keep raw values out of debug nodes.
 
 Build vertical slices across all stages first. Reassess the boundaries after integration. Record unsupported cases and failing gates before considering a release.
 
@@ -35,7 +35,8 @@ The first pass established all seven stages before the [architecture review](arc
 ### Verification
 
 - Run `go test ./...`, `go vet ./...` and `go test -race -shuffle=on ./...` on a runner with a C compiler for the race detector. The CI workflow contains the bounded fuzz targets.
-- Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. [Proof scope and limitations](../internal/provider/README.md) describe four production predicates and eleven postconditions. Ten intentional mutations were detected.
+- Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 synthetic module and input sets across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
+- Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. [Proof scope and limitations](../internal/provider/README.md) describe 12 production functions and 42 postconditions, including block cardinality, package verification, redaction of provider details and both expansion decisions. The mutation suite detects 45 intentional changes.
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
 - Run `bash scripts/performance.sh` on Linux. The 30-sample local run under Go 1.27.5 measured 650.3 ms cold CLI p95, 16.1 ms edit-to-hover p95, 90.4 ms full diagnostics p95 and 45.3 MiB peak RSS. Results are workload-specific.
 

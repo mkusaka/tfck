@@ -7,7 +7,7 @@ import (
 
 // ResultValue preserves configured fields and treats omitted computed fields as unknown.
 func (r *Registry) ResultValue(resource, attribute string, v cty.Value) cty.Value {
-	b := r.types[resource]
+	b := r.schema(resource)
 	if b == nil {
 		return v
 	}

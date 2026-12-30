@@ -10,45 +10,60 @@ import (
 
 func TestProbeValidation(t *testing.T) {
 	path := tftypes.NewAttributePath().WithAttributeName("delay")
+	diagnose := func(warn bool, path *tftypes.AttributePath) Diagnostic {
+		return rpcDiagnostic(warn, path, "", "", cty.NilVal)
+	}
+	possible, deferred := diagnose(false, path), diagnose(false, path)
+	possible.Possible = true
+	deferred.Severity = "deferred"
 	for _, tc := range []struct {
 		name      string
 		baseline  []Diagnostic
 		candidate []Diagnostic
 		skip      bool
+		cancel    bool
 		want      bool
 	}{
-		{name: "new exact error", candidate: []Diagnostic{rpcDiagnostic(false, path)}, want: true},
-		{name: "unrelated baseline error", baseline: []Diagnostic{rpcDiagnostic(false, tftypes.NewAttributePath().WithAttributeName("other"))}, candidate: []Diagnostic{rpcDiagnostic(false, path)}, want: true},
-		{name: "already rejected", baseline: []Diagnostic{rpcDiagnostic(false, path)}, candidate: []Diagnostic{rpcDiagnostic(false, path)}, skip: true},
+		{name: "new exact error", candidate: []Diagnostic{diagnose(false, path)}, want: true},
+		{name: "unrelated baseline error", baseline: []Diagnostic{diagnose(false, tftypes.NewAttributePath().WithAttributeName("other"))}, candidate: []Diagnostic{diagnose(false, path)}, want: true},
+		{name: "already rejected", baseline: []Diagnostic{diagnose(false, path)}, candidate: []Diagnostic{diagnose(false, path)}, skip: true},
 		{name: "baseline unavailable", baseline: rpcFailure(), skip: true},
 		{name: "invalid baseline schema", baseline: []Diagnostic{{Code: "TFCK-V002", Severity: "error"}}, skip: true},
-		{name: "candidate unavailable", candidate: append(rpcFailure(), rpcDiagnostic(false, path))},
-		{name: "warning", candidate: []Diagnostic{rpcDiagnostic(true, path)}},
-		{name: "no path", candidate: []Diagnostic{rpcDiagnostic(false, nil)}},
-		{name: "different path", candidate: []Diagnostic{rpcDiagnostic(false, tftypes.NewAttributePath().WithAttributeName("other"))}},
-		{name: "element path", candidate: []Diagnostic{rpcDiagnostic(false, path.WithElementKeyInt(0))}},
+		{name: "candidate unavailable", candidate: append(rpcFailure(), diagnose(false, path))},
+		{name: "cancelled during RPC", candidate: []Diagnostic{diagnose(false, path)}, cancel: true},
+		{name: "baseline catalog failure", baseline: []Diagnostic{{Code: "TFCK-V007", Severity: "error", Attribute: "delay"}}, candidate: []Diagnostic{diagnose(false, path)}, want: true},
+		{name: "warning", candidate: []Diagnostic{diagnose(true, path)}},
+		{name: "representative error", candidate: []Diagnostic{possible}},
+		{name: "deferred block conflict", candidate: []Diagnostic{deferred}},
+		{name: "no path", candidate: []Diagnostic{diagnose(false, nil)}},
+		{name: "different path", candidate: []Diagnostic{diagnose(false, tftypes.NewAttributePath().WithAttributeName("other"))}},
+		{name: "element path", candidate: []Diagnostic{diagnose(false, path.WithElementKeyInt(0))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attrs := map[string]cty.Value{"delay": cty.UnknownVal(cty.Number), "other": cty.UnknownVal(cty.String), "gate": cty.StringVal("strict")}
 			ty := cty.Object(map[string]cty.Type{"delay": cty.Number, "other": cty.String, "gate": cty.String, "omitted": cty.Bool})
 			calls := 0
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			b := &block{ty: ty, fields: map[string]field{"delay": {ty: cty.Number}, "other": {ty: cty.String}, "gate": {ty: cty.String}, "omitted": {ty: cty.Bool}}}
-			b.rpc = func(_ context.Context, name string, got cty.Value, typ cty.Type) []Diagnostic {
+			b.rpc = func(_ context.Context, name string, got cty.Value, typ cty.Type, showDetails bool) []Diagnostic {
 				calls++
 				want := cty.ObjectVal(map[string]cty.Value{"delay": cty.NumberIntVal(1200), "other": attrs["other"], "gate": attrs["gate"], "omitted": cty.NullVal(cty.Bool)})
-				if name != "queue" || !got.RawEquals(want) || !typ.Equals(ty) {
+				if name != "queue" || !got.RawEquals(want) || !typ.Equals(ty) || !showDetails {
 					t.Fatal("probe changed more than the target attribute")
+				}
+				if tc.cancel {
+					cancel()
 				}
 				return tc.candidate
 			}
 			r := &Registry{types: map[string]*block{"queue": b}}
-			if got := r.Probe(t.Context(), "queue", "delay", attrs, tc.baseline, cty.NumberIntVal(1200)); got != tc.want || (calls == 0) != tc.skip || attrs["delay"].IsKnown() {
+			if _, got := r.Probe(ctx, "queue", "delay", attrs, nil, tc.baseline, cty.NumberIntVal(1200)); got != tc.want || (calls == 0) != tc.skip || attrs["delay"].IsKnown() {
 				t.Fatalf("rejected = %v, calls = %d", got, calls)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			before := calls
-			if r.Probe(ctx, "queue", "delay", attrs, nil, cty.NumberIntVal(1200)) || calls != before {
+			if _, rejected := r.Probe(ctx, "queue", "delay", attrs, nil, nil, cty.NumberIntVal(1200)); rejected || calls != before {
 				t.Fatal("canceled probe dispatched")
 			}
 		})

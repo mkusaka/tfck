@@ -19,7 +19,7 @@ var unknownProviderFunction = function.New(&function.Spec{
 
 func (m *module) providerFunctions(e hcl.Expression, ctx *hcl.EvalContext) {
 	x, ok := e.(hclsyntax.Expression)
-	if !ok || len(m.providers) == 0 {
+	if !ok || len(m.requiredProviders) == 0 {
 		return
 	}
 	hclsyntax.VisitAll(x, func(n hclsyntax.Node) hcl.Diagnostics {
@@ -32,7 +32,7 @@ func (m *module) providerFunctions(e hcl.Expression, ctx *hcl.EvalContext) {
 			return nil
 		}
 		provider, fn, ok := strings.Cut(name, "::")
-		if ok && m.providers[provider] && identifier(fn) {
+		if _, declared := m.requiredProviders[provider]; ok && declared && identifier(fn) {
 			if ctx.Functions == nil {
 				ctx.Functions = map[string]function.Function{}
 			}

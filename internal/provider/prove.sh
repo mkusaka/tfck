@@ -6,20 +6,39 @@ image=ghcr.io/viperproject/gobra@sha256:75b509bddc95d31953335de568f3cb91e9d66f36
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 # Generate the verifier input directly from annotated production Go.
-sed -E 's#^// *@ ##' range.go > "$scratch/range.gobra"
-for name in inRange cardinality conditionalPresence; do
-    grep -q "^func $name(" "$scratch/range.gobra"
-done
-test "$(grep -c '^ensures ' "$scratch/range.gobra")" -ge 7
-sed -E 's#^// *@ ##' ../analysis/default_policy.go > "$scratch/default_policy.gobra"
-grep -q '^func useDefault(' "$scratch/default_policy.gobra"
-test "$(grep -c '^ensures ' "$scratch/default_policy.gobra")" -ge 4
-for file in default_policy.gobra range.gobra; do
+extract() {
+    local source=$1 postconditions=$2 name
+    local file="$scratch/$(basename "$source" .go).gobra"
+    shift 2
+    sed -E 's#^([[:blank:]]*)// *@ #\1#' "$source" > "$file"
+    for name in "$@"; do
+        grep -q "^func $name(" "$file"
+    done
+    test "$(grep -c '^ensures ' "$file")" -eq "$postconditions"
+}
+
+verify() {
     if [[ -n "${GOBRA_JAR:-}" ]]; then
         : "${Z3_EXE:?Specify the matching Z3 executable}"
-        (cd "$scratch" && java -XX:ActiveProcessorCount=2 -Xmx384m -Xss8m -jar "$GOBRA_JAR" -i "$file") 2>&1 | tee "$scratch/result.log"
+        (cd "$scratch" && java -XX:ActiveProcessorCount=2 -Xmx384m -Xss8m -jar "$GOBRA_JAR" --overflow -i "$@") 2>&1 | tee "$scratch/result.log"
     else
-        docker run --rm --network=none --volume "$scratch:/input:ro" "$image" -i "/input/$file" 2>&1 | tee "$scratch/result.log"
+        local files=() file
+        for file in "$@"; do
+            files+=("/input/$file")
+        done
+        docker run --rm --network=none --volume "$scratch:/input:ro" "$image" --overflow -i "${files[@]}" 2>&1 | tee "$scratch/result.log"
     fi
     grep -Fq 'Gobra found 0 errors.' "$scratch/result.log"
-done
+}
+
+extract ../analysis/default_policy.go 4 useDefault
+extract ../analysis/refine_policy.go 14 tightenBounds integerRangeWitness
+extract range.go 7 inRange cardinality conditionalPresence
+extract probe_policy.go 1 shouldWarnProbe
+extract block_policy.go 4 blockCardinality
+extract package_policy.go 5 providerPackageFailure
+extract details_policy.go 1 rpcDetailsAllowed
+extract ../analysis/expansion_policy.go 6 countExpansionDecision keysExpansionDecision
+verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra details_policy.gobra
+verify default_policy.gobra refine_policy.gobra expansion_policy.gobra
+echo 'Verified 12 production functions and 42 postconditions.'

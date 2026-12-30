@@ -81,6 +81,9 @@ func TestUnknownAndEmpty(t *testing.T) {
 	found := false
 	for _, d := range r.Diagnostics {
 		if d.Certainty == "possible" && strings.Contains(d.Message, "attribute") {
+			if !strings.Contains(d.Message, "secodns") || d.Severity != "error" || d.Suggestion != "seconds" || d.Expected != "seconds" {
+				t.Fatal(d)
+			}
 			found = true
 		}
 	}

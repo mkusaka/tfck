@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -79,28 +80,74 @@ func readFrame(r *bufio.Reader) ([]byte, error) {
 	return nil, invalid
 }
 
+type diagnosticPublication struct {
+	version       int
+	static, shown []object
+}
+
 type stream struct {
-	mu  sync.Mutex
-	w   io.Writer
-	err error
+	mu      sync.Mutex
+	w       io.Writer
+	err     error
+	history map[string]diagnosticPublication
 }
 
 func (s *stream) send(v object) {
 	s.sendContext(context.Background(), v)
 }
-func (s *stream) sendContext(ctx context.Context, v object) {
+func encodeMessage(v object) ([]byte, error) {
 	v["jsonrpc"] = "2.0"
-	b, e := json.Marshal(v)
+	return json.Marshal(v)
+}
+func (s *stream) sendContext(ctx context.Context, v object) {
+	b, e := encodeMessage(v)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil || ctx.Err() != nil {
 		return
 	}
+	s.write(b, e)
+}
+func (s *stream) write(b []byte, e error) {
 	if e != nil {
 		s.err = e
 		return
 	}
 	_, s.err = fmt.Fprintf(s.w, "Content-Length: %d\r\n\r\n%s", len(b), b)
+}
+func (s *stream) diagnostics(ctx context.Context, b buffer, ds []object, live bool) {
+	msg := object{"method": "textDocument/publishDiagnostics", "params": object{"uri": b.uri, "version": b.version, "diagnostics": append([]object{}, ds...)}}
+	if s.history == nil {
+		s.sendContext(ctx, msg)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil || ctx.Err() != nil {
+		return
+	}
+	last, ok := s.history[b.uri]
+	sameVersion := ok && last.version == b.version
+	if !sameVersion {
+		last = diagnosticPublication{version: b.version}
+	}
+	if !live {
+		// Saving an unchanged revision must not briefly clear live findings.
+		if sameVersion && reflect.DeepEqual(last.static, ds) {
+			return
+		}
+		last.static = ds
+	}
+	unchanged := sameVersion && reflect.DeepEqual(last.shown, ds)
+	if !unchanged {
+		data, err := encodeMessage(msg)
+		if ctx.Err() != nil {
+			return
+		}
+		s.write(data, err)
+	}
+	last.shown = ds
+	s.history[b.uri] = last
 }
 func (s *stream) fail(id json.RawMessage, code int, msg string) {
 	s.send(object{"id": id, "error": object{"code": code, "message": msg}})
@@ -165,28 +212,31 @@ func (w *workspace) commit() {
 	}
 	w.snap = w.snap.With(edits)
 }
-func (w *workspace) publish(ctx context.Context, s *stream, root string, analyze Analyzer, related bool) {
+func (w *workspace) files() map[string][]byte {
 	files := make(map[string][]byte, len(w.docs))
 	for name, d := range w.docs {
 		files[name] = []byte(d.text)
 	}
+	return files
+}
+func (w *workspace) diagnosticSets(ctx context.Context, root string, ds []Diagnostic, related bool) map[string][]object {
 	byFile := map[string][]object{}
-	if analyze != nil {
-		for _, di := range analyze(ctx, root, files) {
-			if ctx.Err() != nil {
-				return
-			}
-			if name, item := w.render(root, di, related); item != nil {
-				byFile[name] = append(byFile[name], item)
-			}
+	for _, di := range ds {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if name, item := w.render(root, di, related); item != nil {
+			byFile[name] = append(byFile[name], item)
 		}
 	}
+	return byFile
+}
+func (w *workspace) publish(ctx context.Context, s *stream, byFile map[string][]object, live bool) {
 	for _, name := range slices.Sorted(maps.Keys(w.open)) {
 		if ctx.Err() != nil {
 			return
 		}
-		b := w.open[name]
-		s.sendContext(ctx, object{"method": "textDocument/publishDiagnostics", "params": object{"uri": b.uri, "version": b.version, "diagnostics": append([]object{}, byFile[name]...)}})
+		s.diagnostics(ctx, w.open[name], byFile[name], live)
 	}
 }
 func capabilities() object {
@@ -210,11 +260,17 @@ func Serve(in io.Reader, out io.Writer, analyze func(string, map[string][]byte) 
 			return nil
 		}
 		return analyze(root, files)
-	})
+	}, nil)
 }
 
 // Analyzer reports diagnostics for one complete immutable module overlay.
 type Analyzer func(context.Context, string, map[string][]byte) []Diagnostic
+
+// ProviderSession starts optional background validation without blocking. A nil
+// validation result keeps the static set. Cleanup runs after all passes return.
+type ProviderSession func(context.Context, func(string)) (Analyzer, func())
+
+const providerEditIdle = 350 * time.Millisecond
 
 // An inherited stdin may use a blocking syscall that closing the descriptor
 // cannot interrupt. Read exactly one frame at a time so a clean exit never
@@ -244,16 +300,32 @@ func nextFrame(ctx context.Context, r *bufio.Reader) ([]byte, error) {
 // External cancellation closes a closable input to release a pending read.
 // Non-closable inputs may keep that read alive until their next frame or EOF.
 func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer) error {
-	return serve(parent, in, out, false, analyze)
+	return serve(parent, in, out, false, analyze, nil)
 }
 
-func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool, analyze Analyzer) error {
+// ServeWithProviders publishes static diagnostics before running a provider pass.
+func ServeWithProviders(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer, start ProviderSession) error {
+	return serve(parent, in, out, false, analyze, start)
+}
+
+func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool, analyze Analyzer, start ProviderSession) error {
 	if input, ok := in.(io.Closer); ok {
 		stop := context.AfterFunc(transport, func() { _ = input.Close() })
 		defer stop()
 	}
 	parent, finish := context.WithCancel(transport)
 	s := &stream{w: out}
+	var validate Analyzer
+	closeProviders := func() {}
+	if start != nil {
+		s.history = make(map[string]diagnosticPublication)
+		var cleanup func()
+		validate, cleanup = start(parent, func(msg string) {
+			s.sendContext(parent, object{"method": "window/logMessage", "params": object{"type": 2, "message": msg}})
+		})
+		closeProviders = sync.OnceFunc(cleanup)
+	}
+	defer closeProviders()
 	r := bufio.NewReader(in)
 	var wg sync.WaitGroup
 	var mu, analysis sync.Mutex
@@ -264,14 +336,18 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 	relatedInformation := false
 	documentChanges := false
 	schedule := func(w *workspace, root string, edit bool) {
-		w.commit()
 		if w.cancel != nil {
 			w.cancel()
 		}
+		w.commit()
 		ctx, cancel := context.WithCancel(parent)
 		w.cancel = cancel
 		related := relatedInformation
 		revision := workspaces.overlay(root)
+		var providerAt time.Time
+		if edit && validate != nil {
+			providerAt = time.Now().Add(providerEditIdle)
+		}
 		wg.Go(func() {
 			// Let interactive requests run before a full analysis. A short burst
 			// of keystrokes produces diagnostics for only the last revision.
@@ -283,10 +359,32 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 				}
 			}
 			analysis.Lock()
-			defer analysis.Unlock()
-			if ctx.Err() == nil {
-				revision.publish(ctx, s, root, analyze, related)
+			if ctx.Err() != nil {
+				analysis.Unlock()
+				return
 			}
+			files := revision.files()
+			var ds []Diagnostic
+			if analyze != nil {
+				ds = analyze(ctx, root, files)
+			}
+			static := revision.diagnosticSets(ctx, root, ds, related)
+			revision.publish(ctx, s, static, false)
+			analysis.Unlock()
+			if validate == nil || ctx.Err() != nil {
+				return
+			}
+			if wait := time.Until(providerAt); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+			}
+			if ds := validate(ctx, root, files); ds != nil {
+				static = revision.diagnosticSets(ctx, root, ds, related)
+			}
+			revision.publish(ctx, s, static, true)
 		})
 	}
 	defer wg.Wait()
@@ -331,6 +429,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 				}
 			}
 			wg.Wait()
+			closeProviders()
 			s.send(object{"id": id, "result": nil})
 			continue
 		case "":
@@ -417,6 +516,9 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 				edited, ok := w.docs[name].apply(p.ContentChanges)
 				if !ok {
 					continue
+				}
+				if w.cancel != nil {
+					w.cancel()
 				}
 				w.docs[name] = edited
 				w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}

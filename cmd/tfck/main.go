@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/lsp"
@@ -44,7 +45,7 @@ Options
   --schema FILE                  Provider schema snapshot
   --catalog FILE                 Reviewed constraint catalog
   --provider-validation rpc      Run trusted providers with process permissions
-  --provider-bin FILE            Use an explicit executable instead of discovery (repeatable)
+  --provider-bin [ADDRESS=]FILE  Use an explicit executable instead of discovery (repeatable)
   --require-complete             Exit 3 on deferred checks
   --fail-on error|warning        Select the blocking severity
   --suppress FILE                Apply reviewed diagnostic IDs
@@ -94,7 +95,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
 	var vars, binaries files
 	fs.Var(&vars, "var-file", "concrete input file")
-	fs.Var(&binaries, "provider-bin", "trusted executable")
+	fs.Var(&binaries, "provider-bin", "trusted executable, optionally prefixed with ADDRESS=")
 	if fs.Parse(args) != nil || fs.NArg() > 1 || fs.NArg() > 0 && target != "" {
 		return fail(usage)
 	}
@@ -114,20 +115,21 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if rpc && command == "lsp" {
-		return fail("LSP requires static analysis")
-	}
 	if target != "" && (command == "diagnose" || command == "check" || command == "debug") {
 		*root = target
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	signals := []os.Signal{os.Interrupt}
+	if command == "lsp" {
+		signals = append(signals, syscall.SIGTERM)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), signals...)
 	defer cancel()
 	reg, err := provider.Load(*schema, *catalog)
 	if err != nil {
 		return fail("Cannot load schema or catalog")
 	}
 	defer reg.Close()
-	if rpc {
+	if rpc && command != "lsp" {
 		if len(binaries) == 0 {
 			warnings, err := reg.AttachDiscovered(ctx, *root)
 			if err != nil {
@@ -144,11 +146,14 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	enc := json.NewEncoder(out)
 	switch command {
 	case "lsp":
-
 		opt.Cache = new(analysis.SyntaxCache)
-		err := lsp.ServeContext(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
+		var start lsp.ProviderSession
+		if rpc {
+			start = editorRPC(opt, *schema, *catalog, binaries)
+		}
+		err := lsp.ServeWithProviders(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
 			return editorDiagnostics(ctx, opt, root, files)
-		})
+		}, start)
 		if err != nil {
 			return fail("LSP transport failed")
 		}
@@ -177,6 +182,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return fail(usage)
 	}
 	r, err := analysis.Analyze(ctx, opt)
+	if err == provider.ErrDuplicateProvider {
+		return fail("Provider unavailable")
+	}
 	if err != nil {
 		return fail("Analysis unavailable. Check input files.")
 	}
@@ -226,7 +234,11 @@ func sarif(r analysis.Report) obj {
 		}
 		loc := d.Range
 		location := obj{"artifactLocation": obj{"uri": loc.File}, "region": obj{"startLine": loc.Line, "startColumn": loc.Column}}
-		results = append(results, obj{"ruleId": d.Code, "level": level, "message": obj{"text": d.Message}, "locations": []obj{{"physicalLocation": location}}, "partialFingerprints": obj{"tfck/v1": d.ID}})
+		result := obj{"ruleId": d.Code, "level": level, "message": obj{"text": d.Message}, "locations": []obj{{"physicalLocation": location}}, "partialFingerprints": obj{"tfck/v1": d.ID}}
+		if d.Details != (provider.Details{}) {
+			result["properties"] = d.Details
+		}
+		results = append(results, result)
 	}
 	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck"}}, "columnKind": "unicodeCodePoints", "results": results}}}
 }
