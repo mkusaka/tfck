@@ -1,12 +1,14 @@
 package analysis
 
 import (
+	"strings"
+
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
-	"strings"
 )
 
 type bindings map[string]cty.Value
@@ -36,29 +38,28 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 		if !ok {
 			continue
 		}
-		key := root + "." + a.Name
-		if root == "data" && len(tr) > 2 {
-			n, ok := tr[2].(hcl.TraverseAttr)
-			if !ok {
-				continue
+		key := referenceKey(tr)
+		v := cty.DynamicVal
+		if key != "" {
+			if m.items[key] == nil {
+				m.undeclared(key, tr.SourceRange())
+			} else {
+				v = m.resolve(key)
 			}
+		}
+		if root == "data" && key != "" {
+			n := tr[2].(hcl.TraverseAttr)
 			if data[a.Name] == nil {
 				data[a.Name] = bindings{}
 			}
-			data[a.Name][n.Name] = m.resolve(key + "." + n.Name)
-			if m.items[key+"."+n.Name] == nil {
-				m.add("TFCK_REFERENCE", "error", "Undeclared data source", tr.SourceRange())
-			}
+			data[a.Name][n.Name] = v
 			continue
 		}
 		if roots[root] == nil {
 			roots[root] = bindings{}
 		}
-		if m.items[key] != nil {
-			roots[root][a.Name] = m.resolve(key)
-		} else if root == "var" || root == "local" || root == "module" {
-			m.add("TFCK_REFERENCE", "error", "Undeclared reference. try and can cannot catch an undeclared name.", tr.SourceRange())
-			roots[root][a.Name] = cty.DynamicVal
+		if key != "" {
+			roots[root][a.Name] = v
 		}
 	}
 	for k, v := range roots {
@@ -110,23 +111,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	}
 	v, ds := e.Value(ctx)
 	if ds.HasErrors() {
-		for _, d := range ds {
-			if d.Summary == "Unsupported attribute" && d.Subject != nil {
-				if each, ok := vars["each"]; ok && each.Type().IsObjectType() {
-					value := each.GetAttr("value")
-					if value.Type().IsObjectType() && !value.ContainsMarked() {
-						for _, name := range sorted(value.Type().AttributeTypes()) {
-							if strings.Contains(d.Detail, "Did you mean \""+name+"\"") && hclsyntax.ValidIdentifier(name) {
-								m.add("TFCK_ATTRIBUTE", "error", "Unsupported attribute. Did you mean "+name+"?", *d.Subject)
-								goto next
-							}
-						}
-					}
-				}
-			}
-			m.diags(hcl.Diagnostics{d})
-		next:
-		}
+		m.evalDiags(e, ctx, v, ds)
 		return cty.DynamicVal
 	}
 	if !v.IsKnown() && v.Type() != cty.DynamicPseudoType {
@@ -175,7 +160,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			u, marks := coll.Unmark()
 			if u.Type().IsCollectionType() {
 				inner := ctx.NewChild()
-				inner.Variables = bindings{f.ValVar: cty.UnknownVal(u.Type().ElementType())}
+				inner.Variables = bindings{f.ValVar: cty.UnknownVal(u.Type().ElementType()).WithMarks(marks)}
 				if f.KeyVar != "" {
 					kt := cty.String
 					if u.Type().IsListType() {
@@ -183,12 +168,25 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 					} else if u.Type().IsSetType() {
 						kt = u.Type().ElementType()
 					}
-					inner.Variables[f.KeyVar] = cty.UnknownVal(kt)
+					inner.Variables[f.KeyVar] = cty.UnknownVal(kt).WithMarks(marks)
+				}
+				m.possible++
+				defer func() { m.possible-- }()
+				if f.CondExpr != nil {
+					cond, ds := f.CondExpr.Value(inner)
+					m.evalDiags(f.CondExpr, inner, cond, ds)
+					raw, _ := cond.Unmark()
+					include, err := convert.Convert(raw, cty.Bool)
+					if ds.HasErrors() || err == nil && include.IsKnown() && !include.IsNull() && include.False() {
+						return v
+					}
+				}
+				if f.KeyExpr != nil {
+					key, ds := f.KeyExpr.Value(inner)
+					m.evalDiags(f.KeyExpr, inner, key, ds)
 				}
 				sample, ds := f.ValExpr.Value(inner)
-				m.possible++
-				m.diags(ds)
-				m.possible--
+				m.evalDiags(f.ValExpr, inner, sample, ds)
 				vt := sample.Type()
 				if f.Group {
 					vt = cty.List(vt)
@@ -249,6 +247,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		return fallback
 	}
 	nullable := flag("nullable", true)
+	sensitive, ephemeral := flag("sensitive", false), flag("ephemeral", false)
 	d.defaults = defs
 	d.nonNull = !nullable
 	coerce := func(in input) cty.Value {
@@ -272,7 +271,11 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		}
 		out, err := convert.Convert(v, typ)
 		if err != nil {
-			m.add("TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
+			details := provider.Details{Expected: provider.TypeName(typ)}
+			if !sensitive && !ephemeral {
+				details.Actual = diagnosticType(in.v)
+			}
+			m.addDetails(details, "TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
 			return cty.UnknownVal(typ)
 		}
 		if m.Strict && v.Type().IsPrimitiveType() && !v.IsNull() && !v.Type().Equals(out.Type()) {
@@ -320,10 +323,11 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		raw, marks := v.Unmark()
 		v = raw.RefineNotNull().WithMarks(marks)
 	}
-	for _, mark := range []string{"sensitive", "ephemeral"} {
-		if flag(mark, false) {
-			v = v.Mark(mark)
-		}
+	if sensitive {
+		v = v.Mark("sensitive")
+	}
+	if ephemeral {
+		v = v.Mark("ephemeral")
 	}
 	d.val = v
 	d.done = true

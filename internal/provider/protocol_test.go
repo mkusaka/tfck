@@ -41,10 +41,10 @@ func checkPayload(name string, config interface {
 }
 
 func (mock5) ValidateResourceTypeConfig(_ context.Context, req *v5.ValidateResourceTypeConfigRequest) (*v5.ValidateResourceTypeConfigResponse, error) {
-	return &v5.ValidateResourceTypeConfigResponse{Diagnostics: []*v5.Diagnostic{{Severity: v5.DiagnosticSeverityError, Summary: "secret", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
+	return &v5.ValidateResourceTypeConfigResponse{Diagnostics: []*v5.Diagnostic{{Severity: v5.DiagnosticSeverityError, Summary: "Invalid input", Detail: "Use a different key.", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
 }
 func (mock6) ValidateResourceConfig(_ context.Context, req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceConfigResponse, error) {
-	return &v6.ValidateResourceConfigResponse{Diagnostics: []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityWarning, Detail: "secret", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
+	return &v6.ValidateResourceConfigResponse{Diagnostics: []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityWarning, Summary: "Check input", Detail: "Review this key.", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
 }
 func (mock5) ValidateDataSourceConfig(_ context.Context, req *v5.ValidateDataSourceConfigRequest) (*v5.ValidateDataSourceConfigResponse, error) {
 	return &v5.ValidateDataSourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
@@ -60,17 +60,19 @@ func TestProtocolAdapters(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, data := range []bool{false, true} {
-		a := validate5(t.Context(), mock5{}, "example", data, &v5.DynamicValue{MsgPack: payload})
-		b := validate6(t.Context(), mock6{}, "example", data, &v6.DynamicValue{MsgPack: payload})
+		a := validate5(t.Context(), mock5{}, "example", data, &v5.DynamicValue{MsgPack: payload}, obj)
+		b := validate6(t.Context(), mock6{}, "example", data, &v6.DynamicValue{MsgPack: payload}, obj)
 		if data {
 			if len(a)+len(b) != 0 {
 				t.Fatalf("data source errors: %v %v", a, b)
 			}
 		} else if len(a) != 1 || len(b) != 1 || a[0].Severity != "error" || b[0].Severity != "warning" || a[0].Attribute != "key" || b[0].Attribute != "key" {
 			t.Fatalf("unexpected diagnostics: %v %v", a, b)
+		} else if a[0].ProviderMessage != "Invalid input Use a different key." || b[0].ProviderMessage != "Check input Review this key." || a[0].Actual != "" || b[0].Actual != "" {
+			t.Fatalf("unexpected details: %v %v", a, b)
 		}
 	}
-	if got := validate5(t.Context(), mock5{}, "wrong", false, &v5.DynamicValue{}); len(got) != 1 || got[0].Severity != "deferred" {
+	if got := validate5(t.Context(), mock5{}, "wrong", false, &v5.DynamicValue{}, cty.NilVal); len(got) != 1 || got[0].Severity != "deferred" {
 		t.Fatal(got)
 	}
 }
@@ -84,13 +86,13 @@ func TestExpiredProviderRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Expiry before dispatch must never dereference the transport.
-	if got := new(connection).validate(ctx, "example", obj, obj.Type()); !slices.Equal(got, rpcFailure()) {
+	if got := new(connection).validate(ctx, "example", obj, obj.Type(), false); !slices.Equal(got, rpcFailure()) {
 		t.Fatal("expired validation did not defer")
 	}
 	// The mock still returns a successful response after the caller deadline.
 	for _, data := range []bool{true, false} {
-		a := validate5(ctx, mock5{}, "example", data, &v5.DynamicValue{MsgPack: payload})
-		b := validate6(ctx, mock6{}, "example", data, &v6.DynamicValue{MsgPack: payload})
+		a := validate5(ctx, mock5{}, "example", data, &v5.DynamicValue{MsgPack: payload}, obj)
+		b := validate6(ctx, mock6{}, "example", data, &v6.DynamicValue{MsgPack: payload}, obj)
 		if !slices.Equal(a, rpcFailure()) || !slices.Equal(b, rpcFailure()) {
 			t.Fatal("accepted a late validation reply")
 		}

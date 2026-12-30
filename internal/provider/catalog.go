@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -163,7 +166,7 @@ func (c Constraint) checkGroup(name string, attrs map[string]cty.Value, ds *diag
 		bad, maybe = cardinality(known, upper, c.Kind == "exactly_one_of")
 	}
 	if bad {
-		ds.fail("TFCK-V007", name, "Provider argument combination violates "+c.Kind+".")
+		ds.fail("TFCK-V007", name, "Provider argument combination violates "+c.Kind+".", Details{Expected: c.expectation(name), Actual: Display(attrs[name])})
 	} else if maybe {
 		ds.deferCheck(name)
 	}
@@ -178,20 +181,20 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 	if v == cty.NilVal || v.IsNull() {
 		return
 	}
-	v, _ = v.Unmark()
 	ty := cty.String
 	if c.Kind == "integer_range" {
 		ty = cty.Number
 	}
 	x, err := convert.Convert(v, ty)
 	if err != nil {
-		mismatch(name, ty, ds)
+		mismatch(name, ty, v, ds)
 		return
 	}
 	if !x.IsKnown() {
 		ds.deferCheck(name)
 		return
 	}
+	x, _ = x.Unmark()
 	var valid bool
 	switch c.Kind {
 	case "integer_range":
@@ -203,6 +206,39 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 		valid = slices.Contains(c.Values, x.AsString())
 	}
 	if !valid {
-		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".")
+		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".", Details{Expected: c.expectation(name), Actual: Display(v)})
 	}
+}
+
+func (c Constraint) expectation(name string) string {
+	switch c.Kind {
+	case "integer_range":
+		return fmt.Sprintf("integer between %d and %d", c.Min, c.Max)
+	case "regex":
+		return "string matching " + Display(cty.StringVal(c.Pattern))
+	case "enum":
+		values := make([]string, len(c.Values))
+		for i, v := range c.Values {
+			values[i] = Display(cty.StringVal(v))
+		}
+		return "one of " + strings.Join(values, ", ")
+	}
+	names := append([]string{name}, c.Fields...)
+	for i, field := range names {
+		if !hclsyntax.ValidIdentifier(field) {
+			names[i] = "<redacted>"
+		}
+	}
+	peers := strings.Join(names[1:], ", ")
+	switch c.Kind {
+	case "exactly_one_of":
+		return "exactly one of " + strings.Join(names, ", ")
+	case "at_least_one_of":
+		return "at least one of " + strings.Join(names, ", ")
+	case "conflicts_with":
+		return "do not set " + names[0] + " together with any of " + peers
+	case "required_with":
+		return "set " + names[0] + " when any of these are set: " + peers
+	}
+	return ""
 }

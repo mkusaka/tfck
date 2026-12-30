@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
@@ -65,7 +68,7 @@ func TestLiveProvider(t *testing.T) {
 	}
 	binary := os.Getenv("TFCK_TEST_FIXTURE")
 	if binary == "" {
-		t.Fatal("missing v6 provider fixture")
+		t.Skip("v6 provider fixture not configured")
 	}
 	r, _ := Load("", "")
 	defer r.Close()
@@ -110,8 +113,28 @@ func TestLiveProvider(t *testing.T) {
 
 func TestPathRedaction(t *testing.T) {
 	p := tftypes.NewAttributePath().WithAttributeName("tags").WithElementKeyString("secret").WithAttributeName("value")
-	if got := rpcDiagnostic(false, p).Attribute; got != "tags.value" {
+	if got := rpcDiagnostic(false, p, "", "", cty.NilVal).Attribute; got != "tags.value" {
 		t.Fatal("unexpected path")
+	}
+}
+
+func TestRPCDetails(t *testing.T) {
+	field := tftypes.AttributeName("key")
+	path := tftypes.NewAttributePathWithSteps([]tftypes.AttributePathStep{tftypes.AttributeName("items"), tftypes.ElementKeyInt(0), &field})
+	config := cty.ObjectVal(map[string]cty.Value{"items": cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("bad")})})})
+	posix := filepath.ToSlash(filepath.Join(t.TempDir(), "file with spaces"))
+	windows := strings.Join([]string{"C:", "private_marker", "file with spaces"}, string(rune(92)))
+	unc := string(rune(92)) + string(rune(92)) + strings.Replace(windows, "C:", "server", 1)
+	for _, filename := range []string{posix, windows, unc} {
+		for _, text := range []string{"open " + filename, "open \"" + filename + "\" and retry", "open '" + filename + "' and retry"} {
+			d := rpcDiagnostic(false, path, "Bad\x00 key\n", text+"\n"+strings.Repeat("x", 1200), config)
+			if d.Attribute != "items.key" || d.Actual != `"bad"` || !strings.HasPrefix(d.ProviderMessage, "Bad key open ") || strings.Contains(d.ProviderMessage, "file with spaces") || strings.Contains(d.ProviderMessage, "private_marker") || utf8.RuneCountInString(d.ProviderMessage) > 1024 || strings.IndexFunc(d.ProviderMessage, unicode.IsControl) >= 0 {
+				t.Fatal(d)
+			}
+		}
+	}
+	if d := rpcDiagnostic(false, path, "echo", "private_marker", cty.NilVal); d.Details != (Details{}) {
+		t.Fatal("details for private resource")
 	}
 }
 

@@ -15,7 +15,7 @@ The first slice connects a module snapshot to both the CLI and stdio server. The
 
 The first implementation collected the full declaration graph for every invocation. Only debug and expression queries now request it. Literal locals skip environment construction. The editor can reuse syntax across revisions and the provider validator avoids scanning optional absent fields. A full Salsa port would require additional invalidation proofs across schema, environment and module boundaries. The current design keeps a fresh semantic pass as the correctness reference.
 
-The output protocol is intentionally smaller than the internal representation. It exposes types and knownness without serializing cty values. Debug output is for developers and may evolve. The diagnostic JSON contract has a versioned schema. SARIF uses Unicode code points. LSP uses UTF-16.
+The output protocol is intentionally smaller than the internal representation. It exposes types and knownness without serializing cty values. Diagnostics can include bounded display text for individual unmarked values. Debug output is for developers and may evolve. The diagnostic JSON contract has a versioned schema. SARIF uses Unicode code points. LSP uses UTF-16.
 
 ## Remaining precision limits
 
@@ -32,7 +32,7 @@ Gobra checks the annotated predicates extracted from production Go. Passing pred
 
 ## Agent inspection
 
-Run `tfck debug DIR` for the internal trace. The result is a snapshot, not a persistent identity service. An address names a declaration, iteration binding or assignment. Repeated assignment and binding nodes share a one-based instance ordinal within that expansion. Virtual representatives are labeled. No key value is serialized. Module invocations can repeat addresses across separate expansions.
+Run `tfck debug DIR` for the internal trace. The result is a snapshot, not a persistent identity service. An address names a declaration, iteration binding or assignment. Repeated assignment and binding nodes share a one-based instance ordinal within that expansion. Virtual representatives are labeled. Iteration bindings do not serialize key values. Unmarked object types show valid attribute identifiers, including keys represented as object attributes. Module invocations can repeat addresses across separate expansions.
 
 Input nodes record whether the source was symbolic, an assignment, an omitted default, a default selected by null, or a missing required value. Nullability and knownness are separate. A non-null string can still have an unknown value. A null string is known. Marked nodes omit their origin and redact the type. An expression query has its own node. Edges represent discovered dependencies. They do not establish path reachability.
 

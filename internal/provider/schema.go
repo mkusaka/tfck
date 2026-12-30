@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"slices"
 
@@ -188,30 +190,40 @@ func (r *Registry) Type(resource string) cty.Type {
 
 func (r *Registry) Validate(ctx context.Context, resource string, attrs map[string]cty.Value) []Diagnostic {
 	var ds diagnostics
-	if b := r.types[resource]; b != nil {
+	b := r.types[resource]
+	if b != nil {
 		config := b.normalize("", attrs, &ds, b.rpc != nil)
 		if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
-			ds = append(ds, b.rpc.validate(ctx, resource, config, b.ty)...)
+			showDetails := rpcDetailsAllowed(config, attrs)
+			config, _ = config.UnmarkDeep()
+			ds = append(ds, b.rpc.validate(ctx, resource, config, b.ty, showDetails)...)
 		}
 	}
 	if reason := r.blocked[resource]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
 	}
 	for name, rules := range r.rules[resource] {
+		start := len(ds)
 		for _, rule := range rules {
 			rule.check(name, attrs, &ds)
 		}
+		if b != nil && b.fields[name].sensitive {
+			for i := start; i < len(ds); i++ {
+				ds[i].Actual = ""
+			}
+		}
 	}
 	slices.SortFunc(ds, func(a, b Diagnostic) int {
-		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message))
+		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message),
+			cmp.Compare(a.Expected, b.Expected), cmp.Compare(a.Actual, b.Actual), cmp.Compare(a.Suggestion, b.Suggestion), cmp.Compare(a.ProviderMessage, b.ProviderMessage))
 	})
 	return slices.Compact(ds)
 }
 
 type diagnostics []Diagnostic
 
-func (ds *diagnostics) fail(code, name, message string) {
-	*ds = append(*ds, Diagnostic{Code: code, Severity: "error", Attribute: name, Message: message})
+func (ds *diagnostics) fail(code, name, message string, details Details) {
+	*ds = append(*ds, Diagnostic{Code: code, Severity: "error", Attribute: name, Message: message, Details: details})
 }
 
 func (ds *diagnostics) deferCheck(name string) {
@@ -224,14 +236,22 @@ func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnos
 	for name, v := range attrs {
 		f, ok := b.fields[name]
 		if !ok {
-			ds.fail("TFCK-V001", prefix+name, "Unsupported provider argument or block.")
+			details := Names(name, maps.Keys(b.fields))
+			if !b.fields[details.Suggestion].sensitive {
+				details.Actual = Display(v)
+			}
+			if prefix != "" && v != cty.NilVal && v.ContainsMarked() {
+				details.Suggestion = ""
+			}
+			ds.fail("TFCK-V001", prefix+name, "Unsupported provider argument or block.", details)
 		} else if !materialize && v != cty.NilVal && !v.IsNull() {
 			f.validate(prefix+name, v, ds)
 		}
 	}
 	for _, name := range b.required {
 		if v := attrs[name]; v == cty.NilVal || v.IsNull() {
-			ds.fail("TFCK-V002", prefix+name, "Required provider argument or block is missing.")
+			f := b.fields[name]
+			ds.fail("TFCK-V002", prefix+name, "Required provider argument or block is missing.", Details{Expected: "required " + TypeName(f.ty), Actual: Display(v)})
 		}
 	}
 	if !materialize {
@@ -250,16 +270,14 @@ func (b *block) normalize(prefix string, attrs map[string]cty.Value, ds *diagnos
 }
 
 func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
+	if f.sensitive || !v.IsKnown() && f.nested != nil && f.nested.sensitive {
+		v = v.Mark("sensitive")
+	}
 	if f.readOnly {
-		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.")
+		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.", Details{Expected: "omit this argument", Actual: Display(v)})
 	}
 	if f.deprecated {
-		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute."})
-	}
-	if v.Type().IsPrimitiveType() {
-		v, _ = v.Unmark()
-	} else {
-		v, _ = v.UnmarkDeep()
+		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute.", Details: Details{Expected: "non-deprecated argument", Actual: Display(v)}})
 	}
 	return f.coerce(path, v, ds)
 }
@@ -286,41 +304,58 @@ func (f field) empty() cty.Value {
 	return cty.NullVal(f.ty)
 }
 
+func (b *block) normalizeObject(path string, v cty.Value, ds *diagnostics) cty.Value {
+	raw, marks := v.Unmark()
+	attrs := raw.AsValueMap()
+	if len(marks) > 0 {
+		for k, child := range attrs {
+			attrs[k] = child.WithMarks(marks)
+		}
+	}
+	return b.normalize(path+".", attrs, ds, true).WithMarks(marks)
+}
+
 func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
+	original := v
 	if f.nested != nil {
 		if !v.IsKnown() {
 			if v.Type().IsPrimitiveType() {
-				return mismatch(path, f.ty, ds)
+				return mismatch(path, f.ty, original, ds)
 			}
 			if f.min > 0 || f.max > 0 {
 				ds.deferCheck(path)
 			}
-			return cty.UnknownVal(f.ty)
+			return cty.UnknownVal(f.ty).WithSameMarks(v)
 		}
-		if !v.CanIterateElements() {
-			return mismatch(path, f.ty, ds)
+		raw, marks := v.Unmark()
+		if !raw.CanIterateElements() {
+			return mismatch(path, f.ty, original, ds)
 		}
 		// Repeated block declarations arrive as tuples, including singletons.
 		one := f.mode == "single" || f.mode == "group"
 		mapping := v.Type().IsObjectType() || v.Type().IsMapType()
 		if one && mapping {
-			return f.nested.normalize(path+".", v.AsValueMap(), ds, true)
+			return f.nested.normalizeObject(path, v, ds)
 		}
 		if (f.mode == "map") != mapping {
-			return mismatch(path, f.ty, ds)
+			return mismatch(path, f.ty, original, ds)
 		}
 		var list []cty.Value
 		keyed := map[string]cty.Value{}
-		for it := v.ElementIterator(); it.Next(); {
+		for it := raw.ElementIterator(); it.Next(); {
 			k, x := it.Element()
+			x = x.WithMarks(marks)
 			var y cty.Value
 			switch {
 			case !x.IsKnown() && !x.Type().IsPrimitiveType():
-				y = cty.UnknownVal(f.nested.ty)
+				y = cty.UnknownVal(f.nested.ty).WithSameMarks(x)
+				if f.nested.sensitive {
+					y = y.Mark("sensitive")
+				}
 			case !x.IsNull() && (x.Type().IsObjectType() || x.Type().IsMapType()):
-				y = f.nested.normalize(path+".", x.AsValueMap(), ds, true)
+				y = f.nested.normalizeObject(path, x, ds)
 			default:
-				return mismatch(path, f.ty, ds)
+				return mismatch(path, f.ty, original, ds)
 			}
 			if mapping {
 				keyed[k.AsString()] = y
@@ -333,31 +368,51 @@ func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 				return list[0]
 			}
 			if len(list) > 1 || f.min > 0 || f.required {
-				ds.fail("TFCK-V005", path, "Incorrect number of provider blocks.")
+				f.badCount(path, original, len(list), ds)
 			}
-			return f.empty()
+			return f.empty().WithMarks(marks)
 		}
 		if mapping {
 			v = cty.ObjectVal(keyed)
 		} else {
 			v = cty.TupleVal(list)
 		}
+		v = v.WithMarks(marks)
 	}
 	result, err := convert.Convert(v, f.ty)
 	if err != nil {
-		return mismatch(path, f.ty, ds)
+		return mismatch(path, f.ty, original, ds)
 	}
 	if f.min > 0 || f.max > 0 {
-		if !result.Length().IsKnown() {
+		raw, _ := result.Unmark()
+		if !raw.Length().IsKnown() {
 			ds.deferCheck(path)
-		} else if count := uint64(result.LengthInt()); count < f.min || (f.max != 0 && count > f.max) {
-			ds.fail("TFCK-V005", path, "Incorrect number of provider blocks.")
+		} else if count := uint64(raw.LengthInt()); count < f.min || (f.max != 0 && count > f.max) {
+			f.badCount(path, original, int(count), ds)
 		}
 	}
 	return result
 }
 
-func mismatch(path string, ty cty.Type, ds *diagnostics) cty.Value {
-	ds.fail("TFCK-V006", path, "Value cannot be converted to the provider's declared type.")
+func (f field) badCount(path string, v cty.Value, count int, ds *diagnostics) {
+	expected := fmt.Sprintf("at least %d blocks", f.min)
+	switch {
+	case f.mode == "single" || f.mode == "group":
+		expected = "at most one block"
+		if f.required || f.min > 0 {
+			expected = "one block"
+		}
+	case f.max > 0:
+		expected = fmt.Sprintf("between %d and %d blocks", f.min, f.max)
+	}
+	d := Details{Expected: expected}
+	if !v.ContainsMarked() {
+		d.Actual = Display(cty.NumberIntVal(int64(count)))
+	}
+	ds.fail("TFCK-V005", path, "Incorrect number of provider blocks.", d)
+}
+
+func mismatch(path string, ty cty.Type, v cty.Value, ds *diagnostics) cty.Value {
+	ds.fail("TFCK-V006", path, "Value cannot be converted to the provider's declared type.", Details{Expected: TypeName(ty), Actual: Display(v)})
 	return cty.UnknownVal(ty)
 }
