@@ -38,11 +38,11 @@ type block struct {
 }
 
 type field struct {
-	ty                                                 cty.Type
-	required, readOnly, deprecated, isBlock, sensitive bool
-	mode                                               string
-	nested                                             *block
-	min, max                                           uint64
+	ty                                                           cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive bool
+	mode                                                         string
+	nested                                                       *block
+	min, max                                                     uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -125,7 +125,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
@@ -184,6 +184,12 @@ func (r *Registry) Type(resource string) cty.Type {
 		return b.ty
 	}
 	return cty.DynamicPseudoType
+}
+
+// Computed reports whether the provider can supply an omitted attribute.
+func (r *Registry) Computed(resource, attribute string) bool {
+	b := r.types[resource]
+	return b != nil && b.fields[attribute].computed
 }
 
 func (r *Registry) Validate(ctx context.Context, resource string, attrs map[string]cty.Value) []Diagnostic {

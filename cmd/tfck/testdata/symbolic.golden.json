@@ -49,21 +49,6 @@
     },
     {
       "address": "aws_sqs_queue.this",
-      "code": "TFCK_KEYS",
-      "severity": "deferred",
-      "certainty": "unknown",
-      "message": "Instance keys depend on unknown inputs",
-      "range": {
-        "file": "main.tf",
-        "line": 12,
-        "column": 3,
-        "end_line": 12,
-        "end_column": 31
-      },
-      "id": "c87d6b3a13fb4b35d10da89d"
-    },
-    {
-      "address": "aws_sqs_queue.this",
       "code": "TFCK-V008",
       "severity": "deferred",
       "certainty": "unknown",
@@ -78,6 +63,6 @@
       "id": "70d816b0b3326f05946b5d6e"
     }
   ],
-  "deferred": 3,
+  "deferred": 2,
   "errors": 0
 }

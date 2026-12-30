@@ -44,6 +44,7 @@ type module struct {
 	base        *hcl.EvalContext
 	items       map[string]*decl
 	inputs      map[string]input
+	children    map[string]*module
 	current     *decl
 	checks      []*hcl.Block
 	pending     []string
@@ -427,6 +428,12 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 	if child.read() != nil {
 		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
 		return cty.DynamicVal
+	}
+	if attrs["count"] == nil && attrs["for_each"] == nil {
+		if m.children == nil {
+			m.children = map[string]*module{}
+		}
+		m.children[b.Labels[0]] = child
 	}
 	return child.run()
 }
