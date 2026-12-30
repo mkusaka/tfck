@@ -15,6 +15,8 @@ notices="$stage/files/THIRD_PARTY_NOTICES.txt"
 {
   printf 'Go standard library and runtime\n\n'
   cat "$(go env GOROOT)/LICENSE"
+  printf "\nGo 1.25.8 DEFLATE writer (compatibility implementation)\n"
+  cat internal/builtin/flate125/LICENSE
 } > "$notices"
 
 for target in $targets; do

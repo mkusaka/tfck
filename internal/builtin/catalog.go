@@ -47,7 +47,7 @@ func unary(f func(string) string) fn {
 func predicate(f func(string, string) bool) fn {
 	return fixed(boolean, func(a []value) (value, error) { return cty.BoolVal(f(a[0].AsString(), a[1].AsString())), nil }, str, str)
 }
-func unknown([]value) (value, error) { return cty.UnknownVal(str), nil }
+func unknown([]value) (value, error) { return cty.UnknownVal(str).RefineNotNull(), nil }
 func deferred() fn                   { return fixed(str, unknown) }
 
 // Functions returns an isolated evaluation environment. File access is disabled
@@ -147,17 +147,19 @@ var base = sync.OnceValue(func() map[string]fn {
 			}
 			return a[0], nil
 		}, str),
-		"abspath":       fixed(str, unknown, str),
+		"abspath": fixed(str, func(a []value) (value, error) {
+			path := a[0].AsString()
+			if !filepath.IsAbs(path) {
+				// Terraform's working directory need not be the module root.
+				return unknown(a)
+			}
+			return cty.StringVal(filepath.ToSlash(filepath.Clean(path))), nil
+		}, str),
 		"plantimestamp": deferred(),
 		"timestamp":     deferred(),
 		"uuid":          deferred(),
-		"bcrypt": function.New(&function.Spec{Params: []param{arg(str)}, VarParam: new(arg(num)), Type: function.StaticReturnType(str), Impl: func(a []value, _ typ) (value, error) {
-			if len(a) > 2 {
-				return cty.NilVal, invalid
-			}
-			return unknown(a)
-		}}),
-		"rsadecrypt": fixed(str, func([]value) (value, error) { return cty.UnknownVal(str).Mark("sensitive"), nil }, str, str),
+		"bcrypt":        bcryptShape(),
+		"rsadecrypt":    rsaShape(),
 		"replace": fixed(str, func(a []value) (value, error) {
 			p := a[1].AsString()
 			if len(p) > 1 && strings.HasPrefix(p, "/") && strings.HasSuffix(p, "/") {

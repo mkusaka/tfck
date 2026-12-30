@@ -1,13 +1,10 @@
 package builtin
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/base64"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,9 +85,12 @@ var samples = []string{
 	`startswith("abc","ab")`, `endswith("abc","bc")`, `strcontains("abc","b")`, `replace("a1b2","/[0-9]/","")`,
 	`timecmp("2020-01-01T00:00:00Z","2021-01-01T00:00:00Z")`,
 	`cidrhost("192.0.2.0/24",-2)`, `cidrnetmask("192.0.2.0/24")`, `cidrsubnet("2001:db8::/32",16,3)`,
-	`cidrsubnets("10.0.0.0/8",8,4,6)`, `uuidv5("dns","example.org")`, `base64gzip("hello")`,
+	`cidrsubnets("10.0.0.0/8",8,4,6)`, `uuidv5("dns","example.org")`, `base64gzip("hello")`, `base64gzip("")`, `base64gzip("こんにちは")`,
+	`base64gzip(join("",[for i in range(600):sha512(tostring(i))]))`,
 	`base64decode(base64encode("é"))`, `textdecodebase64(textencodebase64("hello","UTF-16LE"),"UTF-16LE")`, `urlencode("a b?")`,
 	`try({a=1}.b, 42)`, `can({a=1}.b)`, `issensitive(sensitive("abc"))`, `nonsensitive(sensitive(42))`,
+	`can(bcrypt("example",32))`, `can(bcrypt("example",4.2))`, `can(bcrypt("example",4,4))`,
+	`can(bcrypt(format("%073d",1),4))`, `can(rsadecrypt("!","example"))`, `can(rsadecrypt("dGVzdA==","example"))`,
 	`{for k,v in tomap({a={n=1},b={n=2}}): k=>v.n}`, `convert("2",number)`,
 }
 
@@ -99,24 +99,28 @@ func TestTerraformDifferential(t *testing.T) {
 	if bin == "" {
 		t.Skip("set TFCK_TERRAFORM to the Terraform executable")
 	}
-	// Run in a fresh fixture directory. The oracle never sees a user's configuration.
-	cmd := exec.CommandContext(t.Context(), bin, "console", "-no-color")
-	cmd.Dir = sampleDir(t)
-	cmd.Env = []string{"HOME=" + cmd.Dir, "CHECKPOINT_DISABLE=1", "PATH=" + os.Getenv("PATH")}
-	cmd.Stdin = strings.NewReader("jsonencode([" + strings.Join(samples, ",") + "])\n")
-	b, e := cmd.Output()
-	if e != nil {
-		if exit, ok := e.(*exec.ExitError); ok {
-			t.Log(string(exit.Stderr))
+	dir := sampleDir(t)
+	want := oracleBatch(t, bin, dir, samples)
+	ctx := sampleContext(dir)
+	t.Run("runtime", func(t *testing.T) {
+		// Do not compare or print paths, salts, timestamps or random IDs.
+		runtime := oracleBatch(t, bin, dir, []string{
+			`length(timestamp())`, `length(uuid())`, `length(bcrypt("example",4))`, `basename(abspath("example"))`,
+		})
+		if !reflect.DeepEqual(runtime, []any{float64(20), float64(36), float64(60), "example"}) {
+			t.Error("unexpected runtime value shape")
 		}
-		t.Fatal(e)
-	}
-	var encoded string
-	var want []any
-	if json.Unmarshal(b, &encoded) != nil || json.Unmarshal([]byte(encoded), &want) != nil || len(want) != len(samples) {
-		t.Fatal("unexpected oracle response")
-	}
-	ctx := sampleContext(cmd.Dir)
+		// plantimestamp is unavailable at the console prompt. Exercise it
+		// via a provider-free local in an isolated, in-memory plan.
+		if err := os.WriteFile(filepath.Join(dir, "clock.tf"), []byte("locals { clock = plantimestamp() }\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		plan := oracleBatch(t, bin, dir, []string{`length(local.clock)`}, "-plan")
+		if plan[0] != float64(20) {
+			t.Error("unexpected plan timestamp shape")
+		}
+		checkRuntimeOnly(t)
+	})
 	for i, sample := range samples {
 		x, d := hclsyntax.ParseExpression([]byte("jsonencode("+sample+")"), "case.tf", hcl.InitialPos)
 		if d.HasErrors() {
@@ -129,12 +133,8 @@ func TestTerraformDifferential(t *testing.T) {
 			t.Errorf("%s: no result, diagnostics %s", sample, d.Error())
 			continue
 		}
-		if sample == `base64gzip("hello")` {
-			t.Run("base64gzip_wire", func(t *testing.T) { checkGzipWire(t, got, want[i]) })
-			continue
-		}
 		if !reflect.DeepEqual(got, want[i]) {
-			t.Errorf("%s: got %v, want %v", sample, got, want[i])
+			t.Errorf("%s: different value from Terraform", sample)
 		}
 	}
 }
@@ -168,36 +168,20 @@ func evaluateSample(t *testing.T, ctx *hcl.EvalContext, sample string) {
 	}
 }
 
-// The same payload may use different valid DEFLATE blocks across Go releases.
-// Compare exact uncompressed bytes and keep the encoded discrepancy visible.
-func checkGzipWire(t *testing.T, actual, oracle any) {
+func oracleBatch(t *testing.T, bin, dir string, expressions []string, flags ...string) []any {
 	t.Helper()
-	decode := func(encoded any) []byte {
-		t.Helper()
-		text, ok := encoded.(string)
-		if !ok {
-			t.Fatal("expected a base64 string")
-		}
-		data, err := base64.StdEncoding.Strict().DecodeString(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer r.Close()
-		payload, err := io.ReadAll(io.LimitReader(r, 6))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return payload
+	cmd := exec.CommandContext(t.Context(), bin, append([]string{"console", "-no-color"}, flags...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "CHECKPOINT_DISABLE=1", "PATH=" + os.Getenv("PATH")}
+	cmd.Stdin = strings.NewReader("jsonencode([" + strings.Join(expressions, ",") + "])\n")
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatal("Terraform console failed")
 	}
-	got, want := decode(actual), decode(oracle)
-	if !bytes.Equal(got, want) || string(want) != "hello" {
-		t.Fatal("gzip payload mismatch")
+	var encoded string
+	var want []any
+	if json.Unmarshal(b, &encoded) != nil || json.Unmarshal([]byte(encoded), &want) != nil || len(want) != len(expressions) {
+		t.Fatal("unexpected oracle response")
 	}
-	if actual != oracle {
-		t.Logf("base64gzip wire bytes differ for the hello fixture: tfck=%s terraform=%s", actual, oracle)
-	}
+	return want
 }

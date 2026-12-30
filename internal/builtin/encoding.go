@@ -2,18 +2,20 @@ package builtin
 
 import (
 	"bytes"
-	"compress/gzip"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"hash/crc32"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
+	flate125 "github.com/mkusaka/tfck/internal/builtin/flate125"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/encoding/ianaindex"
 )
@@ -48,14 +50,29 @@ func encodings(m map[string]fn) {
 		m[name] = unary(func(x string) string { return digest(name, []byte(x)) })
 	}
 	m["urlencode"] = unary(url.QueryEscape)
-	m["base64gzip"] = unary(func(x string) string {
+	m["base64gzip"] = fixed(str, func(a []value) (value, error) {
+		// Terraform 1.15 uses Go 1.25 DEFLATE blocks and an explicit sync
+		// flush. Use a fixed RFC 1952 header (MTIME=0, OS=unknown).
+		raw := []byte(a[0].AsString())
 		var b bytes.Buffer
-		w := gzip.NewWriter(&b)
-		w.Write([]byte(x))
-		w.Flush() // Match the explicit flush in Terraform base64gzip.
-		w.Close()
-		return b64.EncodeToString(b.Bytes())
-	})
+		b.Write([]byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255})
+		w, err := flate125.NewWriter(&b, flate125.DefaultCompression)
+		if err != nil {
+			return cty.NilVal, err
+		}
+		if _, err = w.Write(raw); err != nil {
+			return cty.NilVal, err
+		}
+		if err = w.Flush(); err != nil {
+			return cty.NilVal, err
+		}
+		if err = w.Close(); err != nil {
+			return cty.NilVal, err
+		}
+		wire := binary.LittleEndian.AppendUint32(b.Bytes(), crc32.ChecksumIEEE(raw))
+		wire = binary.LittleEndian.AppendUint32(wire, uint32(len(raw)))
+		return cty.StringVal(b64.EncodeToString(wire)), nil
+	}, str)
 	m["base64decode"] = fixed(str, func(a []value) (value, error) {
 		b, e := b64.DecodeString(a[0].AsString())
 		if e != nil || !utf8.Valid(b) {

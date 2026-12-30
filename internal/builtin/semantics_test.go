@@ -1,7 +1,12 @@
 package builtin
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/quick"
 	"unicode/utf8"
@@ -168,20 +173,88 @@ func TestInvalidArguments(t *testing.T) {
 	}
 }
 
-func TestRuntimeOnly(t *testing.T) {
+func TestRuntimeOnly(t *testing.T) { checkRuntimeOnly(t) }
+
+func checkRuntimeOnly(t *testing.T) {
+	t.Helper()
 	m := Functions("")
 	for name, args := range map[string][]value{
 		"abspath":       {cty.StringVal("example")},
 		"bcrypt":        {cty.StringVal("test")},
-		"rsadecrypt":    {cty.StringVal("test"), cty.StringVal("test")},
+		"rsadecrypt":    {cty.StringVal("dGVzdA=="), cty.UnknownVal(str)},
 		"plantimestamp": nil, "timestamp": nil, "uuid": nil,
 	} {
 		got, e := m[name].Call(args)
 		if e != nil || got.IsKnown() || !got.Type().Equals(str) {
 			t.Errorf("%s expected deferred string, got %#v %v", name, got, e)
 		}
+		plain, _ := got.Unmark()
+		if !plain.Range().DefinitelyNotNull() {
+			t.Errorf("%s result may be null", name)
+		}
 		if name == "rsadecrypt" && !got.HasMark("sensitive") {
 			t.Error("deferred plaintext should remain sensitive")
 		}
+	}
+}
+
+func TestRuntimeArguments(t *testing.T) {
+	m := Functions("")
+	dir := t.TempDir()
+	input := dir + string(filepath.Separator) + "child" + string(filepath.Separator) + ".."
+	got, err := m["abspath"].Call([]value{cty.StringVal(input)})
+	if err != nil || !got.RawEquals(cty.StringVal(filepath.ToSlash(dir))) {
+		t.Error("explicit absolute path should be cleaned without reading the working directory")
+	}
+	for _, args := range [][]value{
+		{cty.UnknownVal(str), cty.NumberIntVal(32)},
+		{cty.StringVal(strings.Repeat("é", 37)), cty.UnknownVal(num)},
+	} {
+		if _, err := m["bcrypt"].Call(args); err == nil {
+			t.Error("expected known invalid bcrypt argument")
+		}
+	}
+	if _, err := m["rsadecrypt"].Call([]value{cty.StringVal("!"), cty.UnknownVal(str)}); err == nil {
+		t.Error("malformed base64 accepted")
+	}
+}
+
+func TestGzipWire(t *testing.T) {
+	f := Functions("")["base64gzip"]
+	// Terraform 1.15.0 console outputs. Keep these checks active offline.
+	for input, want := range map[string]string{
+		"":      "H4sIAAAAAAAA/wAAAP//AQAA//8AAAAAAAAAAA==",
+		"hello": "H4sIAAAAAAAA/8pIzcnJBwAAAP//AQAA//+GphA2BQAAAA==",
+		"こんにちは": "H4sIAAAAAAAA/3rcOPlx0+THjasfNy583LgeAAAA//8BAAD//+cbhLgPAAAA",
+	} {
+		got, err := f.Call([]value{cty.StringVal(input)})
+		if err != nil || !got.RawEquals(cty.StringVal(want)) {
+			t.Errorf("gzip wire mismatch for %q", input)
+		}
+	}
+}
+
+func TestGzipRoundTrip(t *testing.T) {
+	f := Functions("")["base64gzip"]
+	if err := quick.Check(func(input string) bool {
+		v := cty.StringVal(input)
+		got, err := f.Call([]value{v})
+		if err != nil {
+			return false
+		}
+		data, err := b64.Strict().DecodeString(got.AsString())
+		if err != nil {
+			return false
+		}
+		reader, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return false
+		}
+		defer reader.Close()
+		text := v.AsString()
+		decoded, err := io.ReadAll(io.LimitReader(reader, int64(len(text))+1))
+		return err == nil && string(decoded) == text
+	}, nil); err != nil {
+		t.Fatal(err)
 	}
 }

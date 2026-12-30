@@ -12,13 +12,25 @@ The canonical function inventory tracks Terraform 1.15.0. Registration covers 11
 
 ## Validation
 
-Run `go test ./internal/builtin` from the repository root. The suite checks the function inventory, type propagation, generated inputs for set idempotence and fuzz seeds for base64 round trips. Run `sh internal/builtin/differential.sh` to compare a batch of pure expression results against Terraform 1.15.0 in one isolated console process. Set `TFCK_TERRAFORM` to override the executable. This comparison uses JSON, so tests for type fidelity run separately.
+Run `go test ./internal/builtin` from the repository root. The suite checks the function inventory, type propagation, generated inputs for set idempotence and fuzz seeds for base64 round trips and property checks for gzip framing. Run `sh internal/builtin/differential.sh` to compare expression results against Terraform 1.15.0 in isolated console processes. Set `TFCK_TERRAFORM` to override the executable. This comparison uses JSON, so tests for type fidelity run separately.
 
 Use `go test -run '^$' -bench . -benchmem ./internal/builtin` to measure environment construction and conversion overhead.
 
 ## Results and trade-offs
 
-The Terraform 1.15.0 oracle agreed on all 113 expression values with Go 1.25.6. With Go 1.27.5, 112 matched exactly and one gzip fixture matched after decompression. They exercise 113 canonical functions, including nested calls. The remaining six (`abspath`, `bcrypt`, `plantimestamp`, `rsadecrypt`, `timestamp`, `uuid`) have explicit tests for typed deferral. Matching selected outputs does not establish equivalence on all inputs. The gzip adapter flushes the writer before closing it. The compressor can still choose different valid DEFLATE blocks across Go versions. Run the differential test with `-v` to see both encoded strings for the public hello fixture. The gzip subtest validates base64, decompresses both results, verifies checksums and compares exact payload bytes. Equality checks, hashes of `base64gzip` output and instance keys derived from those hashes can therefore differ from Terraform. Verify byte-dependent results with the target Terraform binary.
+The Terraform 1.15.0 oracle agreed on all 122 deterministic JSON fixtures with Go 1.27.5, including malformed argument probes and four exact `base64gzip` strings. The gzip fixtures cover empty, ASCII, UTF-8 and multi-window inputs. An earlier experiment with Go 1.27's standard compressor produced different bytes for the same payload. The evaluator now uses a [pinned Go DEFLATE writer](flate125/README.md) with an explicit sync flush. The fixtures exercise selected cases only.
+
+### Runtime-dependent functions
+
+The analyzer retains a non-null string type for successful calls that require runtime information. It never substitutes the analyzer's clock or working directory.
+
+| Function | Static behavior | Terraform oracle |
+| --- | --- | --- |
+| `abspath` | Clean explicit absolute paths. Defer relative paths because the working directory may differ from the module directory. | Check the basename without exposing a host path. |
+| `timestamp`, `uuid` | Defer clock and random values. | Check the lengths of generated strings. |
+| `plantimestamp` | Defer until a plan exists. | Evaluate a local with `console -plan` in a provider-free fixture because the console prompt lacks this function. |
+| `bcrypt` | Validate arity, the 72-byte limit and integral cost up to 31. Defer salted hashes. | Compare invalid calls through `can` and check output length at cost 4. |
+| `rsadecrypt` | Reject invalid base64 or a missing PEM start marker. Retain a sensitive unknown for potential plaintext. No key parsing or decryption occurs. | Compare malformed input through `can` without supplying private keys. |
 
 After reviewing the evaluator, we moved root-independent function descriptors into immutable tables initialized with `sync.OnceValue`. A module receives its own map. Template contexts are constructed only when first used. `matchkeys` now indexes unified keys once instead of scanning the search list for every element.
 
