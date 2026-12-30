@@ -2,12 +2,12 @@ package analysis
 
 import (
 	"maps"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
-	"strings"
 )
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
@@ -53,6 +53,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.add("TFCK_META", "error", "Cannot combine count and for_each", x.Range)
 			return cty.DynamicVal
 		}
+		before := m.report.Errors
 		n, _ := m.eval(x.Expr, nil).Unmark()
 		m.checkMetaNull(x.Expr)
 		v, err := convert.Convert(n, cty.Number)
@@ -62,7 +63,17 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		at := func(i cty.Value) cty.Value { return one(bindings{"count": cty.ObjectVal(bindings{"index": i})}) }
 		if !v.IsKnown() {
-			m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
+			dep := expansionUnknown
+			walk := expansionWalkBudget
+			if m.report.Errors == before {
+				dep = walk.expr(m, x.Expr, nil, false, nil)
+			}
+			switch {
+			case dep == expansionApply:
+				m.applyKeys("Count may depend on an attribute computed at apply", x.Range)
+			case dep != expansionPlan || !walk.count(m, x.Expr, v):
+				m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
+			}
 			m.possible++
 			sample := at(cty.UnknownVal(cty.Number).RefineNotNull())
 			m.possible--
@@ -99,6 +110,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	if x == nil {
 		return one(bindings{})
 	}
+	before := m.report.Errors
 	raw := m.eval(x.Expr, nil)
 	m.checkMetaNull(x.Expr)
 	v, marks := raw.Unmark()
@@ -122,6 +134,11 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		v = cty.ObjectVal(vals)
 	}
 	if !v.IsKnown() || t.IsSetType() && !v.IsWhollyKnown() {
+		dep := expansionUnknown
+		if m.report.Errors == before {
+			walk := expansionWalkBudget
+			dep = walk.expr(m, x.Expr, nil, true, nil)
+		}
 		item := cty.DynamicVal
 		if t.IsCollectionType() {
 			item = cty.UnknownVal(t.ElementType())
@@ -133,7 +150,12 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		sample := at(key, item)
 		m.possible--
-		m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
+		switch {
+		case dep == expansionApply:
+			m.applyKeys("Instance keys may depend on an attribute computed at apply", x.Range)
+		case dep != expansionPlan || t == cty.DynamicPseudoType || t.IsSetType() && t.ElementType() != cty.String:
+			m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
+		}
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
 	if v.LengthInt() == 0 {

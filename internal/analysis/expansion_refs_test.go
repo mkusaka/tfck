@@ -1,0 +1,184 @@
+package analysis
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/mkusaka/tfck/internal/provider"
+)
+
+const expansionFixture = `
+variable "create" { type = bool }
+variable "n" { type = number }
+variable "name" { type = string }
+variable "items" { type = map(string) }
+variable "names" { type = list(string) }
+variable "uncertain" { type = any }
+locals {
+  len = length(var.items)
+  proven = (max(local.len, 2) + min(local.len, 1)) * 2
+  derived = aws_sqs_queue.app[0].arn
+  projected = toset([for k, v in aws_sqs_queue.origin : k])
+  use_computed = false
+}
+resource "aws_sqs_queue" "app" {
+  count = var.create ? 1 : 0
+  name = var.name
+}
+resource "aws_sqs_queue" "singleton" {}
+resource "aws_sqs_queue" "origin" {
+  for_each = { for k, v in var.items : k => v }
+  name = each.value
+}
+data "sample" "remote" {}
+check "input" {
+  assert {
+    condition = var.create
+    error_message = "Set the flag"
+  }
+}
+`
+
+func TestExpansionChecks(t *testing.T) {
+	reg, err := provider.Load("../provider/testdata/aws-schema.json", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, meta, code string }{
+		{"conditional count", "count = var.create ? 1 : 0", ""},
+		{"count arithmetic and local aliases", "count = local.proven", ""},
+		{"unproven input count", "count = var.n", "TFCK_COUNT"},
+		{"fractional arm", "count = var.create ? 1 : 0.5", "TFCK_COUNT"},
+		{"negative arm", "count = var.create ? 1 : -1", "TFCK_COUNT"},
+		{"apply-dependent count guard", `count = local.derived == "" ? 1 : 0`, "TFCK_APPLY_KEYS"},
+		{"data-dependent count guard", `count = data.sample.remote.name == "" ? 1 : 0`, "TFCK_COUNT"},
+		{"configured count guard", `count = aws_sqs_queue.app[0].name == "" ? 1 : 0`, ""},
+		{"count ignores splat values", "count = length(aws_sqs_queue.app[*].arn)", ""},
+		{"input map", "for_each = var.items", ""},
+		{"input set", "for_each = toset(var.names)", ""},
+		{"unknown type", "for_each = var.uncertain", "TFCK_KEYS"},
+		{"resource splat", "for_each = toset(aws_sqs_queue.app[*].arn)", "TFCK_APPLY_KEYS"},
+		{"singleton splat", "for_each = toset(aws_sqs_queue.singleton[*].arn)", "TFCK_APPLY_KEYS"},
+		{"resource alias", "for_each = toset([local.derived])", "TFCK_APPLY_KEYS"},
+		{"computed map key", `for_each = { (local.derived) = "value" }`, "TFCK_APPLY_KEYS"},
+		{"value only", "for_each = { app = local.derived }", ""},
+		{"chaining", "for_each = aws_sqs_queue.origin", ""},
+		{"projecting keys", "for_each = toset([for k, v in aws_sqs_queue.origin : k])", ""},
+		{"aliased key projection", "for_each = local.projected", ""},
+		{"unreachable computed attribute", "for_each = local.use_computed ? toset([local.derived]) : toset(var.names)", ""},
+		{"filtering by resource value", `for_each = { for k, v in aws_sqs_queue.origin : k => v if v.arn != "" }`, "TFCK_APPLY_KEYS"},
+		{"configured splat", "for_each = toset(aws_sqs_queue.app[*].name)", ""},
+		{"configured by iteration", "for_each = toset([for v in aws_sqs_queue.origin : v.name])", ""},
+		{"omitted optional is not computed", "for_each = toset(aws_sqs_queue.app[*].name_prefix)", "TFCK_KEYS"},
+		{"data source", "for_each = tomap(data.sample.remote.items)", "TFCK_KEYS"},
+		{"ambiguous fallback", `for_each = toset([try(var.names[0], local.derived)])`, "TFCK_KEYS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := snapshot(t, expansionFixture+fmt.Sprintf("\nresource \"aws_sqs_queue\" \"target\" {\n %s\n}\n", tc.meta))
+			opt.Provider = reg
+			r := check(t, opt)
+			assertExpansionDiagnostic(t, r, "aws_sqs_queue.target", tc.code)
+			assertExpansionDiagnostic(t, r, "", "TFCK_CONDITION")
+		})
+	}
+}
+
+func TestExpansionWithoutSchema(t *testing.T) {
+	opt := snapshot(t, expansionFixture+`
+resource "aws_sqs_queue" "keys" { for_each = local.projected }
+resource "aws_sqs_queue" "unverified" { for_each = toset([local.derived]) }
+`)
+	r := check(t, opt)
+	assertExpansionDiagnostic(t, r, "aws_sqs_queue.keys", "TFCK_SCHEMA")
+	var deferred bool
+	for _, d := range r.Diagnostics {
+		if d.Address == "aws_sqs_queue.unverified" {
+			if d.Code == "TFCK_APPLY_KEYS" {
+				t.Fatal(d)
+			}
+			deferred = deferred || d.Code == "TFCK_KEYS" && d.Severity == "deferred"
+		}
+	}
+	if !deferred {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
+func TestExpansionRepresentativeError(t *testing.T) {
+	opt := snapshot(t, `
+variable "items" { type = map(object({ name = string })) }
+resource "sample" "target" {
+  for_each = var.items
+  name = each.value.missing
+}
+`)
+	r := check(t, opt)
+	for _, d := range r.Diagnostics {
+		if d.Code == "TFCK_KEYS" {
+			t.Fatal(d)
+		}
+	}
+	for _, d := range r.Diagnostics {
+		if d.Code == "TFCK_EXPRESSION" && d.Severity == "error" && d.Certainty == "possible" {
+			return
+		}
+	}
+	t.Fatal(r.Diagnostics)
+}
+
+func TestExpansionChecksAcrossModule(t *testing.T) {
+	for _, tc := range []struct{ name, source, code string }{
+		{"input list", "var.names", ""},
+		{"computed list", "aws_sqs_queue.app[*].arn", "TFCK_APPLY_KEYS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := childSnapshot(t, expansionFixture+fmt.Sprintf(`
+module "forward" {
+  source = "./child"
+  names = %s
+}
+resource "aws_sqs_queue" "target" {
+  for_each = module.forward.names
+}
+`, tc.source))
+			opt.Strict = false
+			opt.Files["child/main.tf"] = []byte(`
+variable "names" { type = list(string) }
+resource "aws_sqs_queue" "target" { for_each = toset(var.names) }
+output "names" { value = toset(var.names) }
+`)
+			var err error
+			opt.Provider, err = provider.Load("../provider/testdata/aws-schema.json", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := check(t, opt)
+			assertExpansionDiagnostic(t, r, "aws_sqs_queue.target", tc.code)
+			assertExpansionDiagnostic(t, r, "module.forward.aws_sqs_queue.target", tc.code)
+		})
+	}
+}
+
+func assertExpansionDiagnostic(t *testing.T, r Report, address, code string) {
+	t.Helper()
+	if r.Errors != 0 {
+		t.Fatalf("unexpected errors: %+v", r.Diagnostics)
+	}
+	severity, certainty := "deferred", "unknown"
+	if code == "TFCK_APPLY_KEYS" {
+		severity, certainty = "warning", "possible"
+	}
+	for _, d := range r.Diagnostics {
+		if d.Address != address {
+			continue
+		}
+		if d.Code != code || d.Severity != severity || d.Certainty != certainty {
+			t.Errorf("%s: unexpected diagnostic %+v (want %q)", address, d, code)
+		} else {
+			code = ""
+		}
+	}
+	if code != "" {
+		t.Errorf("%s: missing %s; got %+v", address, code, r.Diagnostics)
+	}
+}

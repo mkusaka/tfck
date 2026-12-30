@@ -1,6 +1,13 @@
 # Validation and fallback diagnostics
 
-The validation and fallback rules apply to both profiles. Speculative null-use warnings require strict symbolic mode. A warning does not increment the error count. A finding with possible certainty describes a reachable problem under some inputs. An error inside an instance or comprehension of unknown size is still an error with possible certainty, because every instance or element would fail. A deferred diagnostic identifies a check that needs additional information.
+The validation and fallback rules apply to both profiles. Speculative null-use warnings require strict symbolic mode. A warning does not increment the error count. A finding with possible certainty describes a reachable problem under some inputs. An error inside an instance or comprehension of unknown size is still an error with possible certainty, because every instance or element would fail. A deferred diagnostic means a check could not be performed with the available information. An unknown value alone does not cause deferral if the check was performed on a representative instance.
+
+## Instance expansion
+
+- **TFCK_COUNT** is deferred if tfck cannot prove an unknown count is a non-negative integer, as with an unconstrained `var.n`. The proof handles non-negative integer literals, conditionals, `length`, `min` and `max`, local aliases, addition and multiplication.
+- **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown input maps or sets of strings and key-preserving projections need no deferral. Unknown map values do not determine instance keys.
+- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. Data sources, missing schema information and ambiguous dependencies stay deferred.
+- **TFCK_CONDITION** stays deferred when a condition cannot be decided.
 
 ## Comparing input validation with provider constraints
 
