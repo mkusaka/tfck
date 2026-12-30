@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "resources": {
+    "aws_sqs_queue": {
+      "delay_seconds": [{"kind": "integer_range", "min": 0, "max": 900}],
+      "name": [{"kind": "conflicts_with", "fields": ["name_prefix"]}]
+    }
+  }
+}

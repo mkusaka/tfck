@@ -1,0 +1,215 @@
+package provider
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/quick"
+
+	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/zclconf/go-cty/cty"
+)
+
+func example(t testing.TB) *Registry {
+	t.Helper()
+	r, err := Load("testdata/aws-schema.json", "testdata/aws-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestConstraintBoundaries(t *testing.T) {
+	r := example(t)
+	for _, n := range []int64{-1, 0, 1, 899, 900, 901} {
+		ds := r.Validate(t.Context(), "aws_sqs_queue", map[string]cty.Value{"delay_seconds": cty.NumberIntVal(n)})
+		if (len(ds) == 0) != (0 <= n && n <= 900) {
+			t.Fatalf("delay %d: %v", n, ds)
+		}
+	}
+	for _, tc := range []struct {
+		value cty.Value
+		want  string
+	}{
+		{cty.NumberFloatVal(1.5), "error"},
+		{cty.UnknownVal(cty.Number), "deferred"},
+		{cty.StringVal("901").Mark("sensitive"), "error"},
+	} {
+		ds := r.Validate(t.Context(), "aws_sqs_queue", map[string]cty.Value{"delay_seconds": tc.value})
+		if len(ds) != 1 || ds[0].Severity != tc.want {
+			t.Fatal(ds)
+		}
+	}
+}
+
+func TestConstraintProperty(t *testing.T) {
+	if err := quick.Check(func(a, b, n int64) bool {
+		return inRange(n, a, b) == !(n < a || n > b)
+	}, &quick.Config{MaxCount: 10000}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCatalog(t *testing.T) {
+	r := example(t)
+	if !r.Type("aws_sqs_queue").AttributeType("arn").Equals(cty.String) {
+		t.Fatal("missing output type")
+	}
+	ds := r.Validate(t.Context(), "aws_sqs_queue", map[string]cty.Value{
+		"name": cty.StringVal("n"), "name_prefix": cty.StringVal("p"), "arn": cty.StringVal("x"), "unknown": cty.True, "tags": cty.StringVal("x"),
+	})
+	if len(ds) != 4 || ds[0].Code != "TFCK-V003" || ds[1].Code != "TFCK-V007" || ds[2].Code != "TFCK-V006" || ds[3].Code != "TFCK-V001" {
+		t.Fatal(ds)
+	}
+}
+
+func TestNested(t *testing.T) {
+	child := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"key": {AttributeType: cty.String, Required: true}, "derived": {AttributeType: cty.Bool, Computed: true}}}
+	b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{"rule": {NestingMode: "list", Block: child, MinItems: 1, MaxItems: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Registry{types: map[string]*block{"example": b}}
+	good := cty.ObjectVal(map[string]cty.Value{"key": cty.UnknownVal(cty.String)})
+	for _, tc := range []struct {
+		rule cty.Value
+		want string
+	}{
+		{cty.TupleVal([]cty.Value{good}), ""},
+		{cty.TupleVal([]cty.Value{good, good}), "TFCK-V005"},
+		{cty.TupleVal([]cty.Value{cty.EmptyObjectVal}), "TFCK-V002"},
+		{cty.DynamicVal, "TFCK-V008"},
+		{cty.True, "TFCK-V006"},
+	} {
+		ds := r.Validate(t.Context(), "example", map[string]cty.Value{"rule": tc.rule})
+		if tc.want == "" && len(ds) == 0 {
+			continue
+		}
+		if len(ds) != 1 || ds[0].Code != tc.want {
+			t.Fatal(ds)
+		}
+	}
+}
+
+func TestCatalogParsing(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fixture.json")
+	for _, tc := range []struct {
+		rule  string
+		valid bool
+	}{
+		{`{"kind":"regex","pattern":"^ok$"}`, true},
+		{`{"kind":"enum","values":["ok"]}`, true},
+		{`{"kind":"regex","pattern":"("}`, false},
+		{`{"kind":"enum","typo":[]}`, false},
+		{`{"kind":"exactly_one_of","fields":["key"]}`, false},
+	} {
+		if os.WriteFile(file, []byte(`{"version":1,"resources":{"example":{"key":[`+tc.rule+`]}}}`), 0600) != nil {
+			t.Fatal("write fixture")
+		}
+		r, err := Load("", file)
+		if (err == nil) != tc.valid {
+			t.Fatal(tc.rule)
+		}
+		if tc.valid {
+			ds := r.Validate(t.Context(), "example", map[string]cty.Value{"key": cty.StringVal("bad")})
+			if len(ds) != 1 || ds[0].Code != "TFCK-V007" {
+				t.Fatal(ds)
+			}
+		}
+	}
+}
+
+func FuzzConstraint(f *testing.F) {
+	r := example(f)
+	f.Add("901")
+	f.Add("1.1")
+	f.Add("abc")
+	f.Fuzz(func(t *testing.T, s string) {
+		ds := r.Validate(t.Context(), "aws_sqs_queue", map[string]cty.Value{"delay_seconds": cty.StringVal(s)})
+		if len(ds) > 1 {
+			t.Fatal("duplicate diagnostics")
+		}
+	})
+}
+
+func BenchmarkValidate(b *testing.B) {
+	r := example(b)
+	attrs := map[string]cty.Value{"delay_seconds": cty.NumberIntVal(5), "name": cty.StringVal("queue")}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		if ds := r.Validate(ctx, "aws_sqs_queue", attrs); len(ds) != 0 {
+			b.Fatal(ds)
+		}
+	}
+}
+
+// Enumerate every possible concretization of each partially known count.
+func TestCardinality(t *testing.T) {
+	for low := 0; low <= 10; low++ {
+		for high := low; high <= 10; high++ {
+			for _, exact := range []bool{false, true} {
+				ok, invalid := false, false
+				for n := low; n <= high; n++ {
+					if n == 1 || (!exact && n > 0) {
+						ok = true
+					} else {
+						invalid = true
+					}
+				}
+				bad, maybe := cardinality(low, high, exact)
+				if bad == ok || maybe != (ok && invalid) {
+					t.Fatalf("interval [%d,%d] exact=%t", low, high, exact)
+				}
+			}
+		}
+	}
+}
+
+func TestUnknownCombination(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		a, b cty.Value
+		want string
+	}{
+		{"conflicts_with", cty.True, cty.DynamicVal, "deferred"},
+		{"conflicts_with", cty.NilVal, cty.DynamicVal, ""},
+		{"required_with", cty.NilVal, cty.True, "error"},
+		{"exactly_one_of", cty.DynamicVal, cty.NilVal, "deferred"},
+		{"exactly_one_of", cty.True, cty.True, "error"},
+		{"exactly_one_of", cty.UnknownVal(cty.Bool).RefineNotNull(), cty.NilVal, ""},
+		{"at_least_one_of", cty.True, cty.DynamicVal, ""},
+		{"at_least_one_of", cty.NilVal, cty.NullVal(cty.String), "error"},
+	} {
+		var ds diagnostics
+		c := Constraint{Kind: tc.kind, Fields: []string{"b"}}
+		c.check("a", map[string]cty.Value{"a": tc.a, "b": tc.b}, &ds)
+		if len(ds) == 0 && tc.want == "" {
+			continue
+		}
+		if len(ds) != 1 || ds[0].Severity != tc.want {
+			t.Fatalf("%s: %v", tc.kind, ds)
+		}
+	}
+}
+
+func TestWireShape(t *testing.T) {
+	child := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"key": {AttributeType: cty.String, Required: true}, "computed": {AttributeType: cty.Bool, Computed: true}}}
+	b, err := compile(&tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{
+		"list":   {NestingMode: "list", Block: child},
+		"single": {NestingMode: "single", Block: child},
+		"map":    {NestingMode: "map", Block: child},
+		"set":    {NestingMode: "set", Block: child},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("example")})
+	instances := cty.TupleVal([]cty.Value{item})
+	var ds diagnostics
+	out := b.normalize("", map[string]cty.Value{"single": instances, "map": cty.ObjectVal(map[string]cty.Value{"x": item}), "set": instances}, &ds, true)
+	if len(ds) != 0 || !out.Type().Equals(b.ty) || !out.GetAttr("single").GetAttr("computed").IsNull() || out.GetAttr("list").LengthInt() != 0 {
+		t.Fatal("invalid provider configuration shape")
+	}
+}

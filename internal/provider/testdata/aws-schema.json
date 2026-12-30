@@ -1,0 +1,20 @@
+{
+  "format_version": "1.0",
+  "provider_schemas": {
+    "registry.terraform.io/hashicorp/aws": {
+      "resource_schemas": {
+        "aws_sqs_queue": {
+          "block": {
+            "attributes": {
+              "name": {"type": "string", "optional": true},
+              "name_prefix": {"type": "string", "optional": true},
+              "delay_seconds": {"type": "number", "optional": true},
+              "arn": {"type": "string", "computed": true},
+              "tags": {"type": ["map", "string"], "optional": true}
+            }
+          }
+        }
+      }
+    }
+  }
+}
