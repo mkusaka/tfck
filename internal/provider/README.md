@@ -20,7 +20,7 @@ Catalog rules run on top-level arguments even without a schema. Their names matc
 
 Null counts as absent. A non-null refinement establishes presence even when its concrete value is unknown. Counts span the minimum and maximum number of present arguments. A definite violation is an error. An uncertain violation is deferred. Catalog rules supplement the public schema, which does not encode arbitrary validator code.
 
-The analyzer expands dynamic blocks before validation. Repeated blocks arrive as tuples, and labeled maps require keyed objects. The registry recursively checks block cardinality and attributes, adds typed nulls for omitted arguments in RPC payloads, and preserves typed unknowns. Unknown nested collections can defer cardinality checks. The registry builds its type table once. Offline validation skips materializing the top-level RPC configuration.
+The analyzer expands dynamic blocks before validation. When a collection has an unknown count, the registry checks a representative alongside any real blocks without counting the representative toward minimum or maximum limits. A limit that cannot be decided yields deferred `TFCK-V008`; a minimum already met by real blocks does not. RPC payloads include representatives and typed nulls for omitted arguments. An RPC error with no path or a path ending at a block of unknown count is deferred; an error inside one remains an error with possible certainty. Offline validation skips materializing the top-level RPC configuration.
 
 ## Optional RPC
 
@@ -30,7 +30,7 @@ Repeat `--provider-bin` to use only the named executables, without lockfile hash
 
 A hash verifies package contents against the lockfile, not who supplied either one. Only use RPC with a trusted lockfile and stable installation paths, and preferably in an isolated environment. Providers run arbitrary code with the user's privileges, environment and network access. tfck does not install providers, invoke Configure, read infrastructure or request a plan. The executable itself may perform I/O.
 
-In symbolic mode, tfck can also [test witnesses from input validation](../../docs/rules.md#comparing-input-validation-with-provider-constraints) against the same RPC. RPC failures, warnings and errors without an exact argument path do not count as witness rejections.
+In symbolic mode, tfck can also [test witnesses from input validation](../../docs/rules.md#comparing-input-validation-with-provider-constraints) against the same RPC. A probe keeps the same nested blocks as the baseline, including representatives. RPC failures, warnings, deferred findings, possible errors and errors without an exact argument path do not count as witness rejections.
 
 The magodo client handles plugin startup, schema and identity discovery. A raw protocol adapter sends MessagePack validation requests for managed resources and data sources. Direct path decoding handles pointer and value attribute steps. Diagnostic text, map keys, set elements and process output are withheld because they may disclose values. Multiple identical sanitized findings collapse to one. Validation times out after ten seconds and reports an incomplete check. The integration script checks pinned release archive SHA-256 digests before extraction on Linux amd64, Linux arm64 and macOS arm64 for local 2.1.0 (SDKv2), local 2.5.3 and random 3.7.2 (Framework), all using protocol 5. Separate registries isolate the two releases that export the same resource name. A test executable serves a protocol 6 resource via the official server library and checks end-to-end validation, redaction and deferral after a plugin exits mid-request. An offline subprocess test covers cancellation before startup and invalid handshake output while preserving the preloaded registry.
 
@@ -43,7 +43,7 @@ The magodo client handles plugin startup, schema and identity discovery. A raw p
 - `bash internal/provider/integration.sh` requires network access and plugin sockets. It builds the CLI and invokes `diagnose` against an isolated module with the local provider. The cases require exit 0 for valid permissions, exit 1 and a line-specific `TFCK-V010` for invalid permissions, exit 2 for an unavailable executable and exit 3 under `--require-complete` for a fixture that terminates during validation. The checks reject leaked fixture values, absolute module or executable paths and extra files in the module directory.
 - `go test ./internal/provider -bench BenchmarkValidate -benchmem` measures repeated offline checks without schema I/O.
 
-Cross-provider aliases, provider configuration validators, nested catalog paths, plan modifiers, cloud-side restrictions and unknown dynamic content require additional work. The RPC layer does not claim to prove a plan will succeed.
+Cross-provider aliases, provider configuration validators, nested catalog paths, plan modifiers and cloud-side restrictions require additional work. A single-block RPC field can carry only one instance, so a real block takes precedence over a representative there. RPC paths omit element indices and keys; a finding inside a mixed repeated block can be marked possible even if it came from a real element. The RPC layer does not claim to prove a plan will succeed.
 
 ## Generating catalogs
 

@@ -9,6 +9,10 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. Data sources, missing schema information and ambiguous dependencies stay deferred.
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided.
 
+## Dynamic blocks
+
+When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known, and provider cardinality checks defer only when the actual count could violate a limit.
+
 ## Comparing input validation with provider constraints
 
 tfck can compare input validation with a catalog, a live provider, or both. A catalog can declare an inclusive integer range or allowed string values for a resource argument. tfck follows direct variable assignments and supported projections of `each.value` from a map of objects. For the latter, it recognizes an unfiltered `alltrue([for item in values(var.items) : ...])` validation or a comprehension over the map itself.
