@@ -2,6 +2,7 @@
 package lsp
 
 import (
+	"hash/maphash"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -30,8 +31,9 @@ type change struct {
 	Text  string `json:"text"`
 }
 type document struct {
-	text  string
-	lines []int
+	text    string
+	lines   []int
+	fixSeed maphash.Seed
 }
 
 func newDocument(text string) *document {
@@ -41,7 +43,7 @@ func newDocument(text string) *document {
 			lines = append(lines, i+1)
 		}
 	}
-	return &document{text, lines}
+	return &document{text, lines, maphash.MakeSeed()}
 }
 func (d *document) offset(p position, utf bool) (int, bool) {
 	if p.Line < 0 || p.Line >= len(d.lines) || p.Character < 0 {
