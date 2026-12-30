@@ -308,6 +308,80 @@ output "without_suggestion" { value = var.entirely_unrelated }
 	}
 }
 
+func TestFixRevealedNameChain(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, child string
+		want                int
+	}{
+		{"for_each", `variable "servers" { type = map(object({ name = string, port = number })) }
+resource "terraform_data" "web" {
+  for_each = var.serverz
+  input    = each.value.prot
+}
+`, "", 2},
+		{"three edits on one line", `locals { config = { nested = { port = 1 } } }
+output "result" { value = local.confg.nsted.prot }
+`, "", 3},
+		{"newly loaded child", `locals { config = { replicas = 1 } }
+module "worker" {
+  source = "./child"
+  count = try(local.config.replicaz, 0)
+}
+`, `locals { item = { port = 1 } }
+output "result" { value = local.item.prot }
+`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{"main.tf": tc.source}
+			if tc.child != "" {
+				files["child/main.tf"] = tc.child
+			}
+			fixFixture(t, root, files)
+			opt := analysis.Options{Root: root, FixSources: true}
+			before, err := analysis.Analyze(t.Context(), opt)
+			if err != nil || tc.child == "" && before.Errors != 1 ||
+				tc.child != "" && (len(before.Diagnostics) != 1 || before.Diagnostics[0].Code != "TFCK_HIDDEN_ATTRIBUTE" || before.Sources["child/main.tf"] != nil) {
+				t.Fatalf("only the first typo should be visible: %+v, %v", before.Diagnostics, err)
+			}
+			code, out, stderr := fixOutput(root, "--write", "--format", "json")
+			if code != 0 || stderr != "" || strings.Count(out, `"safety":"safe"`) != tc.want {
+				t.Fatalf("expected the whole chain: exit %d, edits %s, stderr %s", code, out, stderr)
+			}
+			after, err := analysis.Analyze(t.Context(), opt)
+			if err != nil || after.Errors != 0 {
+				t.Fatalf("remaining errors: %+v, %v", after.Diagnostics, err)
+			}
+			if code, out, stderr := fixOutput(root); code != 0 || out != "" || stderr != "" {
+				t.Fatalf("second run: exit %d, stdout %q, stderr %q", code, out, stderr)
+			}
+		})
+	}
+}
+
+func TestFixReportsUnrepairableRevealedErrorOnce(t *testing.T) {
+	root := t.TempDir()
+	const source = `locals { config = { nested = { port = 1 }, port = 2 } }
+output "result" { value = [local.config.prt, local.confg.nsted.unrelated] }
+`
+	fixFixture(t, root, map[string]string{"main.tf": source})
+	kept := strings.Replace(source, "local.config.prt", "local.config.port", 1)
+	patched := strings.Replace(kept, "local.confg.nsted", "local.config.nested", 1)
+	report, err := analysis.Analyze(t.Context(), analysis.Options{Root: root, Files: map[string][]byte{"main.tf": []byte(patched)}})
+	if err != nil || report.Errors != 1 || report.Diagnostics[0].Suggestion != "" {
+		t.Fatalf("unexpected tentative findings: %+v, %v", report.Diagnostics, err)
+	}
+	d := report.Diagnostics[0]
+	want := fmt.Sprintf("main.tf:%d:%d [%s]", d.Range.Line, d.Range.Column, d.Code)
+	code, out, stderr := fixOutput(root, "--write", "--format", "json")
+	if code != 0 || strings.Count(out, `"safety":"safe"`) != 1 || strings.Count(stderr, "skipped fix:") != 1 || !strings.Contains(stderr, want) || strings.Contains(stderr, "unrelated") {
+		t.Fatalf("expected one redacted note pointing to the revealed error: exit %d, edits %s, stderr %s", code, out, stderr)
+	}
+	if got := fixRead(t, root, "main.tf"); got != kept {
+		t.Fatalf("modified a rejected edit: %s", got)
+	}
+}
+
 func TestFixDropsSmallestOffendingEdit(t *testing.T) {
 	root := t.TempDir()
 	fixFixture(t, root, map[string]string{

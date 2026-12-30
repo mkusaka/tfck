@@ -40,7 +40,7 @@ Unsupported object attributes name the requested attribute and list up to eight 
 
 These guards leave out cases such as `tolist(var.items)` (element marks can move to the whole list) and `lookup` with a marked fallback. Rewrites preserve grouping and do not delete comments. There are no automatic repairs for range mismatches, default/nullable combinations, or other decisions about intent.
 
-The command reanalyzes candidate edits together, in memory. It rejects conflicting edits or edits that leave their finding in place or introduce new errors. Analysis is bounded, so review the skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
+The command reanalyzes candidate edits together in memory. If the only remaining problems are newly revealed errors with safe name repairs, it tries those repairs in the same batch, including across local modules. It accepts the batch only once each targeted finding is gone and no new error remains compared with the original analysis. Conflicts and unverified edits are skipped. Each skipped edit is reported once, with the code and location in the attempted text if it would reveal an error. Analysis is bounded, so review skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
 
 ## Comparing input validation with provider constraints
 

@@ -17,7 +17,7 @@ func TestConflictingSplices(t *testing.T) {
 	}
 	a, b, c := one(Span{0, 7}, "name"), one(Span{4, 8}, "tags"), one(Span{8, 10}, "key")
 	var stderr strings.Builder
-	kept := withoutConflicts([]*repair{a, b, c}, &stderr)
+	kept := withoutConflicts([]*repair{a, b, c}, &skipNotes{stderr: &stderr})
 	if len(kept) != 1 || kept[0] != c || strings.Count(stderr.String(), "overlapping edits") != 2 {
 		t.Fatal(kept, stderr.String())
 	}
@@ -36,11 +36,11 @@ locals { result = lookup(var.item, "nmae", "unused") }
 	at := strings.Index(source, "nmae")
 	wrong := &repair{file: "main.tf", safety: "safe", changes: []change{{Span{at, at + len("nmae")}, "wrong"}}, findings: []finding{{diagnostic: d}}}
 	trial, err := verifyBatch(t.Context(), opt, before, []*repair{wrong})
-	if err != nil || trial.newErrors != 0 || trial.remaining != 1 {
+	if err != nil || len(trial.newErrors) != 0 || trial.remaining != 1 {
 		t.Fatalf("expected the warning to remain without adding an error: %+v, %v", trial, err)
 	}
 	var stderr strings.Builder
-	kept, _, overlays, err := verify(t.Context(), opt, before, []*repair{wrong}, &stderr)
+	kept, _, overlays, err := verify(t.Context(), opt, before, []*repair{wrong}, &skipNotes{stderr: &stderr}, nil)
 	if err != nil || len(kept) != 0 || string(overlays["main.tf"]) != source || !strings.Contains(stderr.String(), "verification still found the diagnostic") {
 		t.Fatal(kept, err, stderr.String())
 	}
