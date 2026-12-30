@@ -114,6 +114,9 @@ func TestSchemaAndCatalogDetails(t *testing.T) {
 	if len(d) != 2 || d[0].Suggestion != "delay" || d[0].Actual != "1" || !strings.Contains(d[0].Expected, "delay") || d[1].Expected != "number" || d[1].Actual != `"bad"` {
 		t.Fatal(d)
 	}
+	if d := r.Validate(t.Context(), "example", map[string]cty.Value{"not.a.path": cty.True}); len(d) != 1 || d[0].Message != "Unsupported provider argument or block." {
+		t.Fatal(d)
+	}
 	r.rules = map[string]map[string][]Constraint{"example": {
 		"delay":  {{Kind: "integer_range", Min: 0, Max: 900}},
 		"label":  {{Kind: "enum", Values: []string{"allowed"}}},

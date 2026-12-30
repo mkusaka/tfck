@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mkusaka/tfck/internal/provider"
@@ -17,7 +18,7 @@ func evaluateNested(t *testing.T, source string, scope bindings, budget int) (bi
 	m := s.newModule(nil, ".", "", nil)
 	body := s.parse("main.tf", []byte(source)).file.Body
 	vals := bindings{}
-	m.nested(body, scope, vals)
+	m.nested(body, scope, vals, nil, 1)
 	return vals, s.finish()
 }
 
@@ -69,14 +70,15 @@ dynamic "rule" {
 func dynamicSchema(t *testing.T) *provider.Registry {
 	t.Helper()
 	const child = `{"attributes":{"cidr":{"type":"string","required":true},"other":{"type":"string","optional":true}}}`
-	const part = `{"attributes":{"cidr":{"type":"string","required":true}},"block_types":{"child":{"nesting_mode":"set","block":` + child + `}}}`
+	const labeled = `{"attributes":{"cidr":{"type":"string","required":true},"derived":{"type":"string","computed":true}}}`
+	const part = `{"attributes":{"cidr":{"type":"string","required":true}},"block_types":{"child":{"nesting_mode":"set","block":` + child + `},"limited_child":{"nesting_mode":"set","max_items":1,"block":` + child + `}}}`
 	path := filepath.Join(t.TempDir(), "schema.json")
 	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"resource_schemas":{"fixture_rules":{"block":{"block_types":{
 		"ingress":{"nesting_mode":"list","block":`+part+`},
 		"required":{"nesting_mode":"list","min_items":1,"block":`+child+`},
 		"limited":{"nesting_mode":"set","max_items":1,"block":`+child+`},
 		"single":{"nesting_mode":"single","block":`+child+`},
-		"labeled":{"nesting_mode":"map","block":`+child+`}
+		"labeled":{"nesting_mode":"map","block":`+labeled+`}
 	}}}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -115,11 +117,151 @@ resource "fixture_rules" "test" {
 		if d.Severity != "error" || d.Certainty != "possible" {
 			t.Fatalf("expected a possible error: %+v", d)
 		}
+		switch d.Code {
+		case "TFCK-V001":
+			if d.Message != "Unsupported provider argument or block ingress.from_portt." || d.Range.Line != 8 || d.Range.Column != 7 || d.Range.EndColumn != 17 {
+				t.Fatal(d)
+			}
+		case "TFCK-V006":
+			if !strings.Contains(d.Message, "ingress.child.cidr") || d.Range.Line != 13 || d.Range.Column != 18 || d.Range.EndColumn != 34 {
+				t.Fatal(d)
+			}
+		}
 		got = append(got, d.Code)
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("codes = %v; want %v", got, want)
+	}
+}
+
+func TestNestedProviderRanges(t *testing.T) {
+	const source = `variable "nullable" {
+  type = string
+  default = null
+}
+variable "non_null" {
+  type = string
+  nullable = false
+}
+resource "fixture_rules" "test" {
+  misspelled = var.nullable
+  required { cidr = "valid" }
+  ingress { cidr = "valid" }
+  ingress {
+    cidr = "valid"
+    child { other = "missing cidr" }
+  }
+  labeled "first" {
+    cidr = "valid"
+    derived = var.nullable
+  }
+  labeled "second" {
+    cidr = "valid"
+    derived = var.non_null
+  }
+  dynamic "ingress" {
+    for_each = [1]
+    content {
+      cidr = "valid"
+      limited_child { cidr = "first" }
+      limited_child { cidr = "second" }
+    }
+  }
+  dynamic "single" {
+    for_each = [1]
+    content { other = "missing cidr" }
+  }
+  ingress {
+    cidr = "valid"
+    dynamic "limited_child" {
+      for_each = ["first", "second"]
+      content { cidr = limited_child.value }
+    }
+  }
+}`
+	opt := snapshot(t, source)
+	opt.Provider = dynamicSchema(t)
+	type location struct{ code, path, text string }
+	want := map[int]location{
+		10: {"TFCK-V001", "misspelled", "misspelled"},
+		15: {"TFCK-V002", "ingress.child.cidr", "child"},
+		23: {"TFCK-V003", "labeled.derived", "derived"},
+		27: {"TFCK-V005", "ingress.limited_child", "content"},
+		35: {"TFCK-V002", "single.cidr", "content"},
+		39: {"TFCK-V005", "ingress.limited_child", `dynamic "limited_child"`},
+	}
+	lines := strings.Split(source, "\n")
+	for _, d := range check(t, opt).Diagnostics {
+		w, ok := want[d.Range.Line]
+		if !ok || d.Code != w.code || !strings.Contains(d.Message, w.path) || d.Range.Line != d.Range.EndLine ||
+			lines[d.Range.Line-1][d.Range.Column-1:d.Range.EndColumn-1] != w.text || strings.Contains(d.Message, "second") {
+			t.Fatal(d)
+		}
+		delete(want, d.Range.Line)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing findings", want)
+	}
+}
+
+func TestNestedProviderOrigins(t *testing.T) {
+	const source = `variable "direct" { type = any }
+variable "items" { type = map(object({ bad = list(string) })) }
+resource "fixture_rules" "test" {
+  for_each = var.items
+  required { cidr = "valid" }
+  ingress { cidr = var.direct }
+  ingress { cidr = each.value.bad }
+  dynamic "ingress" {
+    for_each = { row = { bad = [] } }
+    iterator = each
+    content { cidr = each.value.bad }
+  }
+  dynamic "ingress" {
+    for_each = [[]]
+    iterator = var
+    content { cidr = var.value }
+  }
+}
+variable "value" { type = string }`
+	opt := snapshot(t, source)
+	opt.Provider = dynamicSchema(t)
+	opt.Concrete = true
+	opt.Files["terraform.tfvars"] = []byte("direct = []\nitems = {\n  row = { bad = [] }\n}\nvalue = \"unrelated\"\n")
+	ds := check(t, opt).Diagnostics
+	if len(ds) != 4 {
+		t.Fatal(ds)
+	}
+	want := map[Location]int{
+		{File: "terraform.tfvars", Line: 1, Column: 10, EndLine: 1, EndColumn: 12}: 6,
+		{File: "terraform.tfvars", Line: 3, Column: 17, EndLine: 3, EndColumn: 19}: 7,
+		{File: "main.tf", Line: 11, Column: 22, EndLine: 11, EndColumn: 36}:        0,
+		{File: "main.tf", Line: 16, Column: 22, EndLine: 16, EndColumn: 31}:        0,
+	}
+	for _, d := range ds {
+		line, ok := want[d.Range]
+		if !ok || d.Code != "TFCK-V006" || !strings.Contains(d.Message, "ingress.cidr") ||
+			line == 0 && len(d.Related) > 0 || line != 0 && (len(d.Related) != 1 || d.Related[0].File != "main.tf" || d.Related[0].Line != line) {
+			t.Fatal(d)
+		}
+		delete(want, d.Range)
+	}
+}
+
+func TestJSONProviderRanges(t *testing.T) {
+	const source = `{"resource":{"fixture_rules":{"test":{
+  "unknown": true,
+  "required": [{"cidr":"valid"}],
+  "ingress": [{"cidr":[]}]
+}}}}`
+	opt := snapshot(t, "")
+	opt.Files["main.tf.json"] = []byte(source)
+	opt.Provider = dynamicSchema(t)
+	ds := check(t, opt).Diagnostics
+	if len(ds) != 2 || ds[0].Code != "TFCK-V001" || ds[0].Range != (Location{"main.tf.json", 2, 3, 2, 12}) ||
+		ds[1].Code != "TFCK-V006" || ds[1].Range != (Location{"main.tf.json", 4, 14, 4, 27}) || !strings.Contains(ds[1].Message, "ingress.cidr") {
+		t.Fatal(ds)
 	}
 }
 
@@ -215,8 +357,8 @@ resource "fixture_rules" "test" {
 		collection string
 		want       []string
 	}{
-		{"var.n", []string{"TFCK-V008:deferred:unknown", "TFCK-V010:deferred:unknown", "TFCK-V010:error:possible"}},
-		{`{ concrete = "known" }`, []string{"TFCK-V010:error:definite"}},
+		{"var.n", []string{"TFCK-V008:deferred:unknown", "TFCK-V010:deferred:unknown", "TFCK-V010:deferred:unknown", "TFCK-V010:error:possible"}},
+		{`{ concrete = "known" }`, []string{"TFCK-V010:error:definite", "TFCK-V010:error:definite"}},
 		{"[]", nil},
 	} {
 		opt := snapshot(t, fmt.Sprintf(source, tc.collection))
@@ -224,11 +366,65 @@ resource "fixture_rules" "test" {
 		r := check(t, opt)
 		var got []string
 		for _, d := range r.Diagnostics {
+			if d.Code == "TFCK-V010" && d.Certainty == "possible" && (d.Range.Line != 2 || d.Message != "Provider rejected this configuration (ingress.cidr).") {
+				t.Fatal("an ambiguous representative must fall back to the resource header", d)
+			}
 			got = append(got, d.Code+":"+d.Severity+":"+d.Certainty)
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("got %v; want %v: %+v", got, tc.want, r.Diagnostics)
+		}
+	}
+}
+
+func TestRPCNestedProviderRanges(t *testing.T) {
+	bin := os.Getenv("TFCK_TEST_FIXTURE")
+	if bin == "" {
+		t.Skip("TFCK_TEST_FIXTURE is not set")
+	}
+	reg, _ := provider.Load("", "")
+	defer reg.Close()
+	if err := reg.Attach(t.Context(), bin); err != nil {
+		t.Fatal(err)
+	}
+	const source = `resource "fixture_rules" "test" {
+  ingress { cidr = "first" }
+  ingress { cidr = "locate" }
+  labeled "first" { cidr = "first" }
+  dynamic "labeled" {
+    for_each = { chosen = "second" }
+    labels = [labeled.key]
+    content { cidr = labeled.value }
+  }
+  dynamic "unordered" {
+    for_each = [%s]
+    content { cidr = unordered.value }
+  }
+}`
+	for _, tc := range []struct {
+		items string
+		set   Location
+	}{
+		{`"first"`, Location{"main.tf", 12, 22, 12, 37}},
+		{`"first", "second"`, Location{"main.tf", 10, 3, 10, 22}},
+	} {
+		opt := snapshot(t, fmt.Sprintf(source, tc.items))
+		opt.Provider = reg
+		want := map[Location]string{
+			{File: "main.tf", Line: 3, Column: 20, EndLine: 3, EndColumn: 28}: "ingress.cidr",
+			{File: "main.tf", Line: 8, Column: 22, EndLine: 8, EndColumn: 35}: "labeled.cidr",
+			tc.set: "unordered.cidr",
+		}
+		for _, d := range check(t, opt).Diagnostics {
+			if attr, ok := want[d.Range]; !ok || d.Code != "TFCK-V010" || d.Severity != "error" || d.Certainty != "definite" ||
+				d.Message != "Provider rejected this configuration ("+attr+")." {
+				t.Fatal(d)
+			}
+			delete(want, d.Range)
+		}
+		if len(want) != 0 {
+			t.Fatal("missing RPC findings", want)
 		}
 	}
 }

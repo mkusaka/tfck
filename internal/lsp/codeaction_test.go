@@ -5,12 +5,59 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/provider"
 )
+
+func TestDynamicProviderArgumentQuickFix(t *testing.T) {
+	const name = "main.tf"
+	const source = `variable "rules" { type = list(string) }
+resource "fixture_item" "test" {
+  dynamic "rule" {
+    for_each = var.rules
+    content { nmae = rule.value }
+  }
+}`
+	root := t.TempDir()
+	path := filepath.Join(root, "schema.json")
+	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"resource_schemas":{"fixture_item":{"block":{"block_types":{"rule":{"nesting_mode":"list","block":{"attributes":{"name":{"type":"string","optional":true}}}}}}}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := provider.Load(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := analysis.Analyze(t.Context(), analysis.Options{Root: root, Provider: reg, Files: map[string][]byte{name: []byte(source)}})
+	if err != nil || len(r.Diagnostics) != 1 {
+		t.Fatal(err, r.Diagnostics)
+	}
+	d := r.Diagnostics[0]
+	uri := fileURI(filepath.Join(root, name))
+	b := buffer{uri: uri, version: 1}
+	doc := newDocument(source)
+	w := workspace{open: map[string]buffer{name: b}, docs: map[string]*document{name: doc}}
+	_, diag := w.render(root, Diagnostic{File: name, Code: d.Code, Suggestion: d.Suggestion,
+		Line: d.Range.Line, Column: d.Range.Column, EndLine: d.Range.EndLine, EndColumn: d.Range.EndColumn}, false)
+	raw, err := json.Marshal(diag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p params
+	p.TextDocument.URI = uri
+	p.Context.Diagnostics = []json.RawMessage{raw}
+	got := codeActions(t.Context(), name, doc, b, false, p)
+	want := object{"changes": object{uri: []object{{"range": span{position{4, 14}, position{4, 18}}, "newText": "name"}}}}
+	if d.Code != "TFCK-V001" || len(got) != 1 || !reflect.DeepEqual(got[0]["edit"], want) {
+		t.Fatal(d, got)
+	}
+}
 
 func TestCodeActionProtocol(t *testing.T) {
 	const traversal = `locals { x = local.item.nmae }`

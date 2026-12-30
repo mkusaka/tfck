@@ -326,7 +326,15 @@ func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, da
 	return out
 }
 
-// Only attribute names enter the source path; collection keys are lookup-only.
+func rpcAttribute(step tftypes.AttributePathStep) (tftypes.AttributeName, bool) {
+	if p, ok := step.(*tftypes.AttributeName); ok && p != nil {
+		return *p, true
+	}
+	name, ok := step.(tftypes.AttributeName)
+	return name, ok
+}
+
+// Only attribute names enter the reported path; collection keys are lookup-only.
 func rpcDiagnostic(warn bool, path *tftypes.AttributePath, summary, detail string, config cty.Value) Diagnostic {
 	d := Diagnostic{Code: "TFCK-V010", Severity: "error", Message: "Provider rejected this configuration."}
 	if warn {
@@ -335,20 +343,20 @@ func rpcDiagnostic(warn bool, path *tftypes.AttributePath, summary, detail strin
 	v := config
 	var names []string
 	if path != nil {
+		d.rpcPath = path
 		steps := path.Steps()
 		for _, step := range steps {
-			if p, ok := step.(*tftypes.AttributeName); ok && p != nil {
-				step = *p
-			}
 			var at cty.PathStep
-			switch s := step.(type) {
-			case tftypes.AttributeName:
-				if !hclsyntax.ValidIdentifier(string(s)) {
+			if name, ok := rpcAttribute(step); ok {
+				if !hclsyntax.ValidIdentifier(string(name)) {
+					names = append(names, "\x00")
 					v = cty.NilVal
 					break
 				}
-				names = append(names, string(s))
-				at = cty.GetAttrStep{Name: string(s)}
+				names = append(names, string(name))
+				at = cty.GetAttrStep{Name: string(name)}
+			}
+			switch s := step.(type) {
 			case tftypes.ElementKeyString:
 				at = cty.IndexStep{Key: cty.StringVal(string(s))}
 			case tftypes.ElementKeyInt:
@@ -360,7 +368,7 @@ func rpcDiagnostic(warn bool, path *tftypes.AttributePath, summary, detail strin
 				v = cty.NilVal
 			}
 		}
-		d.topLevel = !warn && len(steps) == 1 && len(names) == 1
+		d.topLevel = !warn && len(steps) == 1 && len(names) == 1 && names[0] != "\x00"
 	}
 	d.Attribute = strings.Join(names, ".")
 	if config != cty.NilVal {
@@ -368,6 +376,73 @@ func rpcDiagnostic(warn bool, path *tftypes.AttributePath, summary, detail strin
 		d.Actual = cleanProviderText(Display(v))
 	}
 	return d
+}
+
+func (b *block) rpcSource(blocks NestedBlocks, path *tftypes.AttributePath) int {
+	source := 0
+	if len(blocks) == 0 || path == nil {
+		return source
+	}
+	for steps := path.Steps(); len(steps) > 0; {
+		name, ok := rpcAttribute(steps[0])
+		group := blocks[string(name)]
+		if !ok || !hclsyntax.ValidIdentifier(string(name)) || len(group.Instances) == 0 || len(steps) == 1 {
+			break
+		}
+		f := b.fields[string(name)].blockForm()
+		if f.nested == nil {
+			break
+		}
+		steps = steps[1:]
+		var selector tftypes.AttributePathStep
+		if _, attr := rpcAttribute(steps[0]); !attr {
+			selector, steps = steps[0], steps[1:]
+		}
+		item := group.rpcInstance(f.mode, selector)
+		if item == nil || item.Source == 0 {
+			break
+		}
+		source, b, blocks = item.Source, f.nested, item.Children
+	}
+	return source
+}
+
+func (g BlockGroup) rpcInstance(mode string, selector tftypes.AttributePathStep) *BlockInstance {
+	var match *BlockInstance
+	switch key := selector.(type) {
+	case tftypes.ElementKeyInt:
+		if mode == "list" {
+			if key < 0 || int64(key) >= int64(len(g.Instances)) {
+				return nil
+			}
+			match = &g.Instances[int(key)]
+		}
+	case tftypes.ElementKeyString:
+		if mode == "map" {
+			for i := range g.Instances {
+				item := &g.Instances[i]
+				label, known := item.labelKey()
+				if item.Sample || !known {
+					continue
+				}
+				if label == string(key) {
+					if match != nil {
+						return nil
+					}
+					match = item
+				} else if len(g.Instances) == 1 {
+					return nil
+				}
+			}
+		}
+	}
+	if len(g.Instances) == 1 {
+		return &g.Instances[0]
+	}
+	if match != nil && !match.Sample {
+		return match
+	}
+	return nil
 }
 
 // A bare path may include spaces, so drop the remainder rather than guessing
