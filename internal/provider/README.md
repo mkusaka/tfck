@@ -63,7 +63,7 @@ The official provider server and the client each register protobuf descriptors u
 
 ## Proof reproducibility
 
-The verifier image is pinned by its manifest digest from [the upstream build](https://github.com/viperproject/gobra/actions/runs/50107929674). To use the same binaries without Docker, set `GOBRA_JAR` and `Z3_EXE` to absolute locations for the trusted Gobra assembly and Z3 4.16.0, then run `bash internal/provider/prove.sh` with Java 21. The script extracts the annotations from Go and requires the verifier to report zero errors. It covers 11 production functions and 41 postconditions; the mutation suite kills 42 intentional changes.
+The verifier image is pinned by its manifest digest from [the upstream build](https://github.com/viperproject/gobra/actions/runs/50107929674). To use the same binaries without Docker, set `GOBRA_JAR` and `Z3_EXE` to absolute locations for the trusted Gobra assembly and Z3 4.16.0, then run `bash internal/provider/prove.sh` with Java 21. The script extracts the annotations from Go and requires the verifier to report zero errors. It covers 12 production functions and 42 postconditions; the mutation suite kills 45 intentional changes.
 
 | Function | Verified contract | Assumptions |
 | --- | --- | --- |
