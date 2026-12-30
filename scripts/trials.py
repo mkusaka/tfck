@@ -4,6 +4,7 @@
 import argparse
 import collections
 import json
+import hashlib
 import pathlib
 import subprocess
 import tempfile
@@ -34,6 +35,7 @@ def run(args, repository, revision, stage):
     name = repository.split("/")[1]
     root = stage / name
     size = 0
+    digest = hashlib.sha256()
     for stem in sources(name):
         path = root / f"{stem}.tf"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,12 +47,26 @@ def run(args, repository, revision, stage):
                 data = response.read()
         path.write_bytes(data)
         size += len(data)
-    if args.mutate:
+        digest.update(hashlib.sha256(data).digest())
+    if args.verify:
+        golden = json.loads(pathlib.Path(__file__).with_name("trials.json").read_text())[name]
+        if golden["sha256"] != digest.hexdigest():
+            raise SystemExit(f"{name} source snapshot changed")
+        for profile in ("compatible", "strict"):
+            for mode in ("symbolic", "concrete"):
+                args.profile, args.mode = profile, mode
+                diagnose(args, root, name, size, golden[mode][profile])
+        args.profile, args.mode = "compatible", "symbolic"
+    if args.mutate or args.verify:
         (root / "trial.tf").write_text(
             'output "trial_missing" { value = var.tfck_undeclared }\n'
             'resource "trial_probe" "numbers" { for_each = toset([1]) }\n',
             encoding="utf-8",
         )
+    diagnose(args, root, name, size)
+
+
+def diagnose(args, root, name, size, expected=None):
     result = subprocess.run(
         [args.binary, "diagnose", "--profile", args.profile, "--mode", args.mode, "--format", "json", "--root", str(root)],
         capture_output=True, timeout=60, check=False,
@@ -61,7 +77,13 @@ def run(args, repository, revision, stage):
     counts = collections.Counter(d["code"] for d in report["diagnostics"] or [])
     print(name, size, "bytes", report["errors"], "errors", report["deferred"],
           "deferred", dict(sorted(counts.items())))
-    if args.measure:
+    if expected is not None:
+        if counts != expected or report["errors"] != expected.get("TFCK_REQUIRED", 0):
+            raise SystemExit(f"{name} {args.profile} {args.mode} needs diagnostic review")
+        if result.returncode != int(report["errors"] > 0):
+            raise SystemExit(f"{name} exit status mismatch")
+    if args.measure and (not args.verify or (expected is not None and
+            args.profile == "compatible" and args.mode == "symbolic")):
         durations = []
         for _ in range(30):
             start = time.monotonic()
@@ -70,7 +92,7 @@ def run(args, repository, revision, stage):
             if (repeat.returncode,repeat.stdout) != (result.returncode,result.stdout):
                 raise SystemExit(f"{name}: inconsistent repeated diagnosis")
         print(name, "30 cold processes, p95 ms", round(sorted(durations)[math.ceil(len(durations)*0.95)-1], 1))
-    if args.mutate:
+    if args.mutate or (args.verify and expected is None):
         detected = {(d["range"]["line"], d["code"]) for d in report["diagnostics"]
                     if d["range"]["file"] == "trial.tf" and d["severity"] == "error"}
         if not {(1, "TFCK_REFERENCE"), (2, "TFCK_EACH")} <= detected:
@@ -89,6 +111,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=("concrete", "symbolic"), default="symbolic")
     parser.add_argument("--measure", action="store_true", help="check repeatability over 30 cold CLI processes")
     parser.add_argument("--mutate", action="store_true", help="inject two errors in temporary copies")
+    parser.add_argument("--verify", action="store_true", help="check both modes and profiles, then seed two errors")
     parser.add_argument("--details", action="store_true")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:

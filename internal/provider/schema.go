@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
 	"slices"
@@ -44,13 +45,47 @@ type field struct {
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
 
+// Decode the underlying representation in a single pass, then run the same
+// version validation as ProviderSchemas.UnmarshalJSON. Large snapshots repeat
+// short type descriptions thousands of times. Bound reuse to this document
+// and leave all type interpretation to cty.
+func decodeSchemas(data []byte) (*tfjson.ProviderSchemas, error) {
+	type document tfjson.ProviderSchemas
+	var schema tfjson.ProviderSchemas
+	cache := make(map[string]cty.Type)
+	types := jsonv2.UnmarshalFunc(func(raw []byte, ty *cty.Type) error {
+		if len(raw) > 64 {
+			return ty.UnmarshalJSON(raw)
+		}
+		if known, ok := cache[string(raw)]; ok {
+			*ty = known
+			return nil
+		}
+		if err := ty.UnmarshalJSON(raw); err != nil {
+			return err
+		}
+		if len(cache) < 128 {
+			cache[string(raw)] = *ty
+		}
+		return nil
+	})
+	err := jsonv2.Unmarshal(data, (*document)(&schema), json.DefaultOptionsV1(), jsonv2.WithUnmarshalers(types))
+	if err != nil || schema.Validate() != nil || schema.Schemas == nil {
+		return nil, invalidSchema
+	}
+	return &schema, nil
+}
+
 func Load(schemaPath, catalogPath string) (*Registry, error) {
 	r := &Registry{types: make(map[string]*block)}
 	if schemaPath != "" {
 		b, err := os.ReadFile(schemaPath)
-		var schema tfjson.ProviderSchemas
-		if err != nil || json.Unmarshal(b, &schema) != nil || schema.Schemas == nil {
+		if err != nil {
 			return nil, invalidSchema
+		}
+		schema, err := decodeSchemas(b)
+		if err != nil {
+			return nil, err
 		}
 		for _, p := range schema.Schemas {
 			if p == nil {

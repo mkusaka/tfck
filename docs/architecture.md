@@ -35,3 +35,9 @@ Gobra checks the annotated predicates extracted from production Go. Passing pred
 Run `tfck debug DIR` for the internal trace. The result is a snapshot, not a persistent identity service. An address names a declaration, iteration binding or assignment. Repeated assignment and binding nodes share a one-based instance ordinal within that expansion. Virtual representatives are labeled. No key value is serialized. Module invocations can repeat addresses across separate expansions.
 
 Input nodes record whether the source was symbolic, an assignment, an omitted default, a default selected by null, or a missing required value. Nullability and knownness are separate. A non-null string can still have an unknown value. A null string is known. Marked nodes omit their origin and redact the type. An expression query has its own node. Edges represent discovered dependencies. They do not establish path reachability.
+
+## Editor input isolation
+
+Each diagnostics request captures configuration and input overlays together. A zero-byte open document supersedes its disk copy. Closed documents return to disk state. Configuration in an open descendant directory can satisfy a local module reference before the directory has been saved.
+
+The configured mode determines diagnostics on module code. Opening another environment file runs a separate concrete pass and publishes only findings in that file. Automatic inputs share Terraform precedence within one pass. Selecting an explicit file overrides automatic inputs. Only predicates referring exclusively to the declared variable can place validation failures on that assignment. Other predicates retain their declaration location.

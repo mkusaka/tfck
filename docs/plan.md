@@ -27,7 +27,7 @@ The first pass established all seven stages before the [architecture review](arc
 | P0 | Go 1.27.5 build, Terraform 1.15.0 oracle and complete name inventory | Recheck every compatibility upgrade |
 | P1 | Symbolic and concrete CLI checks, strict profile and input diagnostics | See [nullability](nullability.md) and [rules](rules.md) |
 | P2 | Local modules, projections, schema and catalog checks, real local provider code over gRPC v5/v6 | External executable handshake still requires a socket-capable runner |
-| P3 | Native HCL, HCL JSON, installed modules, 119 names and aliases | See [function differences](../internal/builtin/README.md), including six deferrals and gzip wire differences |
+| P3 | Native HCL, HCL JSON, installed modules, 119 names and aliases | See [function differences](../internal/builtin/README.md), including six runtime-dependent cases and exact gzip fixtures |
 | P4 | [Report schema](diagnostics.schema.json), [debug schema](debug.schema.json), SARIF, exceptions, performance and trial scripts | Trace format can evolve. Coverage is scoped to enumerated checks |
 | P5 | Repeated Linux amd64 artifact builds, notices, checksums, smoke tests and [three public trials](trials.md) | [Candidate packaging](release.md) is separate from release approval |
 | P6 | Incremental index, cancellation, nullability hover, overlays, trace parity and [latency checks](../internal/lsp/README.md) | Native non-Linux execution and hosted CI remain independent gates |

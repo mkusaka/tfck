@@ -38,7 +38,7 @@ go mod edit -module=github.com/terraform-providers/terraform-provider-local \
     -require=github.com/hashicorp/terraform-plugin-framework-validators@v0.17.0 "$scratch/server.mod"
 (
     cd "$source_root"
-    go build -mod=mod -modfile "$scratch/server.mod" -buildvcs=false -overlay "$scratch/server.json" -o "$scratch/provider" .
+    go build -mod=readonly -modfile "$scratch/server.mod" -buildvcs=false -overlay "$scratch/server.json" -o "$scratch/provider" .
 )
-TFCK_PIPE_SERVER="$scratch/provider" go test -mod=mod -modfile "$scratch/client.mod" \
+TFCK_PIPE_SERVER="$scratch/provider" go test -mod=readonly -modfile "$scratch/client.mod" \
     -overlay "$scratch/client.json" -count=1 -run '^TestPipe$' -v .

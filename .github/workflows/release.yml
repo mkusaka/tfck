@@ -8,6 +8,7 @@ on:
       - 'internal/**'
       - 'scripts/release.sh'
       - 'scripts/lsp_queue.py'
+      - 'scripts/trials.*'
       - 'examples/queues/**'
       - '.github/workflows/release.yml'
       - 'go.*'
@@ -17,7 +18,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: candidate-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Run distribution tests only for the newest candidate on each ref.
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -37,6 +43,7 @@ jobs:
           mkdir smoke
           tar -xzf dist/tfck-linux-amd64.tar.gz -C smoke
           python3 scripts/lsp_queue.py smoke/tfck
+          python3 scripts/trials.py --verify --measure --binary smoke/tfck
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tfck-${{ github.sha }}

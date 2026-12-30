@@ -53,3 +53,9 @@ Run `python3 scripts/trials.py --binary ./tfck --measure` to compare 30 addition
 | Google network | 377.2 ms | 30/30 |
 
 These timings include startup and local I/O. They exclude provider RPC and are sensitive to concurrent work. They are not cross-machine performance guarantees.
+
+## Candidate regression check
+
+Run `python3 scripts/trials.py --verify --measure --binary ./tfck`. Each upstream file is fetched once per run. For offline verification add `--sources` with a directory containing the three named project trees. The source check hashes the concatenation of the binary SHA-256 digests in the order returned by `sources`. The checked-in [snapshot](../scripts/trials.json) stores only digests and diagnostic counts.
+
+For each project the release workflow checks both profiles in both modes, repeats compatible symbolic diagnosis in 30 cold processes with identical output, and injects an undeclared variable and invalid set element type. Review diagnostic changes at their source positions with `--details` before updating the counts. Counts alone cannot distinguish two findings with the same code.
