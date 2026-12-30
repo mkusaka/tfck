@@ -1,12 +1,62 @@
 package provider
 
 import (
+	"context"
+	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
 )
+
+// Reuse the test executable as a failing plugin. This exercises startup even
+// on hosts that do not allow provider sockets.
+func TestMain(m *testing.M) {
+	if marker := os.Getenv("TFCK_TEST_ABORT_MARKER"); marker != "" && os.Getenv("TF_PLUGIN_MAGIC_COOKIE") != "" {
+		if err := os.Mkdir(marker, 0700); err != nil {
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, "private provider detail")
+		fmt.Println("invalid handshake with private data")
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+func TestFailedPluginStartup(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal("cannot locate test executable")
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("TFCK_TEST_ABORT_MARKER", marker)
+	r, err := Load("testdata/aws-schema.json", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	before := r.types["aws_sqs_queue"]
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Attach(canceled, binary); err != errAttach {
+		t.Fatal("unredacted or absent cancellation error")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("canceled attachment launched a plugin")
+	}
+	if err := r.Attach(t.Context(), binary); err != errAttach {
+		t.Fatal("unredacted or absent startup error")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("plugin did not run")
+	}
+	if before == nil || r.types["aws_sqs_queue"] != before || len(r.clients) != 0 {
+		t.Fatal("failed attachment mutated the registry")
+	}
+}
 
 func TestLiveProvider(t *testing.T) {
 	local, random := os.Getenv("TFCK_TEST_LOCAL"), os.Getenv("TFCK_TEST_RANDOM")
@@ -19,17 +69,19 @@ func TestLiveProvider(t *testing.T) {
 	}
 	r, _ := Load("", "")
 	defer r.Close()
-	for _, path := range []string{local, random} {
+	for i, path := range []string{local, random, binary} {
 		if err := r.Attach(t.Context(), path); err != nil {
-			t.Fatal(err)
+			t.Fatalf("plugin %d: %v", i, err)
 		}
-	}
-
-	if err := r.Attach(t.Context(), binary); err != nil {
-		t.Fatal(err)
 	}
 	if r.clients[0].raw.AsV5Client() == nil || r.clients[2].raw.AsV6Client() == nil {
 		t.Fatal("unexpected protocol")
+	}
+	if r.Type("data.local_file") == cty.DynamicPseudoType {
+		t.Fatal("missing data source schema")
+	}
+	if ds := r.Validate(t.Context(), "data.local_file", map[string]cty.Value{"filename": cty.UnknownVal(cty.String)}); len(ds) != 0 {
+		t.Fatalf("data source validation: %v", ds)
 	}
 	for _, tc := range []struct {
 		resource string
@@ -49,6 +101,10 @@ func TestLiveProvider(t *testing.T) {
 		if len(ds) == 0 || ds[0].Code != "TFCK-V010" || ds[0].Severity != "error" || ds[0].Attribute != tc.field || ds[0].Message != "Provider rejected this configuration." {
 			t.Fatalf("%s negative case: %v", tc.resource, ds)
 		}
+	}
+	ds := r.Validate(t.Context(), "fixture_item", map[string]cty.Value{"label": cty.StringVal("abort")})
+	if !slices.Equal(ds, rpcFailure()) {
+		t.Fatal("plugin termination must defer validation")
 	}
 }
 

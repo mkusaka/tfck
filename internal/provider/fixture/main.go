@@ -36,6 +36,9 @@ func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.Validat
 	if err := attrs["label"].As(&label); err != nil {
 		return nil, err
 	}
+	if label == "abort" {
+		os.Exit(1)
+	}
 	if label != "ok" {
 		result.Diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: label, Attribute: tftypes.NewAttributePath().WithAttributeName("label")}}
 	}

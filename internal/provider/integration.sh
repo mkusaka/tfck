@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+platform=$(go env GOHOSTOS)_$(go env GOHOSTARCH)
+# Release archive digests from HashiCorp's versioned SHA256SUMS.
+case "$platform" in
+    linux_amd64)
+        local_hash=40d9dfc9c549e406b5aab73c023aa485633c1b6b730c933d7bcc2fa67fd1ae6e
+        random_hash=7b8434212eef0f8c83f5a90c6d76feaf850f6502b61b53c329e85b3b281cba34
+        ;;
+    darwin_arm64)
+        local_hash=e0dafdd4500bec23d3ff221e3a9b60621c5273e5df867bc59ef6b7e41f5c91f6
+        random_hash=1e86bcd7ebec85ba336b423ba1db046aeaa3c0e5f921039b3f1a6fc2f978feab
+        ;;
+    *)
+        echo "Unsupported provider integration platform" >&2
+        exit 1
+        ;;
+esac
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 install_provider() {
     local name=$1 version=$2 hash=$3
-    local zip="terraform-provider-${name}_${version}_linux_amd64.zip"
+    local zip="terraform-provider-${name}_${version}_${platform}.zip"
     curl --fail --silent --show-error --retry 3 --output "$scratch/archive.zip" \
         "https://releases.hashicorp.com/terraform-provider-$name/$version/$zip"
+    (cd "$scratch" && echo "$hash  archive.zip" | shasum -a 256 --check)
     unzip -p "$scratch/archive.zip" "terraform-provider-${name}_v${version}*" > "$scratch/$name"
-    (cd "$scratch" && echo "$hash  $name" | sha256sum --check)
     chmod 700 "$scratch/$name"
 }
-install_provider local 2.5.3 b9c014df5f8ac6033dcbe7ae2a70fa611266ba61c2c7a0db2248690ab72c7b79
-install_provider random 3.7.2 b2e1c417324b1100b67360e044d69636043320ffe024d0546f18b74ed99a7c39
+install_provider local 2.5.3 "$local_hash"
+install_provider random 3.7.2 "$random_hash"
 go build -o "$scratch/fixture" ./fixture
 TFCK_TEST_FIXTURE="$scratch/fixture" TFCK_TEST_LOCAL="$scratch/local" TFCK_TEST_RANDOM="$scratch/random" go test -v -count=1 -run '^TestLiveProvider$' .

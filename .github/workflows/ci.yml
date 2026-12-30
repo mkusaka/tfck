@@ -30,7 +30,11 @@ jobs:
       - run: go test ./internal/lsp -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
       - run: bash internal/provider/mutate.sh
   compatibility:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,6 +43,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - run: go test ./...
       - run: bash internal/provider/integration.sh
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
@@ -49,6 +54,7 @@ jobs:
       - run: python3 scripts/nullability.py
       - run: python3 scripts/lsp_queue.py
       - run: bash scripts/performance.sh
+        if: runner.os == 'Linux'
   proof:
     runs-on: ubuntu-latest
     timeout-minutes: 12
