@@ -71,7 +71,7 @@ func dynamicSchema(t *testing.T) *provider.Registry {
 	const child = `{"attributes":{"cidr":{"type":"string","required":true},"other":{"type":"string","optional":true}}}`
 	const part = `{"attributes":{"cidr":{"type":"string","required":true}},"block_types":{"child":{"nesting_mode":"set","block":` + child + `}}}`
 	path := filepath.Join(t.TempDir(), "schema.json")
-	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"example":{"resource_schemas":{"fixture_rules":{"block":{"block_types":{
+	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"resource_schemas":{"fixture_rules":{"block":{"block_types":{
 		"ingress":{"nesting_mode":"list","block":`+part+`},
 		"required":{"nesting_mode":"list","min_items":1,"block":`+child+`},
 		"limited":{"nesting_mode":"set","max_items":1,"block":`+child+`},

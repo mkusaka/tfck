@@ -1,8 +1,10 @@
 package analysis
 
 import (
+	"context"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -62,7 +64,7 @@ func (s *session) catalogPins(data []byte) map[string]string {
 			continue
 		}
 		version := block.Body.Attributes["version"]
-		if len(block.Labels) != 1 || block.Labels[0] == "" || pins[block.Labels[0]] != "" || version == nil {
+		if len(block.Labels) != 1 || block.Labels[0] == "" || provider.SourceAddress(block.Labels[0]) != block.Labels[0] || pins[block.Labels[0]] != "" || version == nil {
 			return nil
 		}
 		v, ds := version.Expr.Value(nil)
@@ -83,7 +85,17 @@ func LockedConstraints(opt Options, resource, attribute string) ([]provider.Cons
 	if opt.Root == "" {
 		opt.Root = "."
 	}
-	s := session{Options: opt}
+	if !opt.Provider.HasVersionedCatalog() {
+		return opt.Provider.Constraints(resource, attribute), true
+	}
+	s := session{Options: opt, ctx: context.Background(), sources: map[string][]byte{}, seen: map[string]bool{}}
 	s.applyCatalogLock()
-	return s.Provider.Constraints(resource, attribute), s.Provider.CatalogAvailable(resource)
+	m := s.newModule(nil, ".", "", nil)
+	_ = m.read()
+	_, typ, found := strings.Cut(resource, ".")
+	if !found {
+		typ = resource
+	}
+	key := provider.ResourceKey(m.resourceProvider(typ, nil), resource)
+	return s.Provider.Constraints(key, attribute), s.Provider.CatalogAvailable(key)
 }

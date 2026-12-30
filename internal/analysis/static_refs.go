@@ -44,9 +44,9 @@ func referenceKey(tr hcl.Traversal) string {
 	root := tr.RootName()
 	key := root + "." + attr.Name
 	switch root {
-	case "path", "terraform", "count", "each", "self", "resource", "ephemeral", "action", "list":
+	case "path", "terraform", "count", "each", "self", "resource", "action", "list":
 		return ""
-	case "data":
+	case "data", "ephemeral":
 		if len(tr) > 2 {
 			if item, ok := tr[2].(hcl.TraverseAttr); ok {
 				return key + "." + item.Name
@@ -67,7 +67,7 @@ func (m *module) undeclared(key string, r hcl.Range) {
 	switch root {
 	case "var":
 		kind = "variable"
-	case "data", "module", "local":
+	case "data", "ephemeral", "module", "local":
 		kind = root
 	}
 	var candidates []string

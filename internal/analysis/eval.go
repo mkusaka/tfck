@@ -28,7 +28,7 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	ctx := m.base.NewChild()
 	ctx.Variables = map[string]cty.Value{}
 	roots := map[string]map[string]cty.Value{}
-	data := map[string]map[string]cty.Value{}
+	namespaced := map[string]map[string]bindings{}
 	var calls map[string][]hcl.Traversal
 	var projected map[hcl.Range]hcl.Traversal
 	for _, tr := range e.Variables() {
@@ -61,12 +61,15 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 				v = m.resolve(key)
 			}
 		}
-		if root == "data" && key != "" {
+		if (root == "data" || root == "ephemeral") && key != "" {
 			n := tr[2].(hcl.TraverseAttr)
-			if data[a.Name] == nil {
-				data[a.Name] = bindings{}
+			if namespaced[root] == nil {
+				namespaced[root] = map[string]bindings{}
 			}
-			data[a.Name][n.Name] = v
+			if namespaced[root][a.Name] == nil {
+				namespaced[root][a.Name] = bindings{}
+			}
+			namespaced[root][a.Name][n.Name] = v
 			continue
 		}
 		if roots[root] == nil {
@@ -83,12 +86,12 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	for k, v := range roots {
 		ctx.Variables[k] = cty.ObjectVal(v)
 	}
-	if len(data) > 0 {
+	for root, group := range namespaced {
 		d := bindings{}
-		for k, v := range data {
+		for k, v := range group {
 			d[k] = cty.ObjectVal(v)
 		}
-		ctx.Variables["data"] = cty.ObjectVal(d)
+		ctx.Variables[root] = cty.ObjectVal(d)
 	}
 	for k, v := range vars {
 		ctx.Variables[k] = v
@@ -234,18 +237,26 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				}
 				m.possible++
 				defer func() { m.possible-- }()
+				var filterMarks, keyMarks cty.ValueMarks
 				if f.CondExpr != nil {
 					cond, ds := f.CondExpr.Value(inner)
 					m.evalDiags(f.CondExpr, inner, cond, ds)
-					raw, _ := cond.Unmark()
-					include, err := convert.Convert(raw, cty.Bool)
-					if ds.HasErrors() || err == nil && include.IsKnown() && !include.IsNull() && include.False() {
-						return v
+					if ds.HasErrors() || cond.IsNull() {
+						return v.WithMarks(cond.Marks())
+					}
+					cond, filterMarks = cond.Unmark()
+					if include, err := convert.Convert(cond, cty.Bool); err == nil && include.IsKnown() && include.False() {
+						empty := cty.EmptyTupleVal
+						if f.KeyExpr != nil {
+							empty = cty.EmptyObjectVal
+						}
+						return empty.WithMarks(marks, v.Marks(), filterMarks)
 					}
 				}
 				if f.KeyExpr != nil {
 					key, ds := f.KeyExpr.Value(inner)
 					m.evalDiags(f.KeyExpr, inner, key, ds)
+					keyMarks = key.Marks()
 				}
 				sample, ds := f.ValExpr.Value(inner)
 				m.evalDiags(f.ValExpr, inner, sample, ds)
@@ -258,7 +269,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				} else {
 					vt = cty.List(vt)
 				}
-				return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), sample.Marks())
+				return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), filterMarks, keyMarks, sample.Marks())
 			}
 		}
 	}

@@ -13,7 +13,7 @@ func TestDiagnosticDetailsFormats(t *testing.T) {
 	schema := filepath.Join(root, "schema.json")
 	catalog := filepath.Join(root, "catalog.json")
 	for path, text := range map[string]string{
-		schema: `{"format_version":"1.0","provider_schemas":{"example":{"resource_schemas":{"example_item":{"block":{"attributes":{
+		schema: `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"resource_schemas":{"example_item":{"block":{"attributes":{
 			"label":{"type":"string","optional":true},"key":{"type":"string","optional":true,"sensitive":true},"token":{"type":"string","optional":true,"write_only":true}}}}}}}}`,
 		catalog: `{"version":1,"resources":{"example_item":{"label":[{"kind":"enum","values":["allowed"]}],"key":[{"kind":"enum","values":["allowed"]}],"token":[{"kind":"enum","values":["allowed"]}]}}}`,
 		filepath.Join(root, "main.tf"): `variable "temp" {

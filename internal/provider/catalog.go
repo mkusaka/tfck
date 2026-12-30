@@ -50,8 +50,20 @@ func (r *Registry) loadCatalog(path string) error {
 	if decodeStrict(data, &doc) != nil || doc.Version != 1 || doc.validate() != nil {
 		return invalidCatalog
 	}
-	r.rules = doc.Resources
-	r.provenance = doc.Provenance
+	if len(doc.Provenance) == 0 {
+		r.rules = doc.Resources
+		return nil
+	}
+	r.rules = make(resources, len(doc.Resources))
+	r.provenance = make(map[string]source, len(doc.Provenance))
+	for name, src := range doc.Provenance {
+		src.Provider = SourceAddress(src.Provider)
+		if src.Provider == "" {
+			return invalidCatalog
+		}
+		key := ResourceKey(src.Provider, name)
+		r.rules[key], r.provenance[key] = doc.Resources[name], src
+	}
 	return nil
 }
 
@@ -124,9 +136,17 @@ func (doc catalog) validate() error {
 	return nil
 }
 
+func (r *Registry) catalogKey(resource string) string {
+	if len(r.provenance) > 0 {
+		return qualifiedResource(resource)
+	}
+	_, name := resourceParts(resource)
+	return name
+}
+
 // Constraints returns the read-only constraints on a provider argument.
 func (r *Registry) Constraints(resource, attribute string) []Constraint {
-	if rules := r.rules[resource][attribute]; rules != nil {
+	if rules := r.rules[r.catalogKey(resource)][attribute]; rules != nil {
 		return rules
 	}
 	return []Constraint{}

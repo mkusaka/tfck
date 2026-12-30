@@ -74,7 +74,7 @@ func (m *module) withoutOptionalInstances(ctx *hcl.EvalContext, walk *expansionW
 			if d == nil || !d.virtual && (root != "local" || !d.done || d.invalid || d.expr == nil) {
 				continue
 			}
-			if root == "data" {
+			if root == "data" || root == "ephemeral" {
 				base = 3
 			}
 			path := tr[base:]

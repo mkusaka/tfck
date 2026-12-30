@@ -42,22 +42,25 @@ type decl struct {
 }
 type module struct {
 	*session
-	dir, prefix string
-	parent      *module
-	base        *hcl.EvalContext
-	items       map[string]*decl
-	inputs      map[string]input
-	caller      *decl
-	callScope   bindings
-	virtual     int
-	checking    bool
-	checked     bool
-	children    []*module
-	calls       map[string]*moduleCall
-	current     *decl
-	checks      []*hcl.Block
-	outputs     []string
-	pending     []string
+	dir, prefix       string
+	parent            *module
+	base              *hcl.EvalContext
+	items             map[string]*decl
+	inputs            map[string]input
+	caller            *decl
+	callScope         bindings
+	virtual           int
+	checking          bool
+	checked           bool
+	children          []*module
+	calls             map[string]*moduleCall
+	current           *decl
+	checks            []*hcl.Block
+	outputs           []string
+	pending           []string
+	requiredProviders map[string]string
+	providerRemaps    map[string]string
+	providerConfigs   []string
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -79,6 +82,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if err := m.read(); err != nil {
+		return Report{}, err
+	}
+	if err := m.bindPlainProviders(); err != nil {
 		return Report{}, err
 	}
 	for _, path := range opt.inputPaths() {
@@ -140,6 +146,7 @@ func (s *session) parse(name string, b []byte) parsed {
 var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 	{Type: "variable", LabelNames: []string{"name"}}, {Type: "locals"}, {Type: "output", LabelNames: []string{"name"}},
 	{Type: "resource", LabelNames: []string{"type", "name"}}, {Type: "data", LabelNames: []string{"type", "name"}},
+	{Type: "ephemeral", LabelNames: []string{"type", "name"}},
 	{Type: "module", LabelNames: []string{"name"}}, {Type: "terraform"}, {Type: "provider", LabelNames: []string{"type"}},
 	{Type: "check", LabelNames: []string{"name"}}, {Type: "moved"}, {Type: "import"}, {Type: "removed"},
 }}
@@ -252,14 +259,20 @@ func (m *module) read() error {
 			continue
 		case "variable":
 			key = "var." + key
-		case "data", "module", "output":
+		case "data", "ephemeral", "module", "output":
 			key = b.Type + "." + key
 		case "resource":
 		case "check":
 			m.checks = append(m.checks, b)
 			continue
 		case "terraform":
+			m.readProviderRequirements(b.Body)
 			continue
+		case "provider":
+			if m.Provider.NeedsProviderSources() {
+				m.providerConfigs = append(m.providerConfigs, b.Labels[0])
+			}
+			fallthrough
 		default:
 			m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
 			continue
@@ -403,6 +416,9 @@ func (m *module) resolve(k string) cty.Value {
 			m.conditions(b.Body, "precondition", nil)
 		default:
 			v = m.instances(k, b)
+			if b.Type == "ephemeral" && d.virtual {
+				v = v.Mark("ephemeral")
+			}
 		}
 	}
 	d.invalid = m.report.Errors > before
@@ -436,7 +452,7 @@ func (m *module) traceDecl(k string, d *decl) {
 	m.report.Nodes = append(m.report.Nodes, node)
 }
 
-func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *module {
+func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]input) *module {
 	src := attrs["source"]
 	dir := ""
 	if src != nil {
@@ -487,17 +503,25 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *modu
 		m.add("TFCK_MODULE", "deferred", "Module directory unavailable", b.DefRange)
 		return nil
 	}
+	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
+	child.providerRemaps = m.remapProviders(attrs["providers"])
+	if child.read() != nil {
+		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
+		return nil
+	}
+	return child
+}
+
+func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *module {
 	args := map[string]input{}
 	for k, a := range attrs {
 		if moduleArgument(k) {
 			args[k] = input{cty.NilVal, a.Expr.Range(), a.Expr}
 		}
 	}
-	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
-	child.caller, child.callScope, child.virtual = m.current, scope, m.possible
-	if child.read() != nil {
-		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
-		return nil
+	child := m.loadChild(b, attrs, args)
+	if child != nil {
+		child.caller, child.callScope, child.virtual = m.current, scope, m.possible
 	}
 	return child
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -330,7 +331,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	if root == "path" || root == "terraform" {
 		return expansionPlan
 	}
-	if len(tr) < 2 || root == "data" {
+	if len(tr) < 2 || root == "data" || root == "ephemeral" {
 		return expansionUnknown
 	}
 	name := traversalName(tr[1])
@@ -420,9 +421,10 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 		if a := attrs[field]; a != nil {
 			return max(dep, w.expr(m, a.Expr, tail[1:], keys, w.iteration(m, attrs)))
 		}
-		if m.Provider.Computed(root, field) {
+		resource := provider.ResourceKey(m.resourceProvider(root, attrs["provider"]), root)
+		if m.Provider.Computed(resource, field) {
 			if keys && len(tail) == 1 {
-				t := m.Provider.Type(root).AttributeType(field)
+				t := m.Provider.Type(resource).AttributeType(field)
 				if t.IsObjectType() || t.IsTupleType() {
 					return dep
 				}
@@ -453,6 +455,41 @@ func (w *expansionWalk) iteration(m *module, attrs hcl.Attributes) expansionScop
 		}}
 	}
 	return nil
+}
+
+// Recognize projections of collection keys even when cty cannot represent
+// non-null elements in a collection of unknown size.
+func expansionNonNullElements(m *module, e hcl.Expression, depth int) bool {
+	if depth > 24 {
+		return false
+	}
+	switch x := unparen(e).(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		if path := attrPath(x); strings.HasPrefix(path, "local.") {
+			if d := m.items[path]; d != nil && d.done && !d.invalid {
+				return expansionNonNullElements(m, d.expr, depth+1)
+			}
+		}
+	case *hclsyntax.FunctionCallExpr:
+		if !x.ExpandFinal && len(x.Args) == 1 {
+			switch strings.TrimPrefix(x.Name, "core::") {
+			case "keys":
+				return true
+			case "toset", "tolist":
+				return expansionNonNullElements(m, x.Args[0], depth+1)
+			}
+		}
+	case *hclsyntax.ForExpr:
+		tr, ok := unparen(x.ValExpr).(*hclsyntax.ScopeTraversalExpr)
+		if x.KeyExpr == nil && x.KeyVar != "" && ok && len(tr.Traversal) == 1 && tr.Traversal.RootName() == x.KeyVar && x.KeyVar != x.ValVar {
+			t := m.exactType(x.CollExpr, nil, 0)
+			if d := m.items[attrPath(x.CollExpr)]; d != nil && d.done && !d.invalid {
+				t = d.val.Type()
+			}
+			return t.IsMapType() || t.IsListType() || t.IsObjectType() || t.IsTupleType()
+		}
+	}
+	return false
 }
 
 func (m *module) applyKeys(message string, r hcl.Range) {
