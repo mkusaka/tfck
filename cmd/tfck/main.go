@@ -226,7 +226,11 @@ func sarif(r analysis.Report) obj {
 		}
 		loc := d.Range
 		location := obj{"artifactLocation": obj{"uri": loc.File}, "region": obj{"startLine": loc.Line, "startColumn": loc.Column}}
-		results = append(results, obj{"ruleId": d.Code, "level": level, "message": obj{"text": d.Message}, "locations": []obj{{"physicalLocation": location}}, "partialFingerprints": obj{"tfck/v1": d.ID}})
+		result := obj{"ruleId": d.Code, "level": level, "message": obj{"text": d.Message}, "locations": []obj{{"physicalLocation": location}}, "partialFingerprints": obj{"tfck/v1": d.ID}}
+		if d.Details != (provider.Details{}) {
+			result["properties"] = d.Details
+		}
+		results = append(results, result)
 	}
 	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck"}}, "columnKind": "unicodeCodePoints", "results": results}}}
 }

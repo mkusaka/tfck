@@ -14,7 +14,7 @@ Goal: find configuration errors before planning, without state, credentials or b
 
 ## Decisions
 
-Use Go for the public HCL, cty and provider ecosystem. Keep the analysis graph independent from both the editor and the provider transport. Reimplement missing semantics from observable behavior and public specifications. Avoid Terraform internal packages. Treat provider execution as an explicit trust decision. Keep values out of the debug protocol.
+Use Go for the public HCL, cty and provider ecosystem. Keep the analysis graph independent from both the editor and the provider transport. Reimplement missing semantics from observable behavior and public specifications. Avoid Terraform internal packages. Treat provider execution as an explicit trust decision. Keep raw values out of debug nodes.
 
 Build vertical slices across all stages first. Reassess the boundaries after integration. Record unsupported cases and failing gates before considering a release.
 

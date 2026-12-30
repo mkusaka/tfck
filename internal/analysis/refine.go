@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"fmt"
 	"math/big"
 	"slices"
 	"strings"
@@ -153,10 +152,11 @@ func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint,
 				m.probed = map[probeKey]bool{}
 			}
 			m.probed[key] = true
-			if !m.Provider.Probe(m.ctx, resource, attribute, vals, nested, baseline, w.value) {
+			details, rejected := m.Provider.Probe(m.ctx, resource, attribute, vals, nested, baseline, w.value)
+			if !rejected {
 				continue
 			}
-			details := provider.Details{Actual: actual, Expected: catalogExpectation(rules, code)}
+			details.Expected = catalogExpectation(rules, code)
 			message := "Provider rejects a value permitted by variable validation"
 			if catalog.at.Filename != "" && w.value.RawEquals(catalog.value) {
 				message = catalogMsg
@@ -172,15 +172,8 @@ func (m *module) compareDomain(domain scalarDomain, rules []provider.Constraint,
 
 func catalogExpectation(rules []provider.Constraint, code string) string {
 	for _, rule := range rules {
-		if code == "TFCK_RANGE" && rule.Kind == "integer_range" {
-			return fmt.Sprintf("integer in [%d, %d]", rule.Min, rule.Max)
-		}
-		if code == "TFCK_ENUM" && rule.Kind == "enum" {
-			values := make([]string, 0, len(rule.Values))
-			for _, v := range rule.Values {
-				values = append(values, provider.Display(cty.StringVal(v)))
-			}
-			return "one of " + strings.Join(values, ", ")
+		if code == "TFCK_RANGE" && rule.Kind == "integer_range" || code == "TFCK_ENUM" && rule.Kind == "enum" {
+			return rule.Expectation("")
 		}
 	}
 	return ""

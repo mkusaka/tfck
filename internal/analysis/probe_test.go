@@ -60,6 +60,7 @@ resource "fixture_probe" "item" {
 		{name: "lower", attr: "delay", typ: "number", def: "0", cond: "var.x >= -1", gate: "strict", code: "TFCK_RANGE", actual: "-1"},
 		{name: "valid", attr: "delay", typ: "number", def: "900", cond: "var.x >= 0 && var.x <= 900", gate: "strict"},
 		{name: "keeps representative block", attr: "delay", typ: "number", def: "900", cond: "var.x <= 1200", gate: "nested", code: "TFCK_RANGE", actual: "1200"},
+		{name: "private sibling", attr: "delay", typ: "number", def: "900", cond: "var.x <= 1200", gate: "strict", code: "TFCK_RANGE"},
 		{name: "enum", attr: "label", typ: "string", def: `"ok"`, cond: `contains(["ok", "bad", "worse"], var.x)`, gate: "strict", code: "TFCK_ENUM", actual: `"bad"|"worse"`},
 		{name: "baseline", attr: "delay", typ: "number", def: "0", cond: "var.x <= 1200", gate: "baseline"},
 		{name: "other attribute", attr: "delay", typ: "number", def: "0", cond: "var.x <= 1200", gate: "other"},
@@ -85,6 +86,9 @@ variable "rules" { type = list(string) }
 			if tc.concrete || tc.explicit {
 				src = strings.Replace(src, `variable "other" { type = string }`, `variable "other" { default = null }`, 1)
 			}
+			if tc.name == "private sibling" {
+				src = strings.Replace(src, "other = var.other", "other = sensitive(var.other)", 1)
+			}
 			opt := snapshot(t, src)
 			opt.Provider = live
 			if tc.catalog {
@@ -101,19 +105,27 @@ variable "rules" { type = list(string) }
 			}
 			expected := ""
 			if tc.catalog {
-				expected = "integer in [0, 900]"
+				expected = "integer between 0 and 900"
 			}
 			var actual []string
+			wantCount := 0
+			if tc.code != "" {
+				wantCount = len(strings.Split(tc.actual, "|"))
+			}
 			for _, d := range r.Diagnostics {
 				if d.Code != "TFCK_RANGE" && d.Code != "TFCK_ENUM" {
 					continue
 				}
-				if d.Code != tc.code || d.Severity != "warning" || d.Certainty != "possible" || d.Range.Line != 6 || len(d.Related) != 1 || d.Related[0].Line != 12 || d.Expected != expected || d.ProviderMessage != "" {
+				wantMessage := "private provider detail"
+				if tc.name == "private sibling" {
+					wantMessage = ""
+				}
+				if d.Code != tc.code || d.Severity != "warning" || d.Certainty != "possible" || d.Range.Line != 6 || len(d.Related) != 1 || d.Related[0].Line != 12 || d.Expected != expected || d.ProviderMessage != wantMessage {
 					t.Errorf("unexpected witness: %+v", d)
 				}
 				actual = append(actual, d.Actual)
 			}
-			if got := strings.Join(actual, "|"); got != tc.actual {
+			if got := strings.Join(actual, "|"); got != tc.actual || len(actual) != wantCount {
 				t.Fatalf("got %q, want %q: %+v", got, tc.actual, r.Diagnostics)
 			}
 		})

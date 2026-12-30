@@ -181,11 +181,8 @@ func findFixTargets(ctx context.Context, name, text string, targets map[fixSubje
 			}
 		case *hclsyntax.ScopeTraversalExpr:
 			// TFCK_REFERENCE reports the missing declaration, not the final attribute.
-			refStep := -1
-			switch n.Traversal.RootName() {
-			case "var", "local", "module":
-				refStep = 1
-			case "data":
+			refStep := 1
+			if n.Traversal.RootName() == "data" {
 				refStep = 2
 			}
 			traversal(n.Range(), n.Traversal, refStep)

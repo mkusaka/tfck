@@ -8,14 +8,87 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 )
 
-// Run the shipping CLI in an empty module. Even the failure path must not
-// print the source values, provider location, or working directory.
+// The fixture echoes its payload, including fields unrelated to the error.
+func TestProviderCLIRPCPrivacy(t *testing.T) {
+	cli, binary := os.Getenv("TFCK_TEST_CLI"), os.Getenv("TFCK_TEST_FIXTURE")
+	if cli == "" || binary == "" {
+		t.Skip("run integration.sh for provider CLI privacy checks")
+	}
+	for _, tc := range []struct {
+		name, args, mode string
+		private          bool
+	}{
+		{"public", "settings { key = null }", "concrete", false},
+		{"sensitive", `extra = sensitive("private_marker")`, "concrete", true},
+		{"ephemeral", `extra = var.temp`, "concrete", true},
+		{"schema sensitive", `settings { key = "private_marker" }`, "concrete", true},
+		{"schema write-only", `settings { token = "private_marker" }`, "concrete", true},
+		{"marked static block", `settings { note = sensitive("private_marker") }`, "concrete", true},
+		{"public dynamic block", `dynamic "settings" {
+    for_each = var.members
+    content { note = "public" }
+  }`, "symbolic", false},
+		{"known dynamic block", `dynamic "settings" {
+    for_each = ["private_marker"]
+    content { note = sensitive(settings.value) }
+  }`, "concrete", true},
+		{"representative dynamic block", `dynamic "settings" {
+    for_each = var.members
+    content { note = sensitive("private_marker") }
+  }`, "symbolic", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := fmt.Sprintf(`variable "temp" {
+  ephemeral = true
+  default = "private_marker"
+}
+variable "members" {
+  type = list(string)
+  default = []
+}
+resource "fixture_item" "sample" {
+  label = "repair_marker"
+  %s
+}
+`, tc.args)
+			if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(src), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, format := range []string{"text", "json", "sarif", "debug"} {
+				args := []string{"diagnose", dir, "--format", format}
+				if format == "debug" {
+					args = []string{"debug", dir}
+				}
+				args = append(args, "--mode", tc.mode, "--provider-validation", "rpc", "--provider-bin", binary)
+				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+				cmd := exec.CommandContext(ctx, cli, args...)
+				out, err := cmd.CombinedOutput()
+				cancel()
+				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || err == nil || !bytes.Contains(out, []byte("TFCK-V010")) {
+					t.Fatalf("%s: expected one provider rejection", format)
+				}
+				if slices.ContainsFunc([]string{"private_marker", dir, binary}, func(marker string) bool { return bytes.Contains(out, []byte(marker)) }) {
+					t.Fatalf("%s: provider output exposed private data", format)
+				}
+				for _, marker := range []string{"repair_marker", "actual", "tftypes.Object"} {
+					if bytes.Contains(out, []byte(marker)) == tc.private {
+						t.Fatalf("%s: incorrect visibility of %s", format, marker)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Check source mapping for a rejected public argument and redaction on startup failure.
 func TestProviderCLI(t *testing.T) {
 	cli := os.Getenv("TFCK_TEST_CLI")
 	if cli == "" {
@@ -33,7 +106,7 @@ func TestProviderCLI(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.binary == "" {
-				t.Fatal("missing provider executable")
+				t.Skip("provider executable not configured")
 			}
 			dir := t.TempDir()
 			src := fmt.Sprintf(`resource "local_file" "sample" {
@@ -61,7 +134,11 @@ func TestProviderCLI(t *testing.T) {
 			if got := cmd.ProcessState.ExitCode(); got != tc.exit || (err == nil) != (tc.exit == 0) {
 				t.Fatalf("provider CLI exited %d, want %d", got, tc.exit)
 			}
-			for _, marker := range []string{dir, tc.binary, "redaction-sentinel", "example.txt", fmt.Sprintf("%q", tc.permission)} {
+			markers := []string{dir, tc.binary, "redaction-sentinel", "example.txt"}
+			if tc.exit != 1 {
+				markers = append(markers, fmt.Sprintf("%q", tc.permission))
+			}
+			for _, marker := range markers {
 				if bytes.Contains(out, []byte(marker)) || bytes.Contains(stderr.Bytes(), []byte(marker)) {
 					t.Fatal("provider output exposed input")
 				}
@@ -93,6 +170,9 @@ func TestProviderCLI(t *testing.T) {
 				d := report.Diagnostics[0]
 				if d.Code != "TFCK-V010" || d.Severity != "error" || d.Message != "Provider rejected this configuration." || d.Range.File != "main.tf" || d.Range.Line != 4 {
 					t.Fatal("provider rejection was not mapped to the permission expression")
+				}
+				if d.Actual != fmt.Sprintf("%q", tc.permission) || d.ProviderMessage == "" {
+					t.Fatal("provider rejection lacks repair details")
 				}
 			}
 		})
