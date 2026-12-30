@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -30,20 +31,75 @@ type connection struct {
 
 var errAttach = errors.New("provider startup or schema retrieval failed")
 
-// Attach executes a caller-selected, trusted provider with ambient permissions.
-// The supplied context controls the lifetime of the process. Attach and Close
-// must not race with registry reads. Live schemas supersede offline snapshots.
-func (r *Registry) Attach(ctx context.Context, binaryPath string) error {
+// Attach starts trusted providers concurrently with ambient permissions. It
+// retains successful connections and reports the first failure, if any.
+// Attach and Close must not race with registry reads. Live schemas supersede
+// offline snapshots and the context controls the lifetime of all processes.
+func (r *Registry) Attach(ctx context.Context, binaries ...string) error {
+	for _, err := range r.attach(ctx, binaries) {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Registry) attach(ctx context.Context, binaries []string) []error {
+	results := make([]struct {
+		client *connection
+		types  map[string]*block
+	}, len(binaries))
+	errs := make([]error, len(binaries))
+	var wg sync.WaitGroup
+	for i, path := range binaries {
+		wg.Go(func() {
+			results[i].client, results[i].types, errs[i] = startProvider(ctx, path)
+		})
+	}
+	wg.Wait()
+	for i, result := range results {
+		if result.client == nil {
+			continue
+		}
+		for name := range result.types {
+			if existing := r.types[name]; existing != nil && existing.rpc != nil {
+				errs[i] = invalidSchema
+				break
+			}
+		}
+		if errs[i] != nil {
+			result.client.close()
+			continue
+		}
+		maps.Copy(r.types, result.types)
+		r.clients = append(r.clients, result.client)
+	}
+	return errs
+}
+
+func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, err error) {
 	path, err := filepath.Abs(binaryPath)
 	if err != nil || binaryPath == "" || ctx.Err() != nil {
-		return errAttach
+		return nil, nil, errAttach
 	}
 	lifetime, cancel := context.WithCancel(ctx)
+	var raw *tfclient.RawClient
+	defer func() {
+		if recover() != nil {
+			c, types, err = nil, nil, errAttach
+		}
+		if c == nil {
+			cancel()
+			if raw != nil {
+				raw.Kill()
+			}
+		}
+	}()
 	// The upstream schema adapter uses context.Background internally.
 	// Killing the subprocess bounds that initial exchange as well.
 	deadline := time.AfterFunc(30*time.Second, cancel)
 	defer deadline.Stop()
-	raw, err := tfclient.NewRaw(tfclient.Option{
+	raw, err = tfclient.NewRaw(tfclient.Option{
 		Cmd:          exec.CommandContext(lifetime, path),
 		Logger:       hclog.NewNullLogger(),
 		StartTimeout: 10 * time.Second,
@@ -52,24 +108,14 @@ func (r *Registry) Attach(ctx context.Context, binaryPath string) error {
 		SyncStderr:   io.Discard,
 	})
 	if err != nil {
-		cancel()
-		return errAttach
+		return nil, nil, errAttach
 	}
-	c := &connection{raw, cancel}
-	types, err := c.discover()
+	c = &connection{raw, cancel}
+	types, err = c.discover()
 	if err != nil || !deadline.Stop() || lifetime.Err() != nil {
-		c.close()
-		return errAttach
+		return nil, nil, errAttach
 	}
-	for name := range types {
-		if existing := r.types[name]; existing != nil && existing.rpc != nil {
-			c.close()
-			return invalidSchema
-		}
-	}
-	maps.Copy(r.types, types)
-	r.clients = append(r.clients, c)
-	return nil
+	return c, types, nil
 }
 
 func (c *connection) discover() (map[string]*block, error) {

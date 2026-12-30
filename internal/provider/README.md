@@ -2,7 +2,7 @@
 
 ## Offline input
 
-Use a Terraform provider schema JSON document (format 1.x) captured externally with `terraform providers schema -json`. The analyzer never initializes a working directory. Schemas are indexed by resource type, with `data.` and `ephemeral.` prefixes. Two providers exporting the same name and category are ambiguous and rejected. A type without schema or catalog gets no provider checks.
+Use a Terraform provider schema JSON document (format 1.x) captured externally with `terraform providers schema -json`. The analyzer never initializes a working directory. Schemas are indexed by resource type, with `data.` and `ephemeral.` prefixes. Two providers exporting the same name and category are ambiguous and rejected. `terraform_data` and `data.terraform_remote_state` have built-in Terraform 1.15 schemas when no snapshot supplies them. The schema does not read state or resolve state outputs. A type without schema or catalog gets no provider checks.
 
 The [AWS schema](testdata/aws-schema.json) and [catalog](testdata/aws-catalog.json) are small hand-written SQS examples. Both are partial. Use a full schema and a catalog reviewed against the selected provider version for real projects. Catalog version 1 is the file format version. It does not select a provider version.
 
@@ -24,7 +24,11 @@ The analyzer expands dynamic blocks before validation. Repeated blocks arrive as
 
 ## Optional RPC
 
-Attaching a trusted executable runs arbitrary code with the user's privileges, environment and network access. Use an isolated environment for third-party binaries. This package does not install providers, invoke Configure, read infrastructure or request a plan. The executable itself may perform I/O. Explicit attachment overrides matching offline types. Configure the registry before concurrent reads, keep the attachment context alive, and close only after all requests finish.
+`--provider-validation rpc` opts into provider execution; `--offline` forbids it. Without `--provider-bin`, tfck reads the root `.terraform.lock.hcl` and looks for each selected version under `.terraform/providers/HOST/NAMESPACE/TYPE/VERSION/OS_ARCH`. `TF_DATA_DIR` replaces `.terraform`; relative values are resolved against the root module. Package directories may be symlinks into a plugin cache. Each package must match a locked `h1:` directory hash and contain one matching executable. Zip-only `zh:` hashes cannot verify unpacked packages: run `terraform init` to populate the platform hash, or explicitly pass a trusted `--provider-bin FILE`.
+
+Repeat `--provider-bin` to use only the named executables, without lockfile hash verification. Providers start concurrently. A discovered provider that cannot be verified or started is reported on stderr by address, and the other providers remain available. A missing or invalid lockfile prevents discovery; an explicit startup failure also exits 2. Live schemas override matching offline types. Version pins affect reviewed catalog rules, not live connections. Close the owning registry after all requests finish to shut down its providers.
+
+A hash verifies package contents against the lockfile, not who supplied either one. Only use RPC with a trusted lockfile and stable installation paths, and preferably in an isolated environment. Providers run arbitrary code with the user's privileges, environment and network access. tfck does not install providers, invoke Configure, read infrastructure or request a plan. The executable itself may perform I/O.
 
 In symbolic mode, tfck can also [test witnesses from input validation](../../docs/rules.md#comparing-input-validation-with-provider-constraints) against the same RPC. RPC failures, warnings and errors without an exact argument path do not count as witness rejections.
 
