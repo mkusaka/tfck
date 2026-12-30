@@ -17,12 +17,11 @@ func (r *Registry) WithProviderPins(pins map[string]string) *Registry {
 			continue
 		}
 		if view == nil {
-			view = &Registry{
-				types:      r.types,
-				rules:      maps.Clone(r.rules),
-				provenance: r.provenance,
-				blocked:    make(map[string]string),
-			}
+			copy := *r
+			view = &copy
+			view.clients = nil
+			view.rules = maps.Clone(r.rules)
+			view.blocked = make(map[string]string)
 		}
 		delete(view.rules, name)
 		if pins == nil {
@@ -40,7 +39,7 @@ func (r *Registry) WithProviderPins(pins map[string]string) *Registry {
 // DiagnosticProvenance identifies the reviewed catalog behind a finding.
 // With a stale catalog, only the drift finding relates to that version.
 func (r *Registry) DiagnosticProvenance(name, code string) (string, string, bool) {
-	if r.blocked[name] != "" && code != "TFCK-V011" {
+	if r.blocked[qualifiedResource(name)] != "" && code != "TFCK-V011" {
 		return "", "", false
 	}
 	return r.Provenance(name)
@@ -48,5 +47,5 @@ func (r *Registry) DiagnosticProvenance(name, code string) (string, string, bool
 
 // CatalogAvailable distinguishes no declared constraints from suppressed rules.
 func (r *Registry) CatalogAvailable(resource string) bool {
-	return r.blocked[resource] == ""
+	return r.blocked[qualifiedResource(resource)] == ""
 }

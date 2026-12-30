@@ -68,3 +68,81 @@ These timings include startup and local I/O. They exclude provider RPC and are s
 Run `python3 scripts/trials.py --verify --measure --binary ./tfck`. Each upstream file is fetched once per run. For offline verification add `--sources` with a directory containing the three named project trees. The source check hashes the concatenation of the binary SHA-256 digests in the order returned by `sources`. The checked-in [snapshot](../scripts/trials.json) stores only digests and diagnostic counts.
 
 For each project the release workflow checks both profiles in both modes, repeats provider-free compatible symbolic diagnosis in 30 cold processes with identical output, and injects an undeclared variable and invalid set element type. Review diagnostic changes at their source positions with `--details` before updating the counts. Counts alone cannot distinguish two findings with the same code. After review, rerun with `--update` instead of `--verify` to refresh the provider-free counts for all four profile/mode combinations. The source digests must match, and RPC counts are not stored.
+
+## Expanded public corpus
+
+tfck analyzed 876 roots from shallow checkouts, including examples and submodules, without running upstream scripts or Terraform. At least three repositories exercised each of JSON configuration, heavy dynamic expansion, `moved`, `import`, `check`, and `ephemeral`. Each matrix ran 3,504 offline and 2,808 RPC diagnoses across both modes and profiles. The rerun attached the supplied stable AWS 6.75.0 and Google 8.12.0 providers by source address; provider versions were not selected from each root's pins. The table compares `15f2f7a` with the merged analyzer, summing errors across variants; the two import tutorial URLs resolve to one revision. The 24 pinned runs are excluded from the table, and all 12 pinned symbolic runs had zero errors. The merged matrix had no crashes, `TFCK_EVAL`, or runs above 10 seconds.
+
+| Repository | Revision | Roots | Symbolic errors | Concrete errors |
+| --- | --- | ---: | ---: | ---: |
+| [terraform-azurerm-avm-res-compute-virtualmachine](https://github.com/Azure/terraform-azurerm-avm-res-compute-virtualmachine) | `6dda98f7b0f7dd00fd04b67f4b088ef4fdecca98` | 31 | 22 → 0 | 60 → 56 |
+| [terraform-azurerm-avm-res-keyvault-vault](https://github.com/Azure/terraform-azurerm-avm-res-keyvault-vault) | `a1ace54103f99467d7ff74ededfa58e0105c4fa5` | 9 | 8 → 0 | 26 → 22 |
+| [terraform-azurerm-avm-res-network-applicationgateway](https://github.com/Azure/terraform-azurerm-avm-res-network-applicationgateway) | `3a8a8dcdff4134c7da4e91f285b4cc8b25fac16b` | 18 | 2 → 0 | 8 → 6 |
+| [terraform-azurerm-avm-res-network-virtualnetwork](https://github.com/Azure/terraform-azurerm-avm-res-network-virtualnetwork) | `27d44f7edbac1cb49a1c15527707b27f68dc20b8` | 23 | 8 → 2 | 34 → 32 |
+| [terraform-azurerm-avm-res-resources-resourcegroup](https://github.com/Azure/terraform-azurerm-avm-res-resources-resourcegroup) | `deda3ab06d259630d7cbc07603a43044aa30ab98` | 5 | 0 → 0 | 4 → 4 |
+| [terraform-azurerm-avm-res-storage-storageaccount](https://github.com/Azure/terraform-azurerm-avm-res-storage-storageaccount) | `23136c716dd6f9aa57d9e82c923fbc358e1a106e` | 37 | 34 → 0 | 110 → 100 |
+| [cloudposse/terraform-aws-ecs-alb-service-task](https://github.com/cloudposse/terraform-aws-ecs-alb-service-task) | `3257ea5cc24eb4f39a3c134828951530b2c3e225` | 3 | 0 → 32 | 198 → 198 |
+| [cloudposse/terraform-aws-eks-cluster](https://github.com/cloudposse/terraform-aws-eks-cluster) | `7b9902e30a559f26daa03b8fe4bdbe6ca9bde6bb` | 3 | 16 → 0 | 72 → 56 |
+| [cloudposse/terraform-aws-iam-role](https://github.com/cloudposse/terraform-aws-iam-role) | `1033fc3dad3196ecbee53f426cd8fc916a615721` | 2 | 0 → 0 | 16 → 16 |
+| [cloudposse/terraform-aws-rds](https://github.com/cloudposse/terraform-aws-rds) | `0ea40fa3592093c588fffec1cada3ada9b99bce9` | 3 | 8 → 8 | 186 → 186 |
+| [cloudposse/terraform-aws-vpc](https://github.com/cloudposse/terraform-aws-vpc) | `3c57536250b0d2d7db1351662a457a1d4ab2a21d` | 5 | 0 → 0 | 44 → 44 |
+| [terraform-google-examples](https://github.com/GoogleCloudPlatform/terraform-google-examples) | `3cbbf77898de2b723eaa5fb1837e7b68a70cc44e` | 7 | 90 → 80 | 114 → 104 |
+| [learn-terraform-checks](https://github.com/hashicorp-education/learn-terraform-checks) | `f529228bc6dd958b9fcd2518e7d305c60997e64d` | 1 | 4 → 0 | 4 → 0 |
+| [learn-terraform-import](https://github.com/hashicorp-education/learn-terraform-import) | `7c3edec5ab8a84858e4a26ffe5e18e2047a09441` | 1 | 0 → 0 | 0 → 0 |
+| [learn-terraform-import (redirect)](https://github.com/hashicorp/learn-terraform-import) | `7c3edec5ab8a84858e4a26ffe5e18e2047a09441` | 1 | 0 → 0 | 0 → 0 |
+| [learn-terraform-move](https://github.com/hashicorp/learn-terraform-move) | `05e69299719236c870756f7a80d859c6a4f8c4cb` | 2 | 0 → 0 | 4 → 4 |
+| [terraform](https://github.com/hashicorp/terraform) | `ff79b3b490ca06ec4acc0003212f46a0e89c9008` | 13 | 26 → 20 | 28 → 22 |
+| [terraform-cdk](https://github.com/hashicorp/terraform-cdk) | `a0c56138e2b4c7b6c128bd7ba08a8e317df852af` | 25 | 32 → 32 | 46 → 46 |
+| [terraform-guides](https://github.com/hashicorp/terraform-guides) | `081835f17429b7bb9e39a8ca29c68eb0fecd8ce1` | 47 | 662 → 612 | 724 → 672 |
+| [terraform-aws-alb](https://github.com/terraform-aws-modules/terraform-aws-alb) | `6c6e48c10d450d01cf6715346e926df0b858efc2` | 7 | 8 → 4 | 16 → 12 |
+| [terraform-aws-autoscaling](https://github.com/terraform-aws-modules/terraform-aws-autoscaling) | `6d1bd51670bbc10310a33273aee1fe329da0645b` | 3 | 2 → 0 | 10 → 8 |
+| [terraform-aws-cloudfront](https://github.com/terraform-aws-modules/terraform-aws-cloudfront) | `08d61f52ba35837e42f8e4d7e2333c5bca859f9e` | 6 | 16 → 0 | 26 → 10 |
+| [terraform-aws-ec2-instance](https://github.com/terraform-aws-modules/terraform-aws-ec2-instance) | `4dfedcdd1f26006009c52439bbadba40a76ddb79` | 4 | 0 → 6 | 0 → 0 |
+| [terraform-aws-ecs](https://github.com/terraform-aws-modules/terraform-aws-ecs) | `19e7a5dec5a2f5d052c7896654c9fd512e4ea0c8` | 16 | 0 → 32 | 28 → 28 |
+| [terraform-aws-eks](https://github.com/terraform-aws-modules/terraform-aws-eks) | `f057d60777dce405957db9afe9a22cac1783a365` | 19 | 12 → 2 | 108 → 98 |
+| [terraform-aws-iam](https://github.com/terraform-aws-modules/terraform-aws-iam) | `f8a3d656c0922572bfb6efa4a6e2cc6193c01f4b` | 24 | 0 → 0 | 18 → 18 |
+| [terraform-aws-lambda](https://github.com/terraform-aws-modules/terraform-aws-lambda) | `a3aef1392880f02f6b52bbd553c4d12f565541db` | 25 | 20 → 0 | 32 → 12 |
+| [terraform-aws-rds](https://github.com/terraform-aws-modules/terraform-aws-rds) | `175da043429cbbe41c512f976105719f6d0e538c` | 26 | 6 → 0 | 34 → 32 |
+| [terraform-aws-route53](https://github.com/terraform-aws-modules/terraform-aws-route53) | `883f987d6bb328c09bd4dfc5a04024534b371d59` | 10 | 0 → 0 | 6 → 6 |
+| [terraform-aws-s3-bucket](https://github.com/terraform-aws-modules/terraform-aws-s3-bucket) | `65413ddedcd584e8e7601bc72792a827ec773c23` | 26 | 48 → 0 | 74 → 26 |
+| [terraform-aws-secrets-manager](https://github.com/terraform-aws-modules/terraform-aws-secrets-manager) | `f3d3da1c801816563080065c5f37f212c8dee444` | 3 | 8 → 0 | 4 → 0 |
+| [terraform-aws-security-group](https://github.com/terraform-aws-modules/terraform-aws-security-group) | `b3c1b2e8beff9671960f874f5569d77c803b0127` | 110 | 0 → 0 | 0 → 0 |
+| [terraform-aws-vpc](https://github.com/terraform-aws-modules/terraform-aws-vpc) | `de96717ffa9ef9315ea14687055c0d53f85db5c6` | 19 | 0 → 0 | 16 → 16 |
+| [terraform-google-cloud-storage](https://github.com/terraform-google-modules/terraform-google-cloud-storage) | `c7effc0be0f4de78ae45d8d9d426f8478cc397ca` | 5 | 0 → 0 | 40 → 40 |
+| [terraform-google-iam](https://github.com/terraform-google-modules/terraform-google-iam) | `9b9eacfa2b4f849b5ef183cf5124b1e72aa72363` | 56 | 0 → 0 | 658 → 658 |
+| [terraform-google-kubernetes-engine](https://github.com/terraform-google-modules/terraform-google-kubernetes-engine) | `22bcab5eba6e92cc4f0cec135e1572e7e5a08df5` | 105 | 64 → 36 | 1710 → 1628 |
+| [terraform-google-lb-http](https://github.com/terraform-google-modules/terraform-google-lb-http) | `aa5991c527901391e690bae9b5edecec71930f4b` | 33 | 20 → 0 | 212 → 192 |
+| [terraform-google-network](https://github.com/terraform-google-modules/terraform-google-network) | `42394da38ac040c7486308a76f5cbdc5491b5780` | 68 | 20 → 4 | 538 → 528 |
+| [terraform-google-project-factory](https://github.com/terraform-google-modules/terraform-google-project-factory) | `eeda8a6ece829ceab899fbb528279bb4cff52ff7` | 33 | 0 → 0 | 400 → 400 |
+| [terraform-google-service-accounts](https://github.com/terraform-google-modules/terraform-google-service-accounts) | `570caafff32d2cdbaee61069c2d209d6bfc9968e` | 12 | 0 → 0 | 80 → 80 |
+| [terraform-google-sql-db](https://github.com/terraform-google-modules/terraform-google-sql-db) | `f91231862cea1a89a8fc342166a47b35f969e469` | 30 | 4 → 4 | 220 → 220 |
+| **Total** | | **876** | **1,140 → 874** | **5,908 → 5,580** |
+
+### Remaining cases
+
+The rerun removed the module-feedback false cycles, the complementary-count type mismatch, and the beta-field errors caused by using the stable schema. The beta executable was unavailable, so its schema checks now defer.
+
+| Symbolic error | Records | Source review |
+| --- | ---: | --- |
+| `TFCK_EXPRESSION` | 706 | Legacy syntax, remote-state references, incomplete fixtures, binary ZIP inputs to `file()`, and more diagnostics from typed dynamic-block representatives. |
+| `TFCK-V006` | 68 | Legacy block forms and values incompatible with the selected schema. |
+| `TFCK-V001` | 42 | Arguments absent in the selected schema, including legacy arguments. |
+| `TFCK_REFERENCE` | 24 | References to declarations absent from the analyzed sources. |
+| `TFCK_DUPLICATE_KEY` | 12 | Duplicate literal keys promoted to errors by the strict profile. |
+| `TFCK-V010` | 12 | The attached provider requires arguments omitted by mock-provider import fixtures. |
+| `TFCK-V003` | 8 | Configuration sets fields marked computed-only in the selected schema. |
+| `TFCK_CYCLE` | 2 | One Azure IPAM resource explicitly depends on itself. |
+
+Remaining diagnostics whose severity is `deferred`, ordered by total frequency across both modes:
+
+| Code | Symbolic | Concrete | Reason |
+| --- | ---: | ---: | --- |
+| `TFCK_SCHEMA` | 8,676 | 5,906 | No schema for the selected provider source and resource type. |
+| `TFCK_MODULE` | 5,578 | 5,134 | The module source is not available inside the analysis root. |
+| `TFCK_SCOPE` | 2,050 | 1,988 | The runtime block, provider function, or scoped data validation is not implemented. |
+| `TFCK_CONDITION` | 2,282 | 164 | An assertion or condition needs a value not available statically. |
+| `TFCK_KEYS` | 1,064 | 296 | Instance keys or their plan-knownness could not be established. |
+| `TFCK_DYNAMIC` | 992 | 84 | The analyzer cannot determine a representative element type for a dynamic block. |
+| `TFCK_COUNT` | 442 | 228 | An instance count could not be established or bounded. |
+| `TFCK-V008` | 378 | 48 | A provider check needs a value not available statically. |
+| `TFCK-V010` | 2 | 0 | Provider validation depends on an unknown dynamic block count. |

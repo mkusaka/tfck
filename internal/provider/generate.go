@@ -76,6 +76,6 @@ func GenerateCatalog(w io.Writer, paths ...string) error {
 // Provenance reports the manifest's asserted provider and version.
 // It does not attest to the executable or to the schema snapshot.
 func (r *Registry) Provenance(name string) (provider string, version string, ok bool) {
-	p, ok := r.provenance[name]
+	p, ok := r.provenance[qualifiedResource(name)]
 	return p.Provider, p.Version, ok
 }

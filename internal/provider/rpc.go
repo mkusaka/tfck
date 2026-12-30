@@ -35,12 +35,38 @@ type connection struct {
 
 var errAttach = errors.New("provider startup or schema retrieval failed")
 
+var ErrDuplicateProvider = errors.New("duplicate provider executable identity")
+
+type providerBinary struct{ path, address, typ string }
+
 // Attach starts trusted providers concurrently with ambient permissions. It
 // retains successful connections and reports the first failure, if any.
 // Attach and Close must not race with registry reads. Live schemas supersede
 // offline snapshots and the context controls the lifetime of all processes.
 func (r *Registry) Attach(ctx context.Context, binaries ...string) error {
-	for _, err := range r.attach(ctx, binaries) {
+	providers := make([]providerBinary, 0, len(binaries))
+	for _, path := range binaries {
+		p := providerBinary{path: path}
+		if source, file, ok := strings.Cut(path, "="); ok {
+			if address := SourceAddress(source); address != "" {
+				p.path, p.address = file, address
+			}
+		}
+		if p.address == "" {
+			base := filepath.Base(p.path)
+			if strings.EqualFold(filepath.Ext(base), ".exe") {
+				base = base[:len(base)-4]
+			}
+			if name, ok := strings.CutPrefix(base, "terraform-provider-"); ok {
+				name, _, _ = strings.Cut(name, "_")
+				if ImpliedSource(name) != "" {
+					p.typ = strings.ToLower(name)
+				}
+			}
+		}
+		providers = append(providers, p)
+	}
+	for _, err := range r.attach(ctx, providers) {
 		if err != nil {
 			return err
 		}
@@ -48,16 +74,16 @@ func (r *Registry) Attach(ctx context.Context, binaries ...string) error {
 	return nil
 }
 
-func (r *Registry) attach(ctx context.Context, binaries []string) []error {
+func (r *Registry) attach(ctx context.Context, binaries []providerBinary) []error {
 	results := make([]struct {
 		client *connection
 		types  map[string]*block
 	}, len(binaries))
 	errs := make([]error, len(binaries))
 	var wg sync.WaitGroup
-	for i, path := range binaries {
+	for i, binary := range binaries {
 		wg.Go(func() {
-			results[i].client, results[i].types, errs[i] = startProvider(ctx, path)
+			results[i].client, results[i].types, errs[i] = startProvider(ctx, binary.path)
 		})
 	}
 	wg.Wait()
@@ -65,17 +91,47 @@ func (r *Registry) attach(ctx context.Context, binaries []string) []error {
 		if result.client == nil {
 			continue
 		}
-		for name := range result.types {
-			if existing := r.types[name]; existing != nil && existing.rpc != nil {
-				errs[i] = invalidSchema
-				break
+		binary := binaries[i]
+		identity := binary.address
+		if identity == "" {
+			identity = binary.typ
+		}
+		switch {
+		case r.attached[binary.address]:
+			errs[i] = ErrDuplicateProvider
+		case binary.address != "":
+			for name, b := range result.types {
+				r.types[ResourceKey(binary.address, name)] = b
+			}
+		case binary.typ != "":
+			if r.plain == nil {
+				r.plain = make(map[string][]map[string]*block)
+			}
+			if !r.attached[identity] {
+				delete(r.plain, binary.typ)
+			}
+			r.plain[binary.typ] = append(r.plain[binary.typ], result.types)
+		default:
+			for name := range result.types {
+				if b := r.types[name]; b != nil && b.rpc != nil {
+					errs[i] = invalidSchema
+					break
+				}
+			}
+			if errs[i] == nil {
+				maps.Copy(r.types, result.types)
 			}
 		}
 		if errs[i] != nil {
 			result.client.close()
 			continue
 		}
-		maps.Copy(r.types, result.types)
+		if identity != "" {
+			if r.attached == nil {
+				r.attached = make(map[string]bool)
+			}
+			r.attached[identity] = true
+		}
 		r.clients = append(r.clients, result.client)
 	}
 	return errs
@@ -137,8 +193,8 @@ func (c *connection) discover() (map[string]*block, error) {
 		}
 		schema, _ = x.GetProviderSchema()
 	}
-	types := make(map[string]*block, len(schema.ResourceTypes)+len(schema.DataSources))
-	for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources} {
+	types := make(map[string]*block, len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
+	for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes} {
 		for name, s := range group {
 			b, err := compile(s.Block)
 			if err != nil {
@@ -166,7 +222,14 @@ func (r *Registry) Close() {
 	for _, b := range r.types {
 		b.rpc = nil
 	}
-	r.clients = nil
+	for _, group := range r.plain {
+		for _, schemas := range group {
+			for _, b := range schemas {
+				b.rpc = nil
+			}
+		}
+	}
+	r.clients, r.attached = nil, nil
 }
 
 func (c *connection) validate(ctx context.Context, resource string, config cty.Value, ty cty.Type, showDetails bool) []Diagnostic {
@@ -201,8 +264,17 @@ func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, da
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
+	} else if ephemeral, ok := strings.CutPrefix(name, "ephemeral."); ok {
+		res, err := p.ValidateEphemeralResourceConfig(ctx, &v5.ValidateEphemeralResourceConfigRequest{TypeName: ephemeral, Config: config})
+		if err != nil || res == nil || ctx.Err() != nil {
+			return rpcFailure()
+		}
+		ds = res.Diagnostics
 	} else {
-		res, err := p.ValidateResourceTypeConfig(ctx, &v5.ValidateResourceTypeConfigRequest{TypeName: name, Config: config})
+		res, err := p.ValidateResourceTypeConfig(ctx, &v5.ValidateResourceTypeConfigRequest{
+			TypeName: name, Config: config,
+			ClientCapabilities: &v5.ValidateResourceTypeConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+		})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
@@ -227,8 +299,17 @@ func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, da
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
+	} else if ephemeral, ok := strings.CutPrefix(name, "ephemeral."); ok {
+		res, err := p.ValidateEphemeralResourceConfig(ctx, &v6.ValidateEphemeralResourceConfigRequest{TypeName: ephemeral, Config: config})
+		if err != nil || res == nil || ctx.Err() != nil {
+			return rpcFailure()
+		}
+		ds = res.Diagnostics
 	} else {
-		res, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{TypeName: name, Config: config})
+		res, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{
+			TypeName: name, Config: config,
+			ClientCapabilities: &v6.ValidateResourceConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+		})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}

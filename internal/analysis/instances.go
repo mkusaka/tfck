@@ -13,6 +13,7 @@ import (
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	a := attributes(b.Body)
+	m.dependsOn(a)
 	instance := 0
 	one := func(scope bindings) cty.Value {
 		if len(scope) > 0 {
@@ -36,16 +37,16 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		if b.Type == "module" {
-			args := map[string]input{}
-			for _, k := range sorted(a) {
-				switch k {
-				case "source", "version", "providers", "for_each", "count", "depends_on":
-					continue
-				}
-				e := a[k].Expr
-				args[k] = input{m.eval(e, scope), e.Range(), e}
+			call := m.calls[b.Labels[0]]
+			child := m.child(b, a, scope)
+			if child == nil {
+				call.unavailable = append(call.unavailable, scope)
+				return cty.DynamicVal
 			}
-			return m.child(b, a, args)
+			index := len(call.instances)
+			call.instances = append(call.instances, child)
+			m.children = append(m.children, child)
+			return cty.NumberIntVal(int64(index))
 		}
 		return m.resource(key, b, a, scope, instance)
 	}
@@ -78,10 +79,17 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			if deferred {
 				m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
 			}
+			m.current.virtual = true
 			m.possible++
 			sample := at(cty.UnknownVal(cty.Number).RefineNotNull())
 			m.possible--
-			return cty.UnknownVal(cty.List(sample.Type()))
+			result := cty.UnknownVal(cty.List(sample.Type()))
+			if lower, _ := v.Range().NumberLowerBound(); lower.IsKnown() {
+				if n, acc := lower.AsBigFloat().Int64(); acc == 0 && n > 0 && n <= int64(m.budget) {
+					result = result.Refine().CollectionLengthLowerBound(int(n)).NewValue()
+				}
+			}
+			return result
 		}
 		size, acc := v.AsBigFloat().Int64()
 		if acc != 0 || size < 0 {
@@ -150,6 +158,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if t.IsCollectionType() {
 			item = cty.UnknownVal(t.ElementType())
 		}
+		m.current.virtual = true
 		m.possible++
 		key := cty.UnknownVal(cty.String).RefineNotNull()
 		if t.IsSetType() {
@@ -234,6 +243,11 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings) provider.N
 		}
 		if block.Type == "lifecycle" {
 			m.conditions(block.Body, "precondition", scope)
+			continue
+		}
+		if (block.Type == "connection" || block.Type == "provisioner") && m.current != nil && m.current.block != nil && m.current.block.Type == "resource" && m.current.block.Body == body {
+			m.checkNestedBody(block.Body, scope)
+			m.add("TFCK_SCOPE", "deferred", "Provisioner or connection validation unavailable", block.DefRange())
 			continue
 		}
 		add := func(name string, b hcl.Body, scope bindings, label cty.Value, sample bool) {
@@ -419,10 +433,12 @@ func nestedValue(group provider.BlockGroup) cty.Value {
 
 func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {
 	name := b.Labels[0]
-	if b.Type == "data" {
-		name = "data." + name
+	address := m.resourceProvider(name, attrs["provider"])
+	if b.Type != "resource" {
+		name = b.Type + "." + name
 	}
-	t := m.Provider.Type(name)
+	resource := provider.ResourceKey(address, name)
+	t := m.Provider.Type(resource)
 	vals := bindings{}
 	for _, k := range sorted(attrs) {
 		switch k {
@@ -437,7 +453,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		v := m.eval(a.Expr, scope)
 		m.checkResourceCoercion(t, k, a.Expr, v)
 		if m.Trace {
-			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps))
+			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(resource, k, v), a.Expr.Range(), sorted(m.current.deps))
 			node.Kind = "assignment"
 			node.Instance = instance
 			node.Virtual = m.possible > 0
@@ -449,8 +465,11 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
 	}
-	diagnostics := m.Provider.ValidateBlocks(m.ctx, name, vals, nested)
-	m.checkValidation(name, attrs, vals, nested, diagnostics)
+	var diagnostics []provider.Diagnostic
+	if address != "" {
+		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
+		m.checkValidation(resource, attrs, vals, nested, diagnostics)
+	}
 	for _, d := range diagnostics {
 		r := b.DefRange
 		var rel []hcl.Range
@@ -461,7 +480,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 				r = origin
 			}
 		}
-		m.ruleSource = name
+		m.ruleSource = resource
 		if d.Possible {
 			m.possible++
 		}
@@ -471,20 +490,26 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		}
 		m.ruleSource = ""
 	}
+	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
-				if converted, err := convert.Convert(v, typ); err == nil {
-					vals[k] = converted
-				}
+				vals[k] = m.Provider.ResultValue(resource, k, v)
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
-			vals[k] = m.Provider.MarkSensitive(name, k, vals[k])
+			vals[k] = m.Provider.MarkSensitive(resource, k, vals[k])
 		}
+		result = cty.ObjectVal(vals)
 	} else {
-		m.add("TFCK_SCHEMA", "deferred", "Provider schema unavailable", b.DefRange)
-		return cty.DynamicVal
+		message := "Provider schema unavailable"
+		if address != "" {
+			message += " for " + address
+		}
+		m.add("TFCK_SCHEMA", "deferred", message, b.DefRange)
 	}
-	return cty.ObjectVal(vals)
+	if b.Type == "ephemeral" {
+		result = result.Mark("ephemeral")
+	}
+	return result
 }

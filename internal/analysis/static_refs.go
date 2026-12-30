@@ -27,7 +27,8 @@ func (m *module) checkReferenceExpr(expr hcl.Expression, scope bindings) {
 		if _, ok := scope[tr.RootName()]; ok {
 			continue
 		}
-		if key := referenceKey(tr); key != "" && m.items[key] == nil {
+		key := referenceKey(tr)
+		if _, scoped := scope[key]; !scoped && key != "" && m.items[key] == nil {
 			m.undeclared(key, tr.SourceRange())
 		}
 	}
@@ -44,9 +45,9 @@ func referenceKey(tr hcl.Traversal) string {
 	root := tr.RootName()
 	key := root + "." + attr.Name
 	switch root {
-	case "path", "terraform", "count", "each", "self", "resource", "ephemeral", "action", "list":
+	case "path", "terraform", "count", "each", "self", "resource", "action", "list":
 		return ""
-	case "data":
+	case "data", "ephemeral":
 		if len(tr) > 2 {
 			if item, ok := tr[2].(hcl.TraverseAttr); ok {
 				return key + "." + item.Name
@@ -67,7 +68,7 @@ func (m *module) undeclared(key string, r hcl.Range) {
 	switch root {
 	case "var":
 		kind = "variable"
-	case "data", "module", "local":
+	case "data", "ephemeral", "module", "local":
 		kind = root
 	}
 	var candidates []string
@@ -105,6 +106,14 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 				m.checkReferenceExpr(labels.Expr, inner)
 			}
 			m.checkNestedReferences(block.Body, inner)
+			continue
+		}
+		if block.Type == "lifecycle" {
+			// ignore_changes paths are relative to the resource, not declarations.
+			attrs := attributes(block.Body)
+			delete(attrs, "ignore_changes")
+			m.checkStaticReferences(attrs, scope)
+			m.checkNestedReferences(block.Body, scope)
 			continue
 		}
 		m.checkNestedBody(block.Body, scope)

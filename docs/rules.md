@@ -9,6 +9,7 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent for these expansion checks.
 - **TFCK_NULL_META** warns in strict symbolic mode about nullable inputs used directly for expansion or potentially null elements in a plan-known string set. A possibly null set element does not defer the key check. Concrete null keys still fail in both profiles.
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
+- A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
 
 ## Dynamic blocks
 
@@ -50,7 +51,7 @@ tfck can compare input validation with a catalog, a live provider, or both. A ca
 
 These checks intersect supported validations for the same input. For an integer range, only an explicit lower endpoint below the provider minimum or an explicit upper endpoint above its maximum triggers a catalog warning. They skip impossible intersections, unsupported conditions, explicit inputs, sensitive or ephemeral inputs, child modules and concrete mode. Fractional bounds and general logical implications are outside their scope. The warning points to the validation and links the provider assignment as related evidence.
 
-With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when it completes without cancellation and the provider reports an error on that exact argument that was not present in the completed baseline. The warning can show the rejected value, provider message and matching catalog constraint. RPC details follow the same privacy rules as other provider findings. A catalog and RPC rejection of the same witness produce one warning. Each resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
+With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when it completes without cancellation and the provider reports an error on that exact argument that was not present in the completed baseline. The warning can show the rejected value, provider message and matching catalog constraint. RPC details follow the same privacy rules as other provider findings. A catalog and RPC rejection of the same witness produce one warning. Each provider source, resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
 
 ## Redundant fallbacks
 
@@ -69,7 +70,7 @@ The expression walker uses facts about runtime errors, type and nullability. It 
 
 A nullable value can be evaluated safely. Dereferencing it may still fail. Use an explicit null comparison if null should select the default. String `coalesce` also skips empty strings. Unknown map keys and conversions that change element types need separate reasoning. Treat these warnings as review prompts because transformations can change evaluation order, sensitivity propagation, or the result type.
 
-A condition such as `var.config != null ? try(var.config.name, "default") : "off"` establishes that `var.config` is non-null only in the first branch. If its declared object type contains `name`, the attribute access succeeds even when the attribute itself is null. The reverse comparison establishes the same fact in the second branch. Branch facts are discarded before visiting sibling expressions. The analyzer avoids reporting an unreachable null branch solely because concrete mode selected an overridable default.
+A condition such as `var.config != null ? try(var.config.name, "default") : "off"` establishes that `var.config` is non-null only in the first branch. If its declared object type contains `name`, the attribute access succeeds even when the attribute itself is null. The reverse comparison establishes the same fact in the second branch. Branch facts are discarded before visiting sibling expressions. The analyzer avoids reporting an unreachable null branch solely because concrete mode selected an overridable default. Root fallback advice also does not use an omitted input's selected default, including through local aliases. An individual `each.value` does not prove that a fallback is redundant for other instances.
 
 For a declared optional object key, input conversion supplies either the configured value, a default, or null. In each case a subsequent `lookup` on that key returns the supplied value. tfck requires a proven non-null object and a literal key before warning.
 
@@ -111,14 +112,26 @@ The oracle also accepts `nullable` written as a convertible constant string. Wit
 
 ## Module call sites
 
+Reading an output pulls in the inputs and declarations that output uses. A caller can feed an independent output back into another input without creating a cycle. `count`, `for_each`, and `depends_on` apply to the whole call. tfck still reports **TFCK_CYCLE** for a circular value or ordering dependency and checks declarations that no output references.
+
 A successfully analyzed single module call exports its declared outputs as attributes. For a declared output named `owner`, a caller's `try(module.worker.owner, "unknown")` returns the output even when the value is null. Likewise, `can(module.worker.owner)` cannot distinguish a null output from a populated one. These warnings refer to the caller. Warnings for fallback logic in the child still refer to its own expressions.
 
 The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
 
+## Runtime-owned values
+
+Native calls to functions from an explicitly required provider produce unknown results and defer validation, including inside `try` and `can`. Within a `check`, a scoped data source resolves to an unknown value only in that check. Provisioner and connection blocks are not provider arguments; tfck checks declaration references in them and defers the remaining validation.
+
+`lifecycle.ignore_changes` paths are relative to the resource. They are not declaration references, even when the resource expands to zero instances. Unquoted input type shorthands `list` and `map` mean `list(any)` and `map(any)`; quoted legacy type declarations in native HCL remain errors.
+
+A configured nested block may not contain its computed output fields yet. When the block cannot be converted to the provider's result type, tfck keeps its configured fields and fills missing computed fields with typed unknowns. Sensitivity and ephemeral marks are preserved, and configuration checks still run.
+
 ## Input recovery and provider selection
 
 - A failed single-input validation points to the actual assignment and links the condition. A condition using other inputs stays at the condition.
 - If a configured input disappears while editing, the editor emits `TFCK_INPUT_UNAVAILABLE` and preserves symbolic findings. The CLI returns exit 2 for a missing explicit input.
+- A resource, data source, or ephemeral resource uses the local name and optional alias from `provider`, or the name before the first underscore in its type. Each module maps local names through `required_providers` (otherwise `hashicorp/NAME`), and a module call can remap configurations with `providers`. Terraform's built-in provider is `terraform.io/builtin/terraform`.
+- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.

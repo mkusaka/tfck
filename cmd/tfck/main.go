@@ -47,7 +47,7 @@ Options
   --schema FILE                  Provider schema snapshot
   --catalog FILE                 Reviewed constraint catalog
   --provider-validation rpc      Run trusted providers with process permissions
-  --provider-bin FILE            Use an explicit executable instead of discovery (repeatable)
+  --provider-bin [ADDRESS=]FILE  Use an explicit executable instead of discovery (repeatable)
   --require-complete             Exit 3 on deferred checks
   --fail-on error|warning        Select the blocking severity
   --suppress FILE                Apply reviewed diagnostic IDs
@@ -105,7 +105,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	var vars, binaries files
 	fs.Var(&vars, "var-file", "concrete input file")
-	fs.Var(&binaries, "provider-bin", "trusted executable")
+	fs.Var(&binaries, "provider-bin", "trusted executable, optionally prefixed with ADDRESS=")
 	if fs.Parse(args) != nil || fs.NArg() > 1 || fs.NArg() > 0 && target != "" {
 		return fail(usage)
 	}
@@ -218,6 +218,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return fail(usage)
 	}
 	r, err := analysis.Analyze(ctx, opt)
+	if err == provider.ErrDuplicateProvider {
+		return fail("Provider unavailable")
+	}
 	if err != nil {
 		return fail("Analysis unavailable. Check input files.")
 	}

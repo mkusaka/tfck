@@ -32,6 +32,7 @@ type decl struct {
 	exact        cty.Type // shape from syntax or a type constraint, independent of val
 	eachType     cty.Type // shared by all instances of a for_each expansion
 	invalid      bool
+	virtual      bool // expansion has unknown cardinality
 	block        *hcl.Block
 	expr         hcl.Expression
 	pos          hcl.Range
@@ -41,15 +42,25 @@ type decl struct {
 }
 type module struct {
 	*session
-	dir, prefix string
-	parent      *module
-	base        *hcl.EvalContext
-	items       map[string]*decl
-	inputs      map[string]input
-	children    map[string]*module
-	current     *decl
-	checks      []*hcl.Block
-	pending     []string
+	dir, prefix       string
+	parent            *module
+	base              *hcl.EvalContext
+	items             map[string]*decl
+	inputs            map[string]input
+	caller            *decl
+	callScope         bindings
+	virtual           int
+	checking          bool
+	checked           bool
+	children          []*module
+	calls             map[string]*moduleCall
+	current           *decl
+	checks            []*hcl.Block
+	outputs           []string
+	pending           []string
+	requiredProviders map[string]string
+	providerRemaps    map[string]string
+	providerConfigs   []string
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -71,6 +82,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if err := m.read(); err != nil {
+		return Report{}, err
+	}
+	if err := m.bindPlainProviders(); err != nil {
 		return Report{}, err
 	}
 	for _, path := range opt.inputPaths() {
@@ -113,7 +127,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 func (s *session) newModule(parent *module, dir, prefix string, inputs map[string]input) *module {
 	base := &hcl.EvalContext{Variables: map[string]cty.Value{
 		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
-		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(filepath.Join(s.Root, dir))}
+		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(s.Root)}
 	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
 func (s *session) parse(name string, b []byte) parsed {
@@ -132,6 +146,7 @@ func (s *session) parse(name string, b []byte) parsed {
 var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 	{Type: "variable", LabelNames: []string{"name"}}, {Type: "locals"}, {Type: "output", LabelNames: []string{"name"}},
 	{Type: "resource", LabelNames: []string{"type", "name"}}, {Type: "data", LabelNames: []string{"type", "name"}},
+	{Type: "ephemeral", LabelNames: []string{"type", "name"}},
 	{Type: "module", LabelNames: []string{"name"}}, {Type: "terraform"}, {Type: "provider", LabelNames: []string{"type"}},
 	{Type: "check", LabelNames: []string{"name"}}, {Type: "moved"}, {Type: "import"}, {Type: "removed"},
 }}
@@ -161,7 +176,7 @@ func (m *module) read() error {
 	// Pre-size the symbol table after decoding the headers. Keep one
 	// per-module allocation for mutable declarations, independent of the
 	// editor syntax cache shared by snapshots.
-	var blocks hcl.Blocks
+	var declarations hcl.Blocks
 	var literals map[*hclsyntax.Body][]literalBinding
 	frozen := 0
 	count := 0
@@ -193,7 +208,7 @@ func (m *module) read() error {
 			}
 			maps.Copy(literals, entry.literals)
 		}
-		blocks = append(blocks, body.Blocks...)
+		declarations = append(declarations, body.Blocks...)
 		for _, b := range body.Blocks {
 			if native, ok := b.Body.(*hclsyntax.Body); ok && b.Type == "locals" {
 				count += len(native.Attributes)
@@ -210,7 +225,7 @@ func (m *module) read() error {
 		arena = append(arena, d)
 		m.insert(key, &arena[len(arena)-1])
 	}
-	for _, b := range blocks {
+	for _, b := range declarations {
 		if err := m.ctx.Err(); err != nil {
 			return err
 		}
@@ -244,14 +259,20 @@ func (m *module) read() error {
 			continue
 		case "variable":
 			key = "var." + key
-		case "data", "module", "output":
+		case "data", "ephemeral", "module", "output":
 			key = b.Type + "." + key
 		case "resource":
 		case "check":
 			m.checks = append(m.checks, b)
 			continue
 		case "terraform":
+			m.readProviderRequirements(b.Body)
 			continue
+		case "provider":
+			if m.Provider.NeedsProviderSources() {
+				m.providerConfigs = append(m.providerConfigs, b.Labels[0])
+			}
+			fallthrough
 		default:
 			m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
 			continue
@@ -282,35 +303,82 @@ func (m *module) insert(k string, d *decl) {
 		d.deps = map[string]bool{}
 	}
 	m.items[k] = d
+	if d.block != nil && d.block.Type == "output" {
+		m.outputs = append(m.outputs, k)
+	}
 	if !d.done {
 		m.pending = append(m.pending, k)
 	}
 }
-func (m *module) run() cty.Value {
-	out := map[string]cty.Value{}
+func (m *module) run() {
+	if m.checked || m.checking {
+		return
+	}
+	m.checking = true
+	prior := m.possible
+	m.possible = m.virtual
+	defer func() {
+		m.possible = prior
+		m.checking, m.checked = false, true
+	}()
 	slices.Sort(m.pending)
 	for _, k := range m.pending {
 		if m.ctx.Err() != nil {
-			return cty.DynamicVal
+			return
 		}
-		v := m.resolve(k)
-		if name, ok := strings.CutPrefix(k, "output."); ok {
-			out[name] = v
-		}
+		m.resolve(k)
 	}
 	for _, k := range sorted(m.inputs) {
 		if m.items["var."+k] == nil {
 			level := "warning"
 			if m.parent != nil {
 				level = "error"
+				m.argument(k)
 			}
 			m.add("TFCK_INPUT", level, "Undeclared module input", m.inputs[k].r)
 		}
 	}
 	for _, b := range m.checks {
-		m.conditions(b.Body, "assert", nil)
+		body, _, ds := b.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "data", LabelNames: []string{"type", "name"}}}})
+		m.diags(ds)
+		scope := bindings{}
+		if body != nil {
+			for _, data := range body.Blocks {
+				m.checkStaticReferences(attributes(data.Body), nil)
+				m.checkNestedReferences(data.Body, nil)
+				m.add("TFCK_SCOPE", "deferred", "Check data source validation unavailable", data.DefRange)
+				scope["data."+strings.Join(data.Labels, ".")] = cty.DynamicVal
+			}
+		}
+		m.conditions(b.Body, "assert", scope)
 	}
-	return cty.ObjectVal(out)
+	for _, child := range m.children {
+		child.run()
+	}
+	for _, name := range sorted(m.calls) {
+		k := "module." + name
+		d, call := m.items[k], m.calls[name]
+		if len(call.unavailable) > 0 {
+			// Check caller expressions even when no child declarations were loaded.
+			prev, address, prior := m.current, m.address, m.possible
+			m.current, m.address, m.possible = d, m.prefix+k, m.virtual
+			if d.virtual {
+				m.possible++
+			}
+			attrs := attributes(d.block.Body)
+			for _, name := range sorted(attrs) {
+				if moduleArgument(name) {
+					for _, scope := range call.unavailable {
+						m.eval(attrs[name].Expr, scope)
+					}
+				}
+			}
+			m.current, m.address, m.possible = prev, address, prior
+		}
+		if m.Trace && d.done {
+			m.traceDecl(k, d)
+		}
+	}
 }
 func (m *module) resolve(k string) cty.Value {
 	d := m.items[k]
@@ -324,17 +392,18 @@ func (m *module) resolve(k string) cty.Value {
 		return d.val
 	}
 	if d.active {
-		m.add("TFCK_CYCLE", "error", "Cyclic dependency", d.pos)
+		m.cycle(k, d)
 		return cty.DynamicVal
+	}
+	if d.block != nil && d.block.Type == "module" {
+		return m.moduleValue(k, d, nil, nil)
 	}
 	address := m.address
 	m.address = m.prefix + k
 	prev := m.current
 	m.current = d
 	prior := m.possible
-	if m.parent == nil {
-		m.possible = 0
-	}
+	m.possible = m.virtual
 	d.active = true
 	before := m.report.Errors
 	v := cty.DynamicVal
@@ -348,14 +417,19 @@ func (m *module) resolve(k string) cty.Value {
 			v = m.variable(b, d)
 		case "output":
 			a := attributes(b.Body)
+			m.dependsOn(a)
 			if x := a["value"]; x != nil {
 				v = m.eval(x.Expr, nil)
+				d.exact = m.exactType(x.Expr, nil, 0)
 			} else {
 				m.add("TFCK_REQUIRED", "error", "Missing output value", b.DefRange)
 			}
 			m.conditions(b.Body, "precondition", nil)
 		default:
 			v = m.instances(k, b)
+			if b.Type == "ephemeral" && d.virtual {
+				v = v.Mark("ephemeral")
+			}
 		}
 	}
 	d.invalid = m.report.Errors > before
@@ -366,18 +440,30 @@ func (m *module) resolve(k string) cty.Value {
 	m.current = prev
 	m.address = address
 	if m.Trace {
-		node := m.node(m.prefix+k, v, d.pos, sorted(d.deps))
-		if !node.Sensitive {
-			node.Origin = d.origin
-			if d.nonNull && !d.invalid {
-				node.Nullability = "non_null"
-			}
-		}
-		m.report.Nodes = append(m.report.Nodes, node)
+		m.traceDecl(k, d)
 	}
 	return v
 }
-func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input) cty.Value {
+
+func (m *module) cycle(k string, d *decl) {
+	address, prior := m.address, m.possible
+	m.address, m.possible = m.prefix+k, m.virtual
+	m.add("TFCK_CYCLE", "error", "Cyclic dependency", d.pos)
+	m.address, m.possible = address, prior
+}
+
+func (m *module) traceDecl(k string, d *decl) {
+	node := m.node(m.prefix+k, d.val, d.pos, sorted(d.deps))
+	if !node.Sensitive {
+		node.Origin = d.origin
+		if d.nonNull && !d.invalid {
+			node.Nullability = "non_null"
+		}
+	}
+	m.report.Nodes = append(m.report.Nodes, node)
+}
+
+func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]input) *module {
 	src := attrs["source"]
 	dir := ""
 	if src != nil {
@@ -407,12 +493,12 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 	}
 	if !filepath.IsLocal(dir) || !safeFile(filepath.ToSlash(dir)) || strings.Count(m.prefix, ".") > 64 {
 		m.add("TFCK_MODULE", "deferred", "Module source is unavailable", b.DefRange)
-		return cty.DynamicVal
+		return nil
 	}
 	for p := m; p != nil; p = p.parent {
 		if p.dir == dir {
 			m.add("TFCK_CYCLE", "error", "Recursive module", b.DefRange)
-			return cty.DynamicVal
+			return nil
 		}
 	}
 	root, _ := filepath.Abs(m.Root)
@@ -426,29 +512,250 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 	}
 	if err != nil || real != filepath.Join(root, dir) {
 		m.add("TFCK_MODULE", "deferred", "Module directory unavailable", b.DefRange)
-		return cty.DynamicVal
+		return nil
 	}
 	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
+	child.providerRemaps = m.remapProviders(attrs["providers"])
 	if child.read() != nil {
 		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
+		return nil
+	}
+	return child
+}
+
+func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *module {
+	args := map[string]input{}
+	for k, a := range attrs {
+		if moduleArgument(k) {
+			args[k] = input{cty.NilVal, a.Expr.Range(), a.Expr}
+		}
+	}
+	child := m.loadChild(b, attrs, args)
+	if child != nil {
+		child.caller, child.callScope, child.virtual = m.current, scope, m.possible
+	}
+	return child
+}
+
+// The shape contains instance ordinals, not output values. Keep the expansion
+// active only while resolving dependencies shared by the entire call.
+type moduleCall struct {
+	shape       cty.Value
+	instances   []*module
+	unavailable []bindings
+	full        bool
+	projected   hcl.Expression
+	projection  cty.Value
+}
+
+func moduleArgument(name string) bool {
+	switch name {
+	case "source", "version", "providers", "for_each", "count", "depends_on":
+		return false
+	}
+	return true
+}
+
+func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.Expression) cty.Value {
+	if m.Trace && m.current != nil && m.current != d {
+		m.current.deps[m.prefix+k] = true
+	}
+	full := len(paths) == 0
+	for _, p := range paths {
+		full = full || len(p) == 0
+	}
+	if d.done && (full || !d.virtual || !d.val.IsMarked()) {
+		return d.val
+	}
+	if d.active {
+		m.cycle(k, d)
 		return cty.DynamicVal
 	}
-	single := attrs["count"] == nil && attrs["for_each"] == nil
-	if single {
-		if m.children == nil {
-			m.children = map[string]*module{}
+	name := d.block.Labels[0]
+	call := m.calls[name]
+	if call == nil {
+		call = &moduleCall{}
+		if m.calls == nil {
+			m.calls = map[string]*moduleCall{}
 		}
-		m.children[b.Labels[0]] = child
+		m.calls[name] = call
+		prev, address, prior := m.current, m.address, m.possible
+		m.current, m.address, m.possible = d, m.prefix+k, m.virtual
+		d.active = true
+		before := m.report.Errors
+		call.shape = m.instances(k, d.block)
+		d.invalid = m.report.Errors > before
+		d.active = false
+		m.current, m.address, m.possible = prev, address, prior
 	}
-	out := child.run()
-	if single && out.Type().IsObjectType() {
-		types := make(map[string]cty.Type)
-		for name := range out.Type().AttributeTypes() {
-			if a := attributes(child.items["output."+name].block.Body)["value"]; a != nil {
-				types[name] = child.exactType(a.Expr, nil, 0)
+	if full {
+		if call.full {
+			m.cycle(k, d)
+			return cty.DynamicVal
+		}
+		call.full = true
+	} else if expr == call.projected {
+		return call.projection
+	}
+	// Each instance can use the same feedback expression over the same shape.
+	// Keep one projection, not one padded collection per reference.
+	reusable := !full && len(call.instances) > 1
+	shape := call.shape
+	project := func(slot, key cty.Value) cty.Value {
+		if slot.Type() != cty.Number || m.ctx.Err() != nil {
+			return cty.DynamicVal
+		}
+		i, _ := slot.AsBigFloat().Int64()
+		child := call.instances[i]
+		out := bindings{}
+		missing := false
+		field := func(name string) {
+			if output := "output." + name; child.items[output] != nil {
+				if _, ok := out[name]; !ok {
+					out[name] = child.resolve(output)
+					reusable = reusable && child.items[output].done
+				}
+			} else {
+				missing = true
 			}
 		}
-		m.current.exact = cty.Object(types)
+		all := full
+		for _, path := range paths {
+			if all {
+				break
+			}
+			if key != cty.NilVal {
+				index := cty.NilVal
+				switch x := path[0].(type) {
+				case hcl.TraverseIndex:
+					index = x.Key
+				case hcl.TraverseAttr:
+					if !shape.Type().IsObjectType() && !shape.Type().IsMapType() {
+						continue
+					}
+					index = cty.StringVal(x.Name)
+				}
+				if key != cty.DynamicVal && index != cty.NilVal && index != cty.DynamicVal {
+					v, ds := hcl.Index(shape, index, nil)
+					if ds.HasErrors() || !v.RawEquals(slot) {
+						continue
+					}
+				}
+				path = path[1:]
+			} else if autoSplat(path[0]) {
+				path = path[1:]
+			}
+			if len(path) == 0 {
+				all = true
+			} else {
+				field(traversalName(path[0]))
+			}
+		}
+		if all || missing {
+			for _, k := range child.outputs {
+				name := strings.TrimPrefix(k, "output.")
+				if all {
+					field(name)
+				} else if _, ok := out[name]; !ok {
+					out[name] = cty.DynamicVal // Retain names for missing-output diagnostics.
+				}
+			}
+		}
+		return cty.ObjectVal(out)
 	}
-	return out
+	v := cty.DynamicVal
+	switch t := shape.Type(); {
+	case t == cty.Number:
+		v = project(shape, cty.NilVal)
+	case t.IsListType(), t.IsMapType():
+		sample := cty.DynamicVal
+		if len(call.instances) > 0 {
+			sample = project(cty.Zero, cty.DynamicVal)
+		}
+		_, marks := sample.UnmarkDeep()
+		if t.IsListType() {
+			v = cty.UnknownVal(cty.List(sample.Type())).Refine().CollectionLengthLowerBound(shape.Range().LengthLowerBound()).NewValue()
+		} else {
+			v = cty.UnknownVal(cty.Map(sample.Type()))
+		}
+		v = v.WithMarks(marks)
+	case t.IsTupleType():
+		out := make([]cty.Value, 0, shape.LengthInt())
+		for it := shape.ElementIterator(); it.Next(); {
+			key, slot := it.Element()
+			out = append(out, project(slot, key))
+		}
+		v = cty.TupleVal(out)
+	case t.IsObjectType():
+		out := bindings{}
+		for it := shape.ElementIterator(); it.Next(); {
+			key, slot := it.Element()
+			out[key.AsString()] = project(slot, key)
+		}
+		v = cty.ObjectVal(out)
+	}
+	if full {
+		d.val, d.done, call.full = v, true, false
+		if child := call.singleChild(); child != nil {
+			types := make(map[string]cty.Type, len(child.outputs))
+			for _, k := range child.outputs {
+				out := child.items[k]
+				t := cty.DynamicPseudoType
+				if out.done && !out.invalid && !out.val.ContainsMarked() && out.exact != cty.NilType {
+					t = out.exact
+				}
+				types[strings.TrimPrefix(k, "output.")] = t
+			}
+			d.exact = cty.Object(types)
+		}
+	} else if reusable && m.ctx.Err() == nil {
+		call.projected, call.projection = expr, v
+	}
+	return v
+}
+
+func (call *moduleCall) singleChild() *module {
+	if call != nil && call.shape.Type() == cty.Number {
+		return call.instances[0]
+	}
+	return nil
+}
+
+func (m *module) dependsOn(attrs hcl.Attributes) {
+	if a := attrs["depends_on"]; a != nil {
+		for _, tr := range a.Expr.Variables() {
+			k := referenceKey(tr)
+			if k == "" {
+				continue
+			}
+			d := m.items[k]
+			if d == nil {
+				m.undeclared(k, tr.SourceRange())
+				continue
+			}
+			m.resolve(k)
+			if d.block != nil && d.block.Type == "module" && !d.active {
+				for _, child := range m.calls[d.block.Labels[0]].instances {
+					if child.checking {
+						m.cycle(k, d)
+						break
+					}
+					child.run()
+				}
+			}
+		}
+	}
+}
+
+func (m *module) argument(name string) (input, bool) {
+	in, ok := m.inputs[name]
+	if ok && in.v == cty.NilVal {
+		p := m.parent
+		prev, address := p.current, m.address
+		p.current, m.address = m.caller, strings.TrimSuffix(m.prefix, ".")
+		in.v = p.eval(in.expr, m.callScope)
+		p.current, m.address = prev, address
+		m.inputs[name] = in
+	}
+	return in, ok
 }

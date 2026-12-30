@@ -82,7 +82,7 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 	if !filepath.IsAbs(dataDir) {
 		dataDir = filepath.Join(root, dataDir)
 	}
-	var binaries, addresses []string
+	var binaries []providerBinary
 	seen := make(map[string]bool)
 	for _, b := range file.Body.(*hclsyntax.Body).Blocks {
 		if err := ctx.Err(); err != nil {
@@ -142,16 +142,15 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (warnings 
 			warnings = append(warnings, discoveryWarning{address, reason})
 			continue
 		}
-		binaries = append(binaries, binary)
-		addresses = append(addresses, address)
+		binaries = append(binaries, providerBinary{path: binary, address: address})
 	}
 	for i, err := range r.attach(ctx, binaries) {
 		if err != nil {
 			reason := discoveryReason("provider startup or schema retrieval failed")
-			if errors.Is(err, invalidSchema) {
+			if errors.Is(err, invalidSchema) || errors.Is(err, ErrDuplicateProvider) {
 				reason = "invalid or ambiguous provider schema"
 			}
-			warnings = append(warnings, discoveryWarning{addresses[i], reason})
+			warnings = append(warnings, discoveryWarning{binaries[i].address, reason})
 		}
 	}
 	return warnings, nil

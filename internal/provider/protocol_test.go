@@ -41,9 +41,15 @@ func checkPayload(name string, config interface {
 }
 
 func (mock5) ValidateResourceTypeConfig(_ context.Context, req *v5.ValidateResourceTypeConfigRequest) (*v5.ValidateResourceTypeConfigResponse, error) {
+	if req.ClientCapabilities == nil || !req.ClientCapabilities.WriteOnlyAttributesAllowed {
+		return nil, errors.New("missing write-only attribute capability")
+	}
 	return &v5.ValidateResourceTypeConfigResponse{Diagnostics: []*v5.Diagnostic{{Severity: v5.DiagnosticSeverityError, Summary: "Invalid input", Detail: "Use a different key.", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
 }
 func (mock6) ValidateResourceConfig(_ context.Context, req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceConfigResponse, error) {
+	if req.ClientCapabilities == nil || !req.ClientCapabilities.WriteOnlyAttributesAllowed {
+		return nil, errors.New("missing write-only attribute capability")
+	}
 	return &v6.ValidateResourceConfigResponse{Diagnostics: []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityWarning, Summary: "Check input", Detail: "Review this key.", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload(req.TypeName, req.Config)
 }
 func (mock5) ValidateDataSourceConfig(_ context.Context, req *v5.ValidateDataSourceConfigRequest) (*v5.ValidateDataSourceConfigResponse, error) {
@@ -51,6 +57,13 @@ func (mock5) ValidateDataSourceConfig(_ context.Context, req *v5.ValidateDataSou
 }
 func (mock6) ValidateDataResourceConfig(_ context.Context, req *v6.ValidateDataResourceConfigRequest) (*v6.ValidateDataResourceConfigResponse, error) {
 	return &v6.ValidateDataResourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
+}
+
+func (mock5) ValidateEphemeralResourceConfig(_ context.Context, req *v5.ValidateEphemeralResourceConfigRequest) (*v5.ValidateEphemeralResourceConfigResponse, error) {
+	return &v5.ValidateEphemeralResourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
+}
+func (mock6) ValidateEphemeralResourceConfig(_ context.Context, req *v6.ValidateEphemeralResourceConfigRequest) (*v6.ValidateEphemeralResourceConfigResponse, error) {
+	return &v6.ValidateEphemeralResourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
 }
 
 func TestProtocolAdapters(t *testing.T) {
@@ -71,6 +84,11 @@ func TestProtocolAdapters(t *testing.T) {
 		} else if a[0].ProviderMessage != "Invalid input Use a different key." || b[0].ProviderMessage != "Check input Review this key." || a[0].Actual != "" || b[0].Actual != "" {
 			t.Fatalf("unexpected details: %v %v", a, b)
 		}
+	}
+	a := validate5(t.Context(), mock5{}, "ephemeral.example", false, &v5.DynamicValue{MsgPack: payload}, obj)
+	b := validate6(t.Context(), mock6{}, "ephemeral.example", false, &v6.DynamicValue{MsgPack: payload}, obj)
+	if len(a)+len(b) != 0 {
+		t.Fatalf("ephemeral resource errors: %v %v", a, b)
 	}
 	if got := validate5(t.Context(), mock5{}, "wrong", false, &v5.DynamicValue{}, cty.NilVal); len(got) != 1 || got[0].Severity != "deferred" {
 		t.Fatal(got)

@@ -36,14 +36,14 @@ func valueFacts(v cty.Value) facts {
 	return f
 }
 func (m *module) fact(e hcl.Expression, ctx *hcl.EvalContext) facts {
-	return m.factsAt(e, ctx, 0)
+	return m.factsAt(e, ctx, 0, false)
 }
-func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) facts {
+func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int, advice bool) facts {
 	unknown := facts{Type: cty.DynamicPseudoType}
 	if depth > 24 || e == nil {
 		return unknown
 	}
-	sub := func(x hcl.Expression) facts { return m.factsAt(x, ctx, depth+1) }
+	sub := func(x hcl.Expression) facts { return m.factsAt(x, ctx, depth+1, advice) }
 	switch x := e.(type) {
 	case *hclsyntax.LiteralValueExpr:
 		return valueFacts(x.Val)
@@ -132,8 +132,17 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 			if d == nil || !d.done || d.val == cty.NilVal || d.invalid {
 				return unknown
 			}
-			f = valueFacts(d.val)
-			f.defaults = d.defaults
+			ignoreDefaults := advice && m.Concrete && m.parent == nil
+			if ignoreDefaults && root == "local" {
+				f = sub(d.expr)
+			} else if ignoreDefaults && d.origin == "default" {
+				f = facts{Safe: true, Type: d.exact}
+			} else {
+				f = valueFacts(d.val)
+			}
+			if root == "var" {
+				f.defaults = d.defaults
+			}
 			f.NonNull = f.NonNull || d.nonNull
 			f.NonEmpty = f.NonEmpty || d.nonEmpty
 			if root == "local" && !d.val.IsKnown() {
@@ -145,18 +154,18 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 			// A successfully evaluated, unexpanded module exports an object. Its
 			// declared output exists even when that output contains an unknown or null.
 			d := m.items["module."+a.Name]
-			if d == nil || d.block == nil || d.invalid || !d.done || len(steps) == 0 || !d.val.Type().IsObjectType() {
+			if d == nil || d.invalid || len(steps) == 0 {
 				return unknown
 			}
-			attrs := attributes(d.block.Body)
-			if attrs["for_each"] != nil || attrs["count"] != nil {
+			child := m.calls[a.Name].singleChild()
+			if child == nil {
 				return unknown
 			}
-			output, ok := steps[0].(hcl.TraverseAttr)
-			if !ok || !d.val.Type().HasAttribute(output.Name) {
+			out := child.items["output."+traversalName(steps[0])]
+			if out == nil || !out.done || out.invalid {
 				return unknown
 			}
-			f = valueFacts(d.val.GetAttr(output.Name))
+			f = valueFacts(out.val)
 			steps = steps[1:]
 		case "each", "count":
 			if ctx == nil {
@@ -166,7 +175,15 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 			if !ok || !obj.Type().IsObjectType() || !obj.Type().HasAttribute(a.Name) {
 				return unknown
 			}
-			f = valueFacts(obj.GetAttr(a.Name))
+			if advice && root == "each" {
+				// A single instance does not prove shape or nullability for other instances.
+				f = facts{Safe: true, Type: cty.DynamicPseudoType}
+				if a.Name == "key" {
+					f.Type = cty.String
+				}
+			} else {
+				f = valueFacts(obj.GetAttr(a.Name))
+			}
 			if a.Name == "key" || a.Name == "index" {
 				f.NonNull = true
 			}
@@ -314,8 +331,21 @@ func (m *module) exactRoot(tr hcl.Traversal, scope map[string]cty.Type) (cty.Typ
 	}
 	if len(steps) > 0 && (root == "var" || root == "local" || root == "module") {
 		if a, ok := steps[0].(hcl.TraverseAttr); ok {
-			if d := m.items[root+"."+a.Name]; d != nil && d.done && !d.invalid && d.exact != cty.NilType {
-				return d.exact, steps[1:]
+			key := root + "." + a.Name
+			d := m.items[key]
+			steps = steps[1:]
+			if root == "module" && d != nil && !d.invalid && len(steps) > 0 {
+				if child := m.calls[a.Name].singleChild(); child != nil {
+					if out := child.items["output."+traversalName(steps[0])]; out != nil {
+						if !out.done || out.invalid || out.val.ContainsMarked() || out.exact == cty.NilType {
+							return cty.DynamicPseudoType, nil
+						}
+						return out.exact, steps[1:]
+					}
+				}
+			}
+			if d != nil && d.done && !d.invalid && d.exact != cty.NilType {
+				return d.exact, steps
 			}
 		}
 	}

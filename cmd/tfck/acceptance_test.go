@@ -31,10 +31,10 @@ func TestAcceptance(t *testing.T) {
 	for _, tc := range []acceptanceCase{
 		{name: "each.value typo", source: `variable "items" { type = map(object({name = bool})) }
 resource "fixture_probe" "this" {
-  for_each = var.items
+  for_each = { for k, item in var.items : k => item if k != plantimestamp() }
   value    = each.value.nmae
 }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 4}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 3}, {"TFCK_EXPRESSION", "error", 4}}},
 		{name: "map comprehension typo", source: `variable "items" { type = map(object({name = string})) }
 output "names" { value = { for k, v in var.items : k => v.nmae } }
 `, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 2}}},
@@ -54,10 +54,10 @@ output "name" { value = module.child.settings.nmae }
 		{name: "module for_each output typo", child: acceptanceOutput, source: `variable "items" { type = set(string) }
 module "child" {
   source   = "./child"
-  for_each = var.items
+  for_each = toset([for k in var.items : k if k != plantimestamp()])
 }
 output "name" { value = module.child["probe"].settings.nmae }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 6}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 4}, {"TFCK_EXPRESSION", "error", 6}}},
 		{name: "guarded heterogeneous for_each", source: `resource "fixture_probe" "this" {
   for_each = { probe = { enabled = true }, other = { label = "probe" } }
   value    = each.key == "probe" ? each.value.enabled : false
@@ -93,6 +93,19 @@ output "item" { value = local.items[1] }
 		{name: "valid typed comprehension", source: `variable "items" { type = map(object({name = string, enabled = bool})) }
 output "names" { value = [for v in var.items : v.name if v.enabled] }
 `},
+		{name: "each.value typo with plan-known keys", source: `variable "items" { type = map(object({name = bool})) }
+resource "fixture_probe" "this" {
+  for_each = var.items
+  value    = each.value.nmae
+}
+`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 4}}},
+		{name: "module for_each output typo with plan-known keys", child: acceptanceOutput, source: `variable "items" { type = set(string) }
+module "child" {
+  source   = "./child"
+  for_each = var.items
+}
+output "name" { value = module.child["probe"].settings.nmae }
+`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 6}}},
 	} {
 		runAcceptance(t, tc)
 	}

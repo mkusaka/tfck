@@ -28,7 +28,9 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	ctx := m.base.NewChild()
 	ctx.Variables = map[string]cty.Value{}
 	roots := map[string]map[string]cty.Value{}
-	data := map[string]map[string]cty.Value{}
+	namespaced := map[string]map[string]bindings{}
+	var calls map[string][]hcl.Traversal
+	var projected map[hcl.Range]hcl.Traversal
 	for _, tr := range e.Variables() {
 		root := tr.RootName()
 		if _, ok := vars[root]; ok || len(tr) < 2 || root == "terraform" || root == "path" {
@@ -41,18 +43,35 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 		key := referenceKey(tr)
 		v := cty.DynamicVal
 		if key != "" {
-			if m.items[key] == nil {
+			if scoped, ok := vars[key]; ok {
+				v = scoped
+			} else if m.items[key] == nil {
 				m.undeclared(key, tr.SourceRange())
+			} else if root == "module" {
+				if calls == nil {
+					calls = map[string][]hcl.Traversal{}
+				}
+				path := tr[2:]
+				if len(path) == 0 {
+					if projected == nil {
+						projected = indexedTraversals(e)
+					}
+					path = projected[tr.SourceRange()]
+				}
+				calls[a.Name] = append(calls[a.Name], path)
 			} else {
 				v = m.resolve(key)
 			}
 		}
-		if root == "data" && key != "" {
+		if (root == "data" || root == "ephemeral") && key != "" {
 			n := tr[2].(hcl.TraverseAttr)
-			if data[a.Name] == nil {
-				data[a.Name] = bindings{}
+			if namespaced[root] == nil {
+				namespaced[root] = map[string]bindings{}
 			}
-			data[a.Name][n.Name] = v
+			if namespaced[root][a.Name] == nil {
+				namespaced[root][a.Name] = bindings{}
+			}
+			namespaced[root][a.Name][n.Name] = v
 			continue
 		}
 		if roots[root] == nil {
@@ -62,21 +81,63 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 			roots[root][a.Name] = v
 		}
 	}
+	for _, name := range sorted(calls) {
+		key := "module." + name
+		roots["module"][name] = m.moduleValue(key, m.items[key], calls[name], e)
+	}
 	for k, v := range roots {
 		ctx.Variables[k] = cty.ObjectVal(v)
 	}
-	if len(data) > 0 {
+	for root, group := range namespaced {
 		d := bindings{}
-		for k, v := range data {
+		for k, v := range group {
 			d[k] = cty.ObjectVal(v)
 		}
-		ctx.Variables["data"] = cty.ObjectVal(d)
+		ctx.Variables[root] = cty.ObjectVal(d)
 	}
 	for k, v := range vars {
-		ctx.Variables[k] = v
+		if !strings.Contains(k, ".") {
+			ctx.Variables[k] = v
+		}
 	}
+	m.providerFunctions(e, ctx)
 	return ctx
 }
+
+// Variables reports only the base traversal of a dynamic index or splat.
+// Recover the projection without needing to evaluate the key or iterator.
+func indexedTraversals(e hcl.Expression) map[hcl.Range]hcl.Traversal {
+	paths := map[hcl.Range]hcl.Traversal{}
+	if native, ok := e.(hclsyntax.Expression); ok {
+		add := func(source hcl.Expression, key cty.Value, tail hcl.Traversal) {
+			if tr, ok := unparen(source).(*hclsyntax.ScopeTraversalExpr); ok {
+				r := tr.Range()
+				if _, ext := paths[r]; !ext {
+					paths[r] = append(hcl.Traversal{hcl.TraverseIndex{Key: key}}, tail...)
+				}
+			}
+		}
+		hclsyntax.VisitAll(native, func(n hclsyntax.Node) hcl.Diagnostics {
+			switch x := n.(type) {
+			case *hclsyntax.RelativeTraversalExpr:
+				if index, ok := unparen(x.Source).(*hclsyntax.IndexExpr); ok {
+					add(index.Collection, cty.NilVal, x.Traversal)
+				}
+			case *hclsyntax.IndexExpr:
+				add(x.Collection, cty.NilVal, nil)
+			case *hclsyntax.SplatExpr:
+				var tail hcl.Traversal
+				if rel, ok := x.Each.(*hclsyntax.RelativeTraversalExpr); ok && rel.Source == x.Item {
+					tail = rel.Traversal
+				}
+				add(x.Source, cty.DynamicVal, tail)
+			}
+			return nil
+		})
+	}
+	return paths
+}
+
 func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	defer func() {
 		if recover() != nil {
@@ -249,11 +310,18 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	typ := cty.DynamicPseudoType
 	var defs *typeexpr.Defaults
 	if a := attrs["type"]; a != nil {
-		var ds hcl.Diagnostics
-		typ, defs, ds = typeexpr.TypeConstraintWithDefaults(a.Expr)
-		m.diags(ds)
-		if ds.HasErrors() {
-			typ = cty.DynamicPseudoType
+		switch hcl.ExprAsKeyword(a.Expr) {
+		case "list":
+			typ = cty.List(cty.DynamicPseudoType)
+		case "map":
+			typ = cty.Map(cty.DynamicPseudoType)
+		default:
+			var ds hcl.Diagnostics
+			typ, defs, ds = typeexpr.TypeConstraintWithDefaults(a.Expr)
+			m.diags(ds)
+			if ds.HasErrors() {
+				typ = cty.DynamicPseudoType
+			}
 		}
 	}
 	flag := func(k string, fallback bool) bool {
@@ -312,7 +380,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.add("TFCK_DEFAULT_NON_NULL", "warning", "This non-nullable input has a default. Omission and explicit null both select it. Remove the default if callers must supply a value.", def.Expr.Range(), attrs["nullable"].Range)
 		}
 	}
-	in, ok := m.inputs[b.Labels[0]]
+	in, ok := m.argument(b.Labels[0])
 	if ok && in.v.IsNull() && def != nil && !fallback.IsNull() && fallback.IsKnown() {
 		if nullable {
 			m.add("TFCK_OVERRIDE_DEFAULT", "warning", "Explicit null overrides the declared default", in.r, def.Expr.Range())
