@@ -11,7 +11,7 @@ require (
 	github.com/magodo/terraform-client-go v0.0.0-20260323231236-1eeb783fd85e
 	github.com/zclconf/go-cty v1.16.4
 	github.com/zclconf/go-cty-yaml v1.2.0
-	golang.org/x/text v0.32.0
+	golang.org/x/text v0.41.0
 )
 
 require (
@@ -33,14 +33,14 @@ require (
 	github.com/oklog/run v1.1.0 // indirect
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
-	golang.org/x/mod v0.30.0 // indirect
-	golang.org/x/net v0.48.0 // indirect
-	golang.org/x/sync v0.19.0 // indirect
-	golang.org/x/sys v0.39.0 // indirect
-	golang.org/x/tools v0.39.0 // indirect
+	golang.org/x/mod v0.38.0 // indirect
+	golang.org/x/net v0.58.0 // indirect
+	golang.org/x/sync v0.22.0 // indirect
+	golang.org/x/sys v0.47.0 // indirect
+	golang.org/x/tools v0.48.0 // indirect
 	google.golang.org/genproto v0.0.0-20230110181048-76db0878b65f // indirect
-	google.golang.org/grpc v1.79.3 // indirect
-	google.golang.org/protobuf v1.36.10 // indirect
+	google.golang.org/grpc v1.83.2 // indirect
+	google.golang.org/protobuf v1.36.11 // indirect
 )
 
 replace github.com/hashicorp/terraform-json => github.com/magodo/terraform-json v0.13.1-0.20251203000701-180d3ccf4a28
