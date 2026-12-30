@@ -41,15 +41,18 @@ type decl struct {
 }
 type module struct {
 	*session
-	dir, prefix string
-	parent      *module
-	base        *hcl.EvalContext
-	items       map[string]*decl
-	inputs      map[string]input
-	children    map[string]*module
-	current     *decl
-	checks      []*hcl.Block
-	pending     []string
+	dir, prefix       string
+	parent            *module
+	base              *hcl.EvalContext
+	items             map[string]*decl
+	inputs            map[string]input
+	children          map[string]*module
+	current           *decl
+	checks            []*hcl.Block
+	pending           []string
+	requiredProviders map[string]string
+	providerRemaps    map[string]string
+	providerConfigs   []string
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -71,6 +74,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if err := m.read(); err != nil {
+		return Report{}, err
+	}
+	if err := m.bindPlainProviders(); err != nil {
 		return Report{}, err
 	}
 	for _, path := range opt.inputPaths() {
@@ -132,6 +138,7 @@ func (s *session) parse(name string, b []byte) parsed {
 var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 	{Type: "variable", LabelNames: []string{"name"}}, {Type: "locals"}, {Type: "output", LabelNames: []string{"name"}},
 	{Type: "resource", LabelNames: []string{"type", "name"}}, {Type: "data", LabelNames: []string{"type", "name"}},
+	{Type: "ephemeral", LabelNames: []string{"type", "name"}},
 	{Type: "module", LabelNames: []string{"name"}}, {Type: "terraform"}, {Type: "provider", LabelNames: []string{"type"}},
 	{Type: "check", LabelNames: []string{"name"}}, {Type: "moved"}, {Type: "import"}, {Type: "removed"},
 }}
@@ -244,14 +251,20 @@ func (m *module) read() error {
 			continue
 		case "variable":
 			key = "var." + key
-		case "data", "module", "output":
+		case "data", "ephemeral", "module", "output":
 			key = b.Type + "." + key
 		case "resource":
 		case "check":
 			m.checks = append(m.checks, b)
 			continue
 		case "terraform":
+			m.readProviderRequirements(b.Body)
 			continue
+		case "provider":
+			if m.Provider.NeedsProviderSources() {
+				m.providerConfigs = append(m.providerConfigs, b.Labels[0])
+			}
+			fallthrough
 		default:
 			m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
 			continue
@@ -377,7 +390,7 @@ func (m *module) resolve(k string) cty.Value {
 	}
 	return v
 }
-func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input) cty.Value {
+func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]input) *module {
 	src := attrs["source"]
 	dir := ""
 	if src != nil {
@@ -407,12 +420,12 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 	}
 	if !filepath.IsLocal(dir) || !safeFile(filepath.ToSlash(dir)) || strings.Count(m.prefix, ".") > 64 {
 		m.add("TFCK_MODULE", "deferred", "Module source is unavailable", b.DefRange)
-		return cty.DynamicVal
+		return nil
 	}
 	for p := m; p != nil; p = p.parent {
 		if p.dir == dir {
 			m.add("TFCK_CYCLE", "error", "Recursive module", b.DefRange)
-			return cty.DynamicVal
+			return nil
 		}
 	}
 	root, _ := filepath.Abs(m.Root)
@@ -426,11 +439,20 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input
 	}
 	if err != nil || real != filepath.Join(root, dir) {
 		m.add("TFCK_MODULE", "deferred", "Module directory unavailable", b.DefRange)
-		return cty.DynamicVal
+		return nil
 	}
 	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
+	child.providerRemaps = m.remapProviders(attrs["providers"])
 	if child.read() != nil {
 		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
+		return nil
+	}
+	return child
+}
+
+func (m *module) child(b *hcl.Block, attrs hcl.Attributes, args map[string]input) cty.Value {
+	child := m.loadChild(b, attrs, args)
+	if child == nil {
 		return cty.DynamicVal
 	}
 	single := attrs["count"] == nil && attrs["for_each"] == nil

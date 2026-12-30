@@ -28,7 +28,7 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	ctx := m.base.NewChild()
 	ctx.Variables = map[string]cty.Value{}
 	roots := map[string]map[string]cty.Value{}
-	data := map[string]map[string]cty.Value{}
+	namespaced := map[string]map[string]bindings{}
 	for _, tr := range e.Variables() {
 		root := tr.RootName()
 		if _, ok := vars[root]; ok || len(tr) < 2 || root == "terraform" || root == "path" {
@@ -47,12 +47,15 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 				v = m.resolve(key)
 			}
 		}
-		if root == "data" && key != "" {
+		if (root == "data" || root == "ephemeral") && key != "" {
 			n := tr[2].(hcl.TraverseAttr)
-			if data[a.Name] == nil {
-				data[a.Name] = bindings{}
+			if namespaced[root] == nil {
+				namespaced[root] = map[string]bindings{}
 			}
-			data[a.Name][n.Name] = v
+			if namespaced[root][a.Name] == nil {
+				namespaced[root][a.Name] = bindings{}
+			}
+			namespaced[root][a.Name][n.Name] = v
 			continue
 		}
 		if roots[root] == nil {
@@ -65,12 +68,12 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	for k, v := range roots {
 		ctx.Variables[k] = cty.ObjectVal(v)
 	}
-	if len(data) > 0 {
+	for root, group := range namespaced {
 		d := bindings{}
-		for k, v := range data {
+		for k, v := range group {
 			d[k] = cty.ObjectVal(v)
 		}
-		ctx.Variables["data"] = cty.ObjectVal(d)
+		ctx.Variables[root] = cty.ObjectVal(d)
 	}
 	for k, v := range vars {
 		ctx.Variables[k] = v

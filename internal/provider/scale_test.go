@@ -55,14 +55,14 @@ func BenchmarkLargeSchema(b *testing.B) {
 	for i := range 1000 {
 		resources = append(resources, fmt.Sprintf(`"example_%d":%s`, i, block))
 	}
-	data := []byte(`{"format_version":"1.0","provider_schemas":{"example":{"resource_schemas":{` + strings.Join(resources, ",") + `}}}}`)
+	data := []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"resource_schemas":{` + strings.Join(resources, ",") + `}}}}`)
 	path := filepath.Join(b.TempDir(), "schema.json")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		b.Fatal(err)
 	}
 	load := func(b *testing.B) *Registry {
 		r, err := Load(path, "")
-		if err != nil || len(r.types) != len(resources) {
+		if err != nil || len(r.types) != len(resources)+2 {
 			b.Fatal("schema load failed")
 		}
 		return r

@@ -22,6 +22,9 @@ import (
 
 type Registry struct {
 	types      map[string]*block
+	plain      map[string][]map[string]*block
+	bindings   map[string]string
+	attached   map[string]bool
 	provenance map[string]source
 	blocked    map[string]string
 	rules      map[string]map[string][]Constraint
@@ -110,20 +113,23 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, p := range schema.Schemas {
-			if p == nil {
+		seen := make(map[string]bool)
+		for source, p := range schema.Schemas {
+			address := SourceAddress(source)
+			if p == nil || address == "" || seen[address] {
 				return nil, invalidSchema
 			}
+			seen[address] = true
 			for prefix, group := range map[string]map[string]*tfjson.Schema{"": p.ResourceSchemas, "data.": p.DataSourceSchemas, "ephemeral.": p.EphemeralResourceSchemas} {
 				for name, s := range group {
-					if s == nil || name == "" || r.types[prefix+name] != nil {
+					if s == nil || name == "" {
 						return nil, invalidSchema
 					}
 					typ, err := compile(s.Block)
 					if err != nil {
 						return nil, err
 					}
-					r.types[prefix+name] = typ
+					r.types[ResourceKey(address, prefix+name)] = typ
 				}
 			}
 		}
@@ -143,8 +149,9 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 			"workspace": {AttributeType: cty.String, Optional: true},
 		},
 	} {
-		if r.types[name] == nil {
-			r.types[name], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
+		key := ResourceKey(builtinTerraform, name)
+		if r.types[key] == nil {
+			r.types[key], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
 		}
 	}
 	if catalogPath != "" {
@@ -220,7 +227,7 @@ func (f *field) nest(s *tfjson.SchemaBlock, mode tfjson.SchemaNestingMode, min, 
 }
 
 func (r *Registry) Type(resource string) cty.Type {
-	if b := r.types[resource]; b != nil {
+	if b := r.schema(resource); b != nil {
 		return b.ty
 	}
 	return cty.DynamicPseudoType
@@ -228,7 +235,7 @@ func (r *Registry) Type(resource string) cty.Type {
 
 // Computed reports whether the provider can supply an omitted attribute.
 func (r *Registry) Computed(resource, attribute string) bool {
-	b := r.types[resource]
+	b := r.schema(resource)
 	return b != nil && b.fields[attribute].computed
 }
 
@@ -238,14 +245,16 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 
 func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) []Diagnostic {
 	var ds diagnostics
-	b := r.types[resource]
+	b := r.schema(resource)
 	if b != nil {
-		ds = b.validate(ctx, resource, attrs, blocks)
+		_, name := resourceParts(resource)
+		ds = b.validate(ctx, name, attrs, blocks)
 	}
-	if reason := r.blocked[resource]; reason != "" {
+	catalog := r.catalogKey(resource)
+	if reason := r.blocked[catalog]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
 	}
-	for name, rules := range r.rules[resource] {
+	for name, rules := range r.rules[catalog] {
 		start := len(ds)
 		for _, rule := range rules {
 			rule.check(name, attrs, &ds)

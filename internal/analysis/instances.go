@@ -399,10 +399,12 @@ func nestedValue(group provider.BlockGroup) cty.Value {
 
 func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {
 	name := b.Labels[0]
-	if b.Type == "data" {
-		name = "data." + name
+	address := m.resourceProvider(name, attrs["provider"])
+	if b.Type != "resource" {
+		name = b.Type + "." + name
 	}
-	t := m.Provider.Type(name)
+	resource := provider.ResourceKey(address, name)
+	t := m.Provider.Type(resource)
 	vals := bindings{}
 	for _, k := range sorted(attrs) {
 		switch k {
@@ -417,7 +419,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		v := m.eval(a.Expr, scope)
 		m.checkResourceCoercion(t, k, a.Expr, v)
 		if m.Trace {
-			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(name, k, v), a.Expr.Range(), sorted(m.current.deps))
+			node := m.node(m.prefix+key+"."+k, m.Provider.MarkSensitive(resource, k, v), a.Expr.Range(), sorted(m.current.deps))
 			node.Kind = "assignment"
 			node.Instance = instance
 			node.Virtual = m.possible > 0
@@ -429,8 +431,11 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
 	}
-	diagnostics := m.Provider.ValidateBlocks(m.ctx, name, vals, nested)
-	m.checkValidation(name, attrs, vals, nested, diagnostics)
+	var diagnostics []provider.Diagnostic
+	if address != "" {
+		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
+		m.checkValidation(resource, attrs, vals, nested, diagnostics)
+	}
 	for _, d := range diagnostics {
 		r := b.DefRange
 		var rel []hcl.Range
@@ -441,7 +446,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 				r = origin
 			}
 		}
-		m.ruleSource = name
+		m.ruleSource = resource
 		if d.Possible {
 			m.possible++
 		}
@@ -451,6 +456,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		}
 		m.ruleSource = ""
 	}
+	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
@@ -460,11 +466,18 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
-			vals[k] = m.Provider.MarkSensitive(name, k, vals[k])
+			vals[k] = m.Provider.MarkSensitive(resource, k, vals[k])
 		}
+		result = cty.ObjectVal(vals)
 	} else {
-		m.add("TFCK_SCHEMA", "deferred", "Provider schema unavailable", b.DefRange)
-		return cty.DynamicVal
+		message := "Provider schema unavailable"
+		if address != "" {
+			message += " for " + address
+		}
+		m.add("TFCK_SCHEMA", "deferred", message, b.DefRange)
 	}
-	return cty.ObjectVal(vals)
+	if b.Type == "ephemeral" {
+		result = result.Mark("ephemeral")
+	}
+	return result
 }

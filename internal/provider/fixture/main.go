@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"path/filepath"
+	"strings"
 
 	v6 "github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6/tf6server"
@@ -34,8 +36,12 @@ var probeSchema = &v6.Schema{Block: &v6.SchemaBlock{
 	BlockTypes: []*v6.SchemaNestedBlock{{TypeName: "rule", Nesting: v6.SchemaNestedBlockNestingModeList, Block: ruleBlock}},
 }}
 
+func isPreview() bool {
+	return strings.HasPrefix(filepath.Base(os.Args[0]), "terraform-provider-preview_")
+}
+
 func (fixtureProvider) GetProviderSchema(context.Context, *v6.GetProviderSchemaRequest) (*v6.GetProviderSchemaResponse, error) {
-	return &v6.GetProviderSchemaResponse{
+	schema := &v6.GetProviderSchemaResponse{
 		Provider: &v6.Schema{Block: &v6.SchemaBlock{}},
 		ResourceSchemas: map[string]*v6.Schema{
 			"fixture_item": {Block: &v6.SchemaBlock{
@@ -54,7 +60,21 @@ func (fixtureProvider) GetProviderSchema(context.Context, *v6.GetProviderSchemaR
 			"fixture_rules": rulesSchema,
 			"fixture_probe": probeSchema,
 		},
-	}, nil
+	}
+	switch executable := filepath.Base(os.Args[0]); {
+	case strings.HasPrefix(executable, "terraform-provider-fallback_first_"):
+		delete(schema.ResourceSchemas, "fixture_rules")
+		delete(schema.ResourceSchemas, "fixture_probe")
+	case strings.HasPrefix(executable, "terraform-provider-fallback_second_"):
+		delete(schema.ResourceSchemas, "fixture_rules")
+		delete(schema.ResourceSchemas, "fixture_item")
+	case isPreview():
+		block := schema.ResourceSchemas["fixture_item"].Block
+		block.Attributes = append(block.Attributes, &v6.SchemaAttribute{Name: "preview", Type: tftypes.Bool, Optional: true})
+		schema.DataSourceSchemas = map[string]*v6.Schema{"fixture_item": schema.ResourceSchemas["fixture_item"]}
+		schema.EphemeralResourceSchemas = schema.DataSourceSchemas
+	}
+	return schema, nil
 }
 func (fixtureProvider) GetResourceIdentitySchemas(context.Context, *v6.GetResourceIdentitySchemasRequest) (*v6.GetResourceIdentitySchemasResponse, error) {
 	return &v6.GetResourceIdentitySchemasResponse{}, nil
@@ -83,10 +103,26 @@ func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.Validat
 	if label == "abort" {
 		os.Exit(1)
 	}
-	if label != "ok" {
+	if label != "ok" && !(isPreview() && label == "preview") {
 		result.Diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: label, Detail: v.String(), Attribute: tftypes.NewAttributePath().WithAttributeName("label")}}
 	}
 	return result, nil
+}
+
+func (p fixtureProvider) ValidateDataResourceConfig(ctx context.Context, req *v6.ValidateDataResourceConfigRequest) (*v6.ValidateDataResourceConfigResponse, error) {
+	result, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{TypeName: req.TypeName, Config: req.Config})
+	if err != nil {
+		return nil, err
+	}
+	return &v6.ValidateDataResourceConfigResponse{Diagnostics: result.Diagnostics}, nil
+}
+
+func (p fixtureProvider) ValidateEphemeralResourceConfig(ctx context.Context, req *v6.ValidateEphemeralResourceConfigRequest) (*v6.ValidateEphemeralResourceConfigResponse, error) {
+	result, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{TypeName: req.TypeName, Config: req.Config})
+	if err != nil {
+		return nil, err
+	}
+	return &v6.ValidateEphemeralResourceConfigResponse{Diagnostics: result.Diagnostics}, nil
 }
 
 func validateRules(config *v6.DynamicValue) (*v6.ValidateResourceConfigResponse, error) {

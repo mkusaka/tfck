@@ -41,7 +41,7 @@ func TestFailedPluginStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	before := r.types["aws_sqs_queue"]
+	before := r.schema("aws_sqs_queue")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := r.Attach(canceled, binary); err != errAttach {
@@ -56,7 +56,7 @@ func TestFailedPluginStartup(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("plugin did not run")
 	}
-	if before == nil || r.types["aws_sqs_queue"] != before || len(r.clients) != 0 {
+	if before == nil || r.schema("aws_sqs_queue") != before || len(r.clients) != 0 {
 		t.Fatal("failed attachment mutated the registry")
 	}
 }
@@ -125,7 +125,7 @@ func TestLiveProvider(t *testing.T) {
 		t.Fatal("plugin termination must defer validation")
 	}
 	r.Close()
-	if len(r.clients) != 0 || view.types["local_file"].rpc != nil || view.types["random_string"].rpc != nil || view.types["fixture_item"].rpc != nil {
+	if len(r.clients) != 0 || view.schema("local_file").rpc != nil || view.schema("random_string").rpc != nil || view.schema("fixture_item").rpc != nil {
 		t.Fatal("close did not detach every client from the pinned view")
 	}
 }
@@ -182,7 +182,7 @@ func TestLiveSDK(t *testing.T) {
 		t.Fatal("SDKv2 validator did not return one redacted error")
 	}
 	r.Close()
-	if len(r.clients) != 0 || r.types["local_file"].rpc != nil {
+	if len(r.clients) != 0 || r.schema("local_file").rpc != nil {
 		t.Fatal("SDKv2 client did not detach")
 	}
 }

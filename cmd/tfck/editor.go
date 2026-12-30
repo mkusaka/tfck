@@ -39,12 +39,7 @@ func editorRPC(opt analysis.Options, schema, catalog string, binaries []string) 
 		cfg := opt
 		cfg.Provider = reg
 		return func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
-			// A successful empty result replaces the static set; nil means no pass.
-			ds := editorDiagnostics(ctx, cfg, root, files)
-			if ds == nil {
-				return []lsp.Diagnostic{}
-			}
-			return ds
+			return editorDiagnostics(ctx, cfg, root, files)
 		}, reg.Close, messages
 	})
 }
@@ -147,9 +142,15 @@ func editorProviderSession(explicit bool, attach func(context.Context, string) (
 // diagnostics belong in the preview; sibling files keep the selected context.
 func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, files map[string][]byte) []lsp.Diagnostic {
 	opt.Root, opt.Files = root, files
-	var ds []lsp.Diagnostic
+	// A successful empty result replaces the static set; nil means no pass.
+	ds := []lsp.Diagnostic{}
+	duplicate := false
 	collect := func(cfg analysis.Options, include func(string) bool) {
 		report, err := analysis.Analyze(ctx, cfg)
+		if err == provider.ErrDuplicateProvider {
+			duplicate = true
+			return
+		}
 		if err != nil && ctx.Err() == nil && cfg.Concrete && include == nil {
 			// Losing a selected input during a rename must not clear independent findings.
 			cfg.Vars = nil
@@ -188,6 +189,9 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 		}
 	}
 	collect(opt, nil)
+	if duplicate {
+		return nil
+	}
 	auto := false
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if ctx.Err() != nil {

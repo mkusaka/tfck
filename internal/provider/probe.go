@@ -9,17 +9,17 @@ import (
 )
 
 func (r *Registry) HasRPC(resource string) bool {
-	b := r.types[resource]
+	b := r.schema(resource)
 	return b != nil && b.rpc != nil
 }
 
 // Probe reports a new RPC error on exactly attribute, keeping the baseline's
 // nested blocks unchanged. Details follow the same redaction as baseline RPC.
 func (r *Registry) Probe(ctx context.Context, resource, attribute string, attrs map[string]cty.Value, blocks NestedBlocks, baseline []Diagnostic, witness cty.Value) (Details, bool) {
-	if ctx.Err() != nil || !r.HasRPC(resource) || witness == cty.NilVal || witness.IsMarked() || !witness.IsKnown() || witness.IsNull() {
+	b := r.schema(resource)
+	if ctx.Err() != nil || b == nil || b.rpc == nil || witness == cty.NilVal || witness.IsMarked() || !witness.IsKnown() || witness.IsNull() {
 		return Details{}, false
 	}
-	b := r.types[resource]
 	f, ok := b.fields[attribute]
 	v := attrs[attribute]
 	if !ok || f.sensitive || v == cty.NilVal || v.IsKnown() || v.ContainsMarked() {
@@ -42,7 +42,8 @@ func (r *Registry) Probe(ctx context.Context, resource, attribute string, attrs 
 	if !baselineRejected && !baselineIncomplete {
 		candidate := maps.Clone(attrs)
 		candidate[attribute] = witness
-		ds = b.validate(ctx, resource, candidate, blocks)
+		_, name := resourceParts(resource)
+		ds = b.validate(ctx, name, candidate, blocks)
 	}
 	i := slices.IndexFunc(ds, rejected)
 	if shouldWarnProbe(baselineRejected, baselineIncomplete, slices.ContainsFunc(ds, incomplete), i >= 0, ctx.Err() != nil) {

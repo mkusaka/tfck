@@ -6,6 +6,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -415,9 +416,10 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 			}
 			return max(dep, w.expr(m, a.Expr, tail[1:], keys, inner))
 		}
-		if m.Provider.Computed(root, field) {
+		resource := provider.ResourceKey(m.resourceProvider(root, attrs["provider"]), root)
+		if m.Provider.Computed(resource, field) {
 			if keys && len(tail) == 1 {
-				t := m.Provider.Type(root).AttributeType(field)
+				t := m.Provider.Type(resource).AttributeType(field)
 				if t.IsObjectType() || t.IsTupleType() {
 					return dep
 				}

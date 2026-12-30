@@ -57,6 +57,24 @@ func TestCatalogLock(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ignore another provider's catalog", func(t *testing.T) {
+		opt := Options{Root: root, Provider: r, Files: map[string][]byte{
+			"main.tf": []byte(`terraform {
+ required_providers { aws = { source = "example/aws" } }
+}
+resource "aws_sqs_queue" "sample" { delay_seconds = 999 }`),
+		}}
+		for _, pin := range []string{match, drift} {
+			opt.Files[catalogLockName] = []byte(pin)
+			report := check(t, opt)
+			if len(report.Diagnostics) != 1 || report.Diagnostics[0].Code != "TFCK_SCHEMA" || report.Errors != 0 {
+				t.Fatal(report.Diagnostics)
+			}
+			if rules, ok := LockedConstraints(opt, "aws_sqs_queue", "delay_seconds"); !ok || len(rules) != 0 {
+				t.Fatal("constraint query selected another provider")
+			}
+		}
+	})
 	cache := new(SyntaxCache)
 	for _, tc := range []struct {
 		name    string

@@ -5,7 +5,7 @@ import "github.com/zclconf/go-cty/cty"
 // MarkSensitive applies schema annotations without losing existing value
 // marks. A whole unknown container is marked if a child could be sensitive.
 func (r *Registry) MarkSensitive(resource, attribute string, v cty.Value) cty.Value {
-	b := r.types[resource]
+	b := r.schema(resource)
 	if b == nil || !b.sensitive || v == cty.NilVal {
 		return v
 	}
