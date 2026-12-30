@@ -70,10 +70,12 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			if m.report.Errors == before {
 				dep = walk.expr(m, x.Expr, nil, false, nil)
 			}
-			switch {
-			case dep == expansionApply:
+			proven := dep != expansionUnknown && walk.count(m, x.Expr, v)
+			warn, deferred := countExpansionDecision(dep, proven)
+			if warn {
 				m.applyKeys("Count may depend on an attribute computed at apply", x.Range)
-			case dep != expansionPlan || !walk.count(m, x.Expr, v):
+			}
+			if deferred {
 				m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
 			}
 			m.possible++
@@ -155,13 +157,18 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		sample := at(key, item)
 		m.possible--
-		switch {
-		case dep == expansionApply:
+		stringSet := t.IsSetType() && t.ElementType() == cty.String
+		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
+		if warn {
 			m.applyKeys("Instance keys may depend on an attribute computed at apply", x.Range)
-		case dep != expansionPlan || t == cty.DynamicPseudoType || t.IsSetType() && t.ElementType() != cty.String:
+		}
+		if deferred {
 			m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)
-		case t.IsSetType() && !nonNullSetKeys(v) && !expansionNonNullElements(m, x.Expr, 0):
-			m.add("TFCK_KEYS", "deferred", "An unknown set may contain a null instance key", x.Range)
+		}
+		if m.Strict && !m.Concrete && dep == expansionPlan && stringSet && !nonNullSetKeys(v) && !expansionNonNullElements(m, x.Expr, 0) {
+			m.possible++
+			m.add("TFCK_NULL_META", "warning", "An input set may contain a null instance key", x.Expr.Range())
+			m.possible--
 		}
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}

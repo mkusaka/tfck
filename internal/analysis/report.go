@@ -176,28 +176,32 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 }
 func (s *session) diags(ds hcl.Diagnostics) {
 	for _, d := range ds {
-		if d.Severity != hcl.DiagError {
-			continue
-		}
-		var r hcl.Range
-		if d.Subject != nil {
-			r = *d.Subject
-		}
-		msg := "Invalid configuration"
+		s.hclDiagnostic(d, "", provider.Details{})
+	}
+}
+
+func (s *session) hclDiagnostic(d *hcl.Diagnostic, msg string, details provider.Details) {
+	if d.Severity != hcl.DiagError {
+		return
+	}
+	var r hcl.Range
+	if d.Subject != nil {
+		r = *d.Subject
+	}
+	if msg == "" {
+		msg = "Invalid configuration"
 		switch d.Summary {
-		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call":
+		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call", "Incorrect condition type", "Invalid 'for' condition", "Iteration over non-iterable value":
 			msg = d.Summary
 		}
-		s.add("TFCK_EXPRESSION", "error", msg, r)
 	}
+	s.addDetails(details, "TFCK_EXPRESSION", "error", msg, r)
 }
 func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Node {
 	u, marks := v.UnmarkDeep()
-	t := u.Type().FriendlyName()
-	if len(marks) > 0 {
-		t = "redacted"
-	} else if u.Type().IsObjectType() || u.Type().IsTupleType() || u.Type().IsCollectionType() {
-		t = shape(u.Type(), 0)
+	t := "redacted"
+	if len(marks) == 0 {
+		t = provider.TypeName(u.Type())
 	}
 	status := "maybe_null"
 	if len(marks) > 0 {
@@ -211,22 +215,6 @@ func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Nod
 		deps[i] = safeAddress(name)
 	}
 	return Node{Kind: "declaration", Nullability: status, Address: safeAddress(addr), Type: t, Known: u.IsWhollyKnown(), Sensitive: len(marks) > 0, Dependencies: deps, Range: s.loc(r)}
-}
-func shape(t cty.Type, depth int) string {
-	if depth > 6 {
-		return "..."
-	}
-	if t.IsObjectType() {
-		parts := []string{}
-		for _, v := range sorted(t.AttributeTypes()) {
-			parts = append(parts, shape(t.AttributeType(v), depth+1))
-		}
-		return "object(" + strings.Join(parts, ", ") + ")"
-	}
-	if t.IsCollectionType() {
-		return strings.Fields(t.FriendlyName())[0] + "(" + shape(t.ElementType(), depth+1) + ")"
-	}
-	return t.FriendlyName()
 }
 func (s *session) finish() Report {
 	slices.SortFunc(s.report.Diagnostics, func(a, b Diagnostic) int {

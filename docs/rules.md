@@ -5,13 +5,18 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 ## Instance expansion
 
 - **TFCK_COUNT** is deferred if tfck cannot prove an unknown count is a non-negative integer, as with an unconstrained `var.n`. The proof handles non-negative integer literals, conditionals, `length`, `min` and `max`, local aliases, addition and multiplication.
-- **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown map values do not determine instance keys. A set of strings may contain null even when its input is non-nullable, so tfck defers the key check unless it can rule out null elements, for example in a projection of map keys.
-- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. Data sources, missing schema information and ambiguous dependencies stay deferred.
-- **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element skips representative evaluation of the result expression.
+- **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown input maps or sets of strings and key-preserving projections need no deferral. Unknown map values do not determine instance keys.
+- **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent for these expansion checks.
+- **TFCK_NULL_META** warns in strict symbolic mode about nullable inputs used directly for expansion or potentially null elements in a plan-known string set. A possibly null set element does not defer the key check. Concrete null keys still fail in both profiles.
+- **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
 
 ## Dynamic blocks
 
-When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known, and provider cardinality checks defer only when the actual count could violate a limit.
+When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
+
+## Repair details
+
+Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
 ## Comparing input validation with provider constraints
 
@@ -22,7 +27,7 @@ tfck can compare input validation with a catalog, a live provider, or both. A ca
 
 These checks intersect supported validations for the same input. For an integer range, only an explicit lower endpoint below the provider minimum or an explicit upper endpoint above its maximum triggers a catalog warning. They skip impossible intersections, unsupported conditions, explicit inputs, sensitive or ephemeral inputs, child modules and concrete mode. Fractional bounds and general logical implications are outside their scope. The warning points to the validation and links the provider assignment as related evidence.
 
-With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when it completes without cancellation and the provider reports an error on that exact argument that was not present in the completed baseline. The warning shows the rejected value and, when available, the matching catalog constraint. A catalog and RPC rejection of the same witness produce one warning. Each resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
+With `--provider-validation rpc`, tfck tries the explicit integer endpoints and up to 16 allowed string literals in lexical order. Each probe replaces just the argument under test; other arguments, including unknown values, stay unchanged. A probe warns only when it completes without cancellation and the provider reports an error on that exact argument that was not present in the completed baseline. The warning can show the rejected value, provider message and matching catalog constraint. RPC details follow the same privacy rules as other provider findings. A catalog and RPC rejection of the same witness produce one warning. Each resource type, argument, witness and validation span is tried once per analysis, so probes do not cover every instance context.
 
 ## Redundant fallbacks
 

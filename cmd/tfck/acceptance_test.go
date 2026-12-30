@@ -57,7 +57,7 @@ module "child" {
   for_each = var.items
 }
 output "name" { value = module.child["probe"].settings.nmae }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 4}, {"TFCK_EXPRESSION", "error", 6}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 6}}},
 		{name: "guarded heterogeneous for_each", source: `resource "fixture_probe" "this" {
   for_each = { probe = { enabled = true }, other = { label = "probe" } }
   value    = each.key == "probe" ? each.value.enabled : false
@@ -89,7 +89,7 @@ output "item" { value = local.items[1] }
 }
 `, exit: 1, want: []acceptanceFinding{{"TFCK_CONDITION", "error", 3}}},
 		{name: "missing resource", source: `output "missing" { value = fixture_probe.missing.value }
-`, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 1}}},
+`, exit: 1, want: []acceptanceFinding{{"TFCK_REFERENCE", "error", 1}}},
 		{name: "valid typed comprehension", source: `variable "items" { type = map(object({name = string, enabled = bool})) }
 output "names" { value = [for v in var.items : v.name if v.enabled] }
 `},

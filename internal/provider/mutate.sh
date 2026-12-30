@@ -29,6 +29,16 @@ mutate range 'Range|Cardinality|ConditionalPresence' \
 mutate probe_policy ShouldWarnProbe \
     '/return/s/!baselineRejected/baselineRejected/' '/return/s/!baselineIncomplete/baselineIncomplete/' \
     '/return/s/!probeIncomplete/probeIncomplete/' '/return/s/probeRejected/!probeRejected/' '/return/s/!cancelled/cancelled/'
+mutate block_policy BlockCardinality \
+    '/if maxItems/s/minItems > maxItems || //' '/if maxItems/s/lower > maxItems/lower >= maxItems/' \
+    '/if maxItems/s/upper < minItems/upper <= minItems/' '/if maxItems/s/!unknownCount && //' \
+    '/deferCheck =/s/lower < minItems/lower <= minItems/' '/deferCheck =/s/unknownCount || //' \
+    '/deferCheck =/s/upper > maxItems/upper >= maxItems/' '/deferCheck =/s/maxItems != 0/maxItems == 0/'
+mutate details_policy RPCDetailsAllowed \
+    '/return/s/!markedInput/markedInput/' '/return/s/!markedConfig/markedConfig/' '/return/s/&&/||/'
+mutate package_policy ProviderPackageFailure \
+    's/if !hasH1/if hasH1/' 's/if !matches/if matches/' \
+    's/if !unique/if unique/' 's/if !readable/if readable/'
 
 cd ../analysis
 mutate default_policy DefaultPolicy \
@@ -40,4 +50,10 @@ mutate refine_policy TightenBounds \
 mutate refine_policy IntegerRangeWitness \
     '/if upperKnown/s/upperKnown && //' '/if lowerKnown/s/lowerKnown && //' \
     '/if upperKnown/s/>/>=/' '/if lowerKnown/s/</<=/'
+mutate expansion_policy CountExpansionDecision \
+    's/return dep == expansionApply/return dep != expansionApply/' \
+    's/dep == expansionUnknown || !proven/!proven/' \
+    's/|| !proven/|| proven/'
+mutate expansion_policy KeysExpansionDecision \
+    's/mapOrObject || stringSet/mapOrObject/' 's/mapOrObject || stringSet/stringSet/'
 echo "Killed $killed mutations."

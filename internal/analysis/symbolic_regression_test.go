@@ -45,19 +45,42 @@ func TestKnownInvalidExpansionIsRejectedWithoutDeferral(t *testing.T) {
 }
 
 func TestSymbolicSetWithNullableKeys(t *testing.T) {
-	for _, each := range []string{"var.keys", `toset([var.label])`, `toset([upper(var.label)])`} {
-		opt := snapshot(t, `variable "keys" {
+	for _, tc := range []struct {
+		each     string
+		nullable bool
+	}{
+		{"var.keys", true},
+		{"toset(var.names)", true},
+		{"toset([var.label])", true},
+		{"toset([upper(var.label)])", false},
+		{"toset(keys(var.items))", false},
+		{"toset([for k, v in var.items : k])", false},
+	} {
+		t.Run(tc.each, func(t *testing.T) {
+			opt := snapshot(t, `variable "keys" {
   type = set(string)
   nullable = false
 }
+variable "names" {
+  type = list(string)
+  nullable = false
+}
 variable "label" { type = string }
-resource "terraform_data" "item" { for_each = `+each+` }
+variable "items" {
+  type = map(string)
+  nullable = false
+}
+resource "terraform_data" "item" { for_each = `+tc.each+` }
 `)
-		if each == `toset([upper(var.label)])` {
-			assertExpansionDiagnostic(t, check(t, opt), "terraform_data.item", "")
-		} else {
-			assertExpansionDiagnostic(t, check(t, opt), "terraform_data.item", "TFCK_KEYS")
-		}
+			for _, strict := range []bool{false, true} {
+				opt.Strict = strict
+				var code string
+				if strict && tc.nullable {
+					code = "TFCK_NULL_META"
+				}
+				assertExpansionDiagnostic(t, check(t, opt), "terraform_data.item", code)
+			}
+		})
 	}
 }
 
@@ -66,16 +89,17 @@ func TestSymbolicFilteredRepresentative(t *testing.T) {
   type = map(object({ label = string }))
   nullable = false
 }
-output "filtered" { value = { for k, v in var.items : k => v.lable... if %s } }
 `
-	for _, filter := range []string{"false", `v.label != "skip"`} {
-		opt := snapshot(t, fmt.Sprintf(source, filter))
+	for _, filter := range []string{"false", "sensitive(false)", `v.label != "skip"`} {
+		opt := snapshot(t, source)
+		opt.Query = fmt.Sprintf(`{ for k, v in var.items : v.lable =>
+  v.missing... if %s }`, filter)
 		r := check(t, opt)
-		if filter == "false" {
-			if r.Errors != 0 {
-				t.Fatalf("unreachable comprehension body reported errors: %v", r.Diagnostics)
+		if filter == "false" || filter == "sensitive(false)" {
+			if r.Errors != 0 || r.Answer == nil || !r.Answer.Known || r.Answer.Sensitive != (filter == "sensitive(false)") {
+				t.Fatalf("expected an empty result with filter marks: answer=%+v, findings=%v", r.Answer, r.Diagnostics)
 			}
-		} else if r.Errors != 1 || r.Diagnostics[0].Certainty != "possible" {
+		} else if r.Errors != 2 || r.Diagnostics[0].Certainty != "possible" || r.Diagnostics[1].Certainty != "possible" {
 			t.Fatalf("reachable typo must still be a possible error: %v", r.Diagnostics)
 		}
 	}

@@ -10,11 +10,11 @@ extract() {
     local source=$1 postconditions=$2 name
     local file="$scratch/$(basename "$source" .go).gobra"
     shift 2
-    sed -E 's#^// *@ ##' "$source" > "$file"
+    sed -E 's#^([[:blank:]]*)// *@ #\1#' "$source" > "$file"
     for name in "$@"; do
         grep -q "^func $name(" "$file"
     done
-    test "$(grep -c '^ensures ' "$file")" -ge "$postconditions"
+    test "$(grep -c '^ensures ' "$file")" -eq "$postconditions"
 }
 
 verify() {
@@ -35,5 +35,10 @@ extract ../analysis/default_policy.go 4 useDefault
 extract ../analysis/refine_policy.go 14 tightenBounds integerRangeWitness
 extract range.go 7 inRange cardinality conditionalPresence
 extract probe_policy.go 1 shouldWarnProbe
-verify default_policy.gobra refine_policy.gobra
-verify range.gobra probe_policy.gobra
+extract block_policy.go 4 blockCardinality
+extract package_policy.go 5 providerPackageFailure
+extract details_policy.go 1 rpcDetailsAllowed
+extract ../analysis/expansion_policy.go 6 countExpansionDecision keysExpansionDecision
+verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra details_policy.gobra
+verify default_policy.gobra refine_policy.gobra expansion_policy.gobra
+echo 'Verified 12 production functions and 42 postconditions.'

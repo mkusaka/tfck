@@ -305,7 +305,7 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 	}
 	opt.Files["main.tf"] = []byte(m.source)
 	profiles := []bool{m.strict}
-	if m.kind == "nullable each" {
+	if m.kind == "nullable each" || m.kind == "null set key" {
 		profiles = []bool{false, true}
 	}
 	for _, strict := range profiles {
@@ -352,16 +352,22 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 				return fmt.Errorf("valid sample %s failed: %v", sample.name, r.Diagnostics)
 			}
 			allClean = allClean && r.Errors == 0
-			nullEach := func(d Diagnostic) bool {
-				return d.Address == "fixture_rules.item" && d.Code == "TFCK_EACH" && d.Severity == "error"
+			var nullAddress, nullCode string
+			switch {
+			case sample.nullInput && m.kind == "nullable each":
+				nullAddress, nullCode = "fixture_rules.item", "TFCK_EACH"
+			case sample.name == "nonempty-true" && m.kind == "null set key":
+				nullAddress, nullCode = "terraform_data.tagged", "TFCK_KEY"
 			}
-			nullExpansion := sample.nullInput && m.kind == "nullable each"
-			if nullExpansion {
-				if !slices.ContainsFunc(r.Diagnostics, nullEach) {
-					return fmt.Errorf("explicit null collection must fail concrete expansion (strict=%t)", strict)
+			nullExpansion := func(d Diagnostic) bool {
+				return d.Address == nullAddress && d.Code == nullCode && d.Severity == "error"
+			}
+			if nullAddress != "" {
+				if !slices.ContainsFunc(r.Diagnostics, nullExpansion) {
+					return fmt.Errorf("explicit null must fail concrete expansion with %s (strict=%t)", nullCode, strict)
 				}
 				warned := slices.ContainsFunc(symbolic.Diagnostics, func(d Diagnostic) bool {
-					return d.Address == "fixture_rules.item" && d.Code == "TFCK_NULL_META" && d.Severity == "warning"
+					return d.Address == nullAddress && d.Code == "TFCK_NULL_META" && d.Severity == "warning" && d.Certainty == "possible"
 				})
 				if warned != strict {
 					return fmt.Errorf("nullable expansion warning present=%t in strict=%t", warned, strict)
@@ -374,7 +380,7 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 				if d.Severity != "error" || d.Code != "TFCK_COUNT" && d.Code != "TFCK_EACH" && d.Code != "TFCK_KEY" {
 					continue
 				}
-				if nullExpansion && nullEach(d) {
+				if nullExpansion(d) {
 					continue
 				}
 				signaled := slices.ContainsFunc(symbolic.Diagnostics, func(s Diagnostic) bool {
