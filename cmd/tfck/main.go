@@ -23,7 +23,33 @@ func (f *files) String() string     { return "variable files" }
 func (f *files) Set(s string) error { *f = append(*f, s); return nil }
 func main()                         { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const usage = "tfck diagnose|check|debug|type|explain|constraints|catalog|lsp [target] [--root dir] [--format text|json|sarif] [--mode symbolic|concrete] [--var-file file] [--profile compatible|strict] [--schema file] [--catalog file] [--require-complete] [--fail-on error|warning] [--suppress file] [--provider-validation rpc --provider-bin file]"
+const usage = `tfck checks Terraform configurations without state.
+
+Usage
+  tfck diagnose [DIR] [options]    Check a root module (alias: check)
+  tfck debug [DIR] [options]       Print redacted intermediate results
+  tfck type EXPR [options]         Inspect the type of an expression
+  tfck explain EXPR [options]      Include dependencies and diagnostics
+  tfck constraints TYPE.FIELD --catalog FILE
+  tfck catalog MANIFEST...
+  tfck lsp [options]               Start the language server on stdio
+
+Options
+  --root DIR                     Module for expression queries
+  --offline                      Forbid provider execution
+  --format text|json|sarif       Diagnostic output
+  --mode symbolic|concrete       Use symbolic inputs or concrete values
+  --var-file FILE                Add concrete inputs (repeatable)
+  --profile compatible|strict    Enable additional checks in strict mode
+  --schema FILE                  Provider schema snapshot
+  --catalog FILE                 Reviewed constraint catalog
+  --provider-validation rpc --provider-bin FILE
+                                Run a trusted provider with process permissions
+  --require-complete             Exit 3 on deferred checks
+  --fail-on error|warning        Select the blocking severity
+  --suppress FILE                Apply reviewed diagnostic IDs
+
+Exit codes: 0 clean, 1 findings, 2 invocation failure, 3 incomplete.`
 
 func run(args []string, out, errOut io.Writer) (exit int) {
 	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
@@ -32,7 +58,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			exit = fail("Internal failure. Input details redacted.")
 		}
 	}()
-	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		fmt.Fprintln(out, usage)
 		return 0
 	}
@@ -116,7 +142,16 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			var ds []lsp.Diagnostic
 			for _, d := range report.Diagnostics {
 				r := d.Range
-				ds = append(ds, lsp.Diagnostic{File: r.File, Code: d.Code, Severity: d.Severity, Message: d.Message, Line: r.Line, Column: r.Column, EndLine: r.EndLine, EndColumn: r.EndColumn})
+				diag := lsp.Diagnostic{
+					File: r.File, Code: d.Code, Severity: d.Severity, Message: d.Message,
+					Line: r.Line, Column: r.Column, EndLine: r.EndLine, EndColumn: r.EndColumn,
+					ID: d.ID, Certainty: d.Certainty, Address: d.Address, Provider: d.Provider, ProviderVersion: d.ProviderVersion,
+					LinkInput: lsp.CanLinkInput(root, r.File, cfg.Vars, cfg.Concrete),
+				}
+				for _, other := range d.Related {
+					diag.Related = append(diag.Related, lsp.Location{File: other.File, Line: other.Line, Column: other.Column, EndLine: other.EndLine, EndColumn: other.EndColumn})
+				}
+				ds = append(ds, diag)
 			}
 			return ds
 		})

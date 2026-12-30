@@ -1,0 +1,134 @@
+package lsp
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+// Location uses the CLI's one-based code point positions, with an exclusive end.
+type Location struct {
+	File                             string
+	Line, Column, EndLine, EndColumn int
+}
+
+// CanLinkInput checks that a basename in a diagnostic really refers to an
+// input in this module. Outside inputs with matching basenames are ambiguous.
+func CanLinkInput(root, name string, vars []string, concrete bool) bool {
+	if !localName(name) {
+		return false
+	}
+	allowed := concrete && (name == "terraform.tfvars" || name == "terraform.tfvars.json" || strings.HasSuffix(name, ".auto.tfvars") || strings.HasSuffix(name, ".auto.tfvars.json"))
+	for _, path := range vars {
+		if filepath.Base(path) != name {
+			continue
+		}
+		if path != name && path != "./"+name && path != filepath.Join(root, name) {
+			return false
+		}
+		allowed = true
+	}
+	return allowed
+}
+
+func localName(name string) bool {
+	return filepath.IsLocal(name) && name != "." && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\:") && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+// A client can navigate to a module-local input without opening it as HCL.
+// Read it once per publication, solely for the UTF-16 position conversion.
+func inputDocument(root, name string) *document {
+	if !localName(name) {
+		return nil
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	stat, err := dir.Lstat(name)
+	if err != nil || !stat.Mode().IsRegular() {
+		return nil
+	}
+	src, err := dir.ReadFile(name)
+	if err != nil {
+		return nil
+	}
+	return newDocument(string(src))
+}
+
+func (w *workspace) render(root string, di Diagnostic, related bool) (string, object) {
+	primary := Location{di.File, di.Line, di.Column, di.EndLine, di.EndColumn}
+	target := primary
+	anchor := -1
+	if _, ok := w.open[di.File]; !ok {
+		for i, loc := range di.Related {
+			if _, ok := w.open[loc.File]; ok {
+				anchor, target = i, loc
+				break
+			}
+		}
+		if anchor < 0 {
+			return "", nil
+		}
+	}
+	doc := w.docs[target.File]
+	if doc == nil {
+		return "", nil
+	}
+	location := func(d *document, loc Location) span {
+		if loc == primary {
+			return d.diagnostic(di)
+		}
+		return d.diagnostic(Diagnostic{Line: loc.Line, Column: loc.Column, EndLine: loc.EndLine, EndColumn: loc.EndColumn})
+	}
+	severity := map[string]int{"warning": 2, "info": 3, "deferred": 3, "hint": 4}[di.Severity]
+	item := object{"range": location(doc, target), "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": di.Message}
+	if di.ID != "" {
+		data := object{"id": di.ID, "certainty": di.Certainty}
+		if di.Address != "" {
+			data["address"] = di.Address
+		}
+		if di.Provider != "" {
+			data["provider"] = di.Provider
+			data["provider_version"] = di.ProviderVersion
+		}
+		if anchor >= 0 {
+			data["relocated"] = true
+		}
+		item["data"] = data
+	}
+	if related {
+		var links []object
+		link := func(loc Location, message string) {
+			if !localName(loc.File) {
+				return
+			}
+			d := w.docs[loc.File]
+			if d == nil {
+				return
+			}
+			uri := w.open[loc.File].uri
+			if uri == "" {
+				uri = fileURI(filepath.Join(root, loc.File))
+			}
+			links = append(links, object{"location": object{"uri": uri, "range": location(d, loc)}, "message": message})
+		}
+		if anchor >= 0 {
+			if _, loaded := w.docs[primary.File]; !loaded && di.LinkInput {
+				w.docs[primary.File] = inputDocument(root, primary.File)
+			}
+			link(primary, "Original diagnostic location")
+		}
+		for i, loc := range di.Related {
+			if i != anchor {
+				link(loc, "Related expression")
+			}
+		}
+		if len(links) > 0 {
+			item["relatedInformation"] = links
+		}
+	}
+	return target.File, item
+}

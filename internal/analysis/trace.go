@@ -75,24 +75,62 @@ func attrPath(e hcl.Expression) string {
 	return p
 }
 func (m *module) origin(e hcl.Expression, scope bindings) (hcl.Range, []hcl.Range, bool) {
-	if name, ok := strings.CutPrefix(attrPath(e), "var."); ok {
-		in, found := m.inputs[name]
-		return in.r, nil, found
+	var in input
+	var via []hcl.Range
+	var steps []cty.Value
+	if path, ok := strings.CutPrefix(attrPath(e), "var."); ok {
+		parts := strings.Split(path, ".")
+		var found bool
+		in, found = m.inputs[parts[0]]
+		if !found {
+			return hcl.Range{}, nil, false
+		}
+		for _, part := range parts[1:] {
+			steps = append(steps, cty.StringVal(part))
+		}
+	} else {
+		name, field, positions := m.projection(e, true)
+		var found bool
+		in, found = m.inputs[name]
+		each, bound := scope["each"]
+		if !found || !bound {
+			return hcl.Range{}, nil, false
+		}
+		key := each.GetAttr("key")
+		if !key.IsKnown() || key.IsMarked() {
+			return hcl.Range{}, nil, false
+		}
+		via = positions
+		steps = append(steps, key)
+		for part := range strings.SplitSeq(field, ".") {
+			steps = append(steps, cty.StringVal(part))
+		}
 	}
-	name, field, via := m.projection(e, true)
-	in, ok := m.inputs[name]
-	if !ok {
-		return hcl.Range{}, nil, false
-	}
-	key := scope["each"].GetAttr("key")
-	if !key.IsKnown() || key.IsMarked() {
-		return hcl.Range{}, nil, false
+	// Continue through direct parent assignments while retaining the call sites.
+	for parent := m.parent; parent != nil; parent = parent.parent {
+		path, ok := strings.CutPrefix(attrPath(in.expr), "var.")
+		if !ok {
+			break
+		}
+		parts := strings.Split(path, ".")
+		upstream, ok := parent.inputs[parts[0]]
+		if !ok {
+			break
+		}
+		via = append(via, in.r)
+		in = upstream
+		var prefix []cty.Value
+		for _, part := range parts[1:] {
+			prefix = append(prefix, cty.StringVal(part))
+		}
+		steps = append(prefix, steps...)
 	}
 	cur := in.expr
-	for _, wanted := range []cty.Value{key, cty.StringVal(field)} {
-		if cur == nil {
-			return in.r, via, true
-		}
+	if cur == nil {
+		return in.r, via, true
+	}
+	for _, wanted := range steps {
+
 		items, ds := hcl.ExprMap(cur)
 		if ds.HasErrors() {
 			return cur.Range(), via, true

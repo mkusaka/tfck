@@ -114,6 +114,10 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		return cty.DynamicVal
 	}
 	if !v.IsKnown() && v.Type() != cty.DynamicPseudoType {
+		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "can" && v.Type() == cty.Bool {
+			u, marks := v.Unmark()
+			return u.RefineNotNull().WithMarks(marks)
+		}
 		if _, ok := e.(*hclsyntax.ScopeTraversalExpr); ok {
 			f := m.fact(e, ctx)
 			if f.Safe && f.NonNull {

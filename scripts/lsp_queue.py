@@ -9,6 +9,7 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/queues/main.tf"
 PROVIDER = ROOT / "internal/provider/testdata"
+CAPABILITIES = {"textDocument": {"publishDiagnostics": {"relatedInformation": True, "dataSupport": True}}}
 
 
 def protocol_frame(method, params, request_id=None):
@@ -19,12 +20,12 @@ def protocol_frame(method, params, request_id=None):
     return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
 
 
-def exchange(binary, source, target="each.value.seconds", expect="each.value.seconds : number"):
+def exchange(binary, source, target="each.value.seconds", expect="each.value.seconds : number", inputs=()):
     uri = EXAMPLE.as_uri()
     row = next(i for i, line in enumerate(source.splitlines()) if target in line)
     column = source.splitlines()[row].index(target) + len(target) - 1
     frames = [
-        protocol_frame("initialize", {"capabilities": {}}, 1),
+        protocol_frame("initialize", {"capabilities": CAPABILITIES}, 1),
         protocol_frame("initialized", {}),
         protocol_frame("textDocument/didOpen", {
             "textDocument": {"uri": uri, "version": 1, "text": source},
@@ -37,7 +38,7 @@ def exchange(binary, source, target="each.value.seconds", expect="each.value.sec
     ]
     result = subprocess.run(
         [binary, "lsp", "--offline", "--schema", PROVIDER / "aws-schema.json",
-         "--catalog", PROVIDER / "aws-catalog.json"],
+         "--catalog", PROVIDER / "aws-catalog.json", *inputs],
         input=b"".join(frames), stdout=subprocess.PIPE, timeout=20, check=True,
     )
     data = result.stdout
@@ -98,7 +99,7 @@ locals {
         return message
 
     try:
-        send("initialize", {"capabilities": {}}, 1)
+        send("initialize", {"capabilities": CAPABILITIES}, 1)
         assert receive()["id"] == 1
         send("initialized", {})
         previous = ""
@@ -151,6 +152,22 @@ def main(binary):
     assert warnings[0]["range"]["start"]["line"] == next(
         i for i, line in enumerate(source.splitlines()) if "1200" in line
     )
+    assert warnings[0]["data"]["certainty"] == "possible"
+    assert len(warnings[0]["data"]["id"]) == 24
+    concrete = exchange(binary, source, inputs=("--var-file", "sample.inputs"))
+    violations = [d for d in concrete if d["code"] == "TFCK-V007"]
+    assert len(violations) == 1 and violations[0]["severity"] == 1
+    violation = violations[0]
+    metadata = violation["data"]
+    assert metadata["certainty"] == "definite" and metadata["relocated"]
+    assert metadata["address"] == "aws_sqs_queue.this"
+    row = next(i for i, line in enumerate(source.splitlines()) if "delay_seconds" in line)
+    assert violation["range"]["start"]["line"] == row
+    original, projection = violation["relatedInformation"]
+    assert original["location"]["uri"] == EXAMPLE.with_name("sample.inputs").as_uri()
+    assert original["location"]["range"]["start"] == {"line": 2, "character": 21}
+    assert projection["location"]["uri"] == EXAMPLE.as_uri()
+    assert projection["location"]["range"]["start"]["line"] == 8
     corrected = source.replace("1200", "900")
     assert not any(d["code"] == "TFCK_RANGE" for d in exchange(binary, corrected))
     assert EXAMPLE.read_text(encoding="utf-8") == source

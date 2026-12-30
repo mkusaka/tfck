@@ -7,6 +7,8 @@ import json
 import pathlib
 import subprocess
 import tempfile
+import time
+import math
 import urllib.request
 
 PROJECTS = {
@@ -59,6 +61,15 @@ def run(args, repository, revision, stage):
     counts = collections.Counter(d["code"] for d in report["diagnostics"] or [])
     print(name, size, "bytes", report["errors"], "errors", report["deferred"],
           "deferred", dict(sorted(counts.items())))
+    if args.measure:
+        durations = []
+        for _ in range(30):
+            start = time.monotonic()
+            repeat = subprocess.run(result.args, capture_output=True, timeout=60, check=False)
+            durations.append((time.monotonic() - start) * 1000)
+            if (repeat.returncode,repeat.stdout) != (result.returncode,result.stdout):
+                raise SystemExit(f"{name}: inconsistent repeated diagnosis")
+        print(name, "30 cold processes, p95 ms", round(sorted(durations)[math.ceil(len(durations)*0.95)-1], 1))
     if args.mutate:
         detected = {(d["range"]["line"], d["code"]) for d in report["diagnostics"]
                     if d["range"]["file"] == "trial.tf" and d["severity"] == "error"}
@@ -76,6 +87,7 @@ if __name__ == "__main__":
     parser.add_argument("--sources", type=pathlib.Path, help="use existing source snapshots")
     parser.add_argument("--profile", choices=("compatible", "strict"), default="compatible")
     parser.add_argument("--mode", choices=("concrete", "symbolic"), default="symbolic")
+    parser.add_argument("--measure", action="store_true", help="check repeatability over 30 cold CLI processes")
     parser.add_argument("--mutate", action="store_true", help="inject two errors in temporary copies")
     parser.add_argument("--details", action="store_true")
     options = parser.parse_args()

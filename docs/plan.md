@@ -17,3 +17,34 @@ Goal: find configuration errors before planning, without state, credentials or b
 Use Go for the public HCL, cty and provider ecosystem. Keep the analysis graph independent from both the editor and the provider transport. Reimplement missing semantics from observable behavior and public specifications. Avoid Terraform internal packages. Treat provider execution as an explicit trust decision. Keep values out of the debug protocol.
 
 Build vertical slices across all stages first. Reassess the boundaries after integration. Record unsupported cases and failing gates before considering a release.
+
+## Integration record
+
+The first pass established all seven stages before the [architecture review](architecture.md). Subsequent passes addressed nullability, cross-file traces, protocol isolation, syntax reuse and performance. Keep separate evidence for each release gate.
+
+| Stage | Implemented evidence | Release boundary |
+| --- | --- | --- |
+| P0 | Go 1.27.5 build, Terraform 1.15.0 oracle and complete name inventory | Recheck every compatibility upgrade |
+| P1 | Symbolic and concrete CLI checks, strict profile and input diagnostics | See [nullability](nullability.md) and [rules](rules.md) |
+| P2 | Local modules, projections, schema and catalog checks, real local provider code over gRPC v5/v6 | External executable handshake still requires a socket-capable runner |
+| P3 | Native HCL, HCL JSON, installed modules, 119 names and aliases | See [function differences](../internal/builtin/README.md), including six deferrals and gzip wire differences |
+| P4 | [Report schema](diagnostics.schema.json), [debug schema](debug.schema.json), SARIF, exceptions, performance and trial scripts | Trace format can evolve. Coverage is scoped to enumerated checks |
+| P5 | Repeated Linux amd64 artifact builds, notices, checksums, smoke tests and [three public trials](trials.md) | [Candidate packaging](release.md) is separate from release approval |
+| P6 | Incremental index, cancellation, nullability hover, overlays, trace parity and [latency checks](../internal/lsp/README.md) | Native non-Linux execution and hosted CI remain independent gates |
+
+### Verification
+
+- Run `go test ./...`, `go vet ./...` and `go test -race -shuffle=on ./...` on a runner with a C compiler for the race detector. The CI workflow contains the bounded fuzz targets.
+- Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. [Proof scope and limitations](../internal/provider/README.md) describe four production predicates and eleven postconditions. Ten intentional mutations were detected.
+- Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
+- Run `bash scripts/performance.sh` on Linux. The 30-sample local run under Go 1.27.5 measured 650.3 ms cold CLI p95, 16.1 ms edit-to-hover p95, 90.4 ms full diagnostics p95 and 45.3 MiB peak RSS. Results are workload-specific.
+
+### Open gates
+
+At the time of this record the hosted workflows had been submitted without terminal job results. Do not infer a release from a queued workflow. The default plugin socket handshake could not run in the development environment. The separate pipe transport does not exercise plugin discovery. Only the Linux amd64 candidate was smoke-tested locally. Review project licensing and dependency notices before public binary redistribution.
+
+## Final checks and tuning
+
+All four bounded fuzz targets ran locally on Go 1.27.5. The first analyzer run spent nearly all its time minimizing inputs. Capping minimization at ten iterations enabled 2,736 executions in the next 20-second run. The CI analysis target now uses this cap. Separate runs exercised 14,804 base64 inputs, 5,698 provider constraint inputs and 33,432 Unicode position inputs. No crash was observed in these runs.
+
+The provider validation experiment used the actual local provider source over independent v5 and v6 gRPC processes. The standalone release and editor smoke tests demonstrate Linux amd64 operation. They do not substitute for the hosted plugin integration, cross-platform packaging or an approved release.

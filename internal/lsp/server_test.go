@@ -359,3 +359,20 @@ locals {
 		}
 	}
 }
+
+func TestNullableFlagConversions(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"false", "uses"}, {`"false"`, "uses"}, {`"0"`, "uses"},
+		{"true", "overrides"}, {`"true"`, "overrides"}, {`"1"`, "overrides"},
+	} {
+		source := "variable \"opt\" {\n type = number\n default = 42\n nullable = " + tc.raw + "\n}"
+		snap := newSnapshot().With(map[string]any{"main.tf": newDocument(source)})
+		m, err := loadModule(t.Context(), snap, []string{"main.tf"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail := m.metadata("var.opt"); !strings.Contains(detail, "explicit null "+tc.want+" the default") {
+			t.Errorf("nullable = %s: %s", tc.raw, detail)
+		}
+	}
+}

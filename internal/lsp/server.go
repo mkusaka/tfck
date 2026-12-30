@@ -160,7 +160,7 @@ func (w *workspace) commit() {
 	}
 	w.snap = w.snap.With(edits)
 }
-func (w *workspace) publish(ctx context.Context, s *stream, root string, analyze Analyzer) {
+func (w *workspace) publish(ctx context.Context, s *stream, root string, analyze Analyzer, related bool) {
 	files := make(map[string][]byte, len(w.docs))
 	for name, d := range w.docs {
 		files[name] = []byte(d.text)
@@ -168,12 +168,12 @@ func (w *workspace) publish(ctx context.Context, s *stream, root string, analyze
 	byFile := map[string][]object{}
 	if analyze != nil {
 		for _, di := range analyze(ctx, root, files) {
-			d := w.docs[di.File]
-			if d == nil {
-				continue
+			if ctx.Err() != nil {
+				return
 			}
-			severity := map[string]int{"warning": 2, "info": 3, "deferred": 3, "hint": 4}[di.Severity]
-			byFile[di.File] = append(byFile[di.File], object{"range": d.diagnostic(di), "severity": max(1, severity), "message": di.Message, "source": "tfck", "code": di.Code})
+			if name, item := w.render(root, di, related); item != nil {
+				byFile[name] = append(byFile[name], item)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(w.open)) {
@@ -221,6 +221,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 	workspaces := map[string]*workspace{}
 	shutdown := false
 	dynamicWatch := false
+	relatedInformation := false
 	schedule := func(w *workspace, root string, edit bool) {
 		w.commit()
 		if w.cancel != nil {
@@ -228,6 +229,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 		}
 		ctx, cancel := context.WithCancel(parent)
 		w.cancel = cancel
+		related := relatedInformation
 		copy := workspace{docs: maps.Clone(w.docs), open: maps.Clone(w.open)}
 		wg.Go(func() {
 			// Let interactive requests run before a full analysis. A short burst
@@ -242,7 +244,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			analysis.Lock()
 			defer analysis.Unlock()
 			if ctx.Err() == nil {
-				copy.publish(ctx, s, root, analyze)
+				copy.publish(ctx, s, root, analyze, related)
 			}
 		})
 	}
@@ -284,6 +286,9 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 		case "initialize":
 			var init struct {
 				Capabilities struct {
+					TextDocument struct {
+						PublishDiagnostics struct{ RelatedInformation bool }
+					}
 					Workspace struct {
 						DidChangeWatchedFiles struct{ DynamicRegistration bool }
 					}
@@ -291,6 +296,7 @@ func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze A
 			}
 			if json.Unmarshal(msg.Params, &init) == nil {
 				dynamicWatch = init.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
+				relatedInformation = init.Capabilities.TextDocument.PublishDiagnostics.RelatedInformation
 			}
 			s.send(object{"id": id, "result": capabilities()})
 			continue

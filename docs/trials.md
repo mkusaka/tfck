@@ -41,3 +41,15 @@ python3 scripts/trials.py --binary ./tfck --mutate
 To run offline, pass `--sources DIR` pointing to a directory of snapshots named after the upstream repositories. The recorded run used this option with files obtained from the pinned GitHub revisions. The script enumerates main, outputs, variables and versions files, the VPC flow logs file, and the five Google child module directories. It excludes examples and tests. The private service access child has no outputs file.
 
 The next coverage priority is cached provider schemas for these modules. They account for the largest category of deferred checks.
+
+## Repeated cold process checks
+
+Run `python3 scripts/trials.py --binary ./tfck --measure` to compare 30 additional cold CLI processes per snapshot with a reference invocation. The script checks exact stdout and status equality, including diagnostic ordering and IDs. Source retrieval is outside the timed region. A shared Linux amd64 development worker using Go 1.27.5 produced these nearest-rank p95 times in symbolic compatible mode.
+
+| Snapshot | CLI p95 | Identical reports |
+| --- | ---: | ---: |
+| AWS VPC | 891.6 ms | 30/30 |
+| AWS security group | 299.1 ms | 30/30 |
+| Google network | 377.2 ms | 30/30 |
+
+These timings include startup and local I/O. They exclude provider RPC and are sensitive to concurrent work. They are not cross-machine performance guarantees.

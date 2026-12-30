@@ -168,3 +168,32 @@ func BenchmarkAnalysis(b *testing.B) {
 		check(b, opt)
 	}
 }
+
+func TestChildInputOrigin(t *testing.T) {
+	o := snapshot(t, `variable "root" {type=object({config=object({seconds=number})})}
+module "inner" {
+ source="./inner"
+ input=var.root.config
+}`)
+	o.Concrete = true
+	o.Vars = []string{"case.inputs"}
+	if err := os.Mkdir(filepath.Join(o.Root, "inner"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	o.Files["inner/main.tf"] = []byte(`variable "input" {type=object({seconds=number})}
+resource "aws_sqs_queue" "this" {
+ delay_seconds=var.input.seconds
+}`)
+	if err := os.WriteFile(filepath.Join(o.Root, "case.inputs"), []byte("root={\n config={\n seconds=999\n }\n}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := provider.Load("../provider/testdata/aws-schema.json", "../provider/testdata/aws-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Provider = r
+	report := check(t, o)
+	if report.Errors != 1 || report.Diagnostics[0].Range.File != "case.inputs" || report.Diagnostics[0].Range.Line != 3 || len(report.Diagnostics[0].Related) != 2 {
+		t.Fatal(report.Diagnostics)
+	}
+}

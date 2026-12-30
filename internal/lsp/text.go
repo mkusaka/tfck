@@ -9,9 +9,12 @@ import (
 )
 
 type Diagnostic struct {
-	File, Code, Message, Severity    string
-	Start, End                       int // zero-based byte offsets, end exclusive
-	Line, Column, EndLine, EndColumn int // optional one-based character positions
+	ID, Certainty, Address, Provider, ProviderVersion string
+	Related                                           []Location
+	LinkInput                                         bool
+	File, Code, Message, Severity                     string
+	Start, End                                        int // zero-based byte offsets, end exclusive
+	Line, Column, EndLine, EndColumn                  int // optional one-based character positions
 }
 type position struct {
 	Line      int `json:"line"`

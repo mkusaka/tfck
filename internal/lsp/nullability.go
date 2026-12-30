@@ -6,6 +6,7 @@ import (
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // Retain declaration constraints separately. A converted cty object type
@@ -29,8 +30,11 @@ func variable(b *hclsyntax.Block, s *symbol) {
 	}
 	if attr := b.Body.Attributes["nullable"]; attr != nil {
 		v, ds := attr.Expr.Value(nil)
-		if !ds.HasErrors() && v.Type() == cty.Bool && v.IsKnown() && !v.IsNull() {
-			c.nullable = v.True()
+		if !ds.HasErrors() {
+			flag, err := convert.Convert(v, cty.Bool)
+			if err == nil && flag.IsKnown() && !flag.IsNull() {
+				c.nullable = flag.True()
+			}
 		}
 	}
 	if val := b.Body.Attributes["default"]; val != nil {

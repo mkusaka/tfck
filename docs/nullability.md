@@ -45,3 +45,5 @@ The compatibility job runs `python3 scripts/nullability.py` against Terraform 1.
 - try and can do not hide references to undeclared variables, locals or modules. A failed lookup of a dynamic map key is a different case.
 - An input flag must be constant and convertible to bool using Terraform conversion rules. A numeric zero and the string "0" have different behavior.
 - A known value from one concrete run is insufficient evidence to remove a guard from the interface. TFCK_NULL_USE is limited to direct symbolic variable traversals in strict mode. Nested expressions and unsupported control flow may remain unclassified.
+
+For a resolved single module instance, try and can checks follow a declared output even when the output value is null. They avoid assuming that a conditional or dynamically indexed module instance exists. Direct nested input assignments retain source locations across local module calls. A transformed expression with no proven input correspondence falls back to its assignment location.

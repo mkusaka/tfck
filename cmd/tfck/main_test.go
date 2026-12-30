@@ -82,3 +82,12 @@ func TestReviewedException(t *testing.T) {
 		}
 	}
 }
+
+func TestSubcommandHelp(t *testing.T) {
+	for _, cmd := range []string{"diagnose", "catalog", "debug", "lsp"} {
+		var out bytes.Buffer
+		if run([]string{cmd, "--help"}, &out, &out) != 0 || !strings.Contains(out.String(), "--offline") {
+			t.Fatal(cmd)
+		}
+	}
+}

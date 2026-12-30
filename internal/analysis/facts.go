@@ -123,6 +123,7 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 		}
 		root := tr.RootName()
 		var f facts
+		steps := tr[2:]
 		switch root {
 		case "var", "local":
 			d := m.items[root+"."+a.Name]
@@ -138,6 +139,23 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 				f.NonNull = f.NonNull || inner.NonNull
 				f.defaults = inner.defaults
 			}
+		case "module":
+			// A successfully evaluated, unexpanded module exports an object. Its
+			// declared output exists even when that output contains an unknown or null.
+			d := m.items["module."+a.Name]
+			if d == nil || d.block == nil || d.invalid || !d.done || len(steps) == 0 || !d.val.Type().IsObjectType() {
+				return unknown
+			}
+			attrs := attributes(d.block.Body)
+			if attrs["for_each"] != nil || attrs["count"] != nil {
+				return unknown
+			}
+			output, ok := steps[0].(hcl.TraverseAttr)
+			if !ok || !d.val.Type().HasAttribute(output.Name) {
+				return unknown
+			}
+			f = valueFacts(d.val.GetAttr(output.Name))
+			steps = steps[1:]
 		case "each", "count":
 			if ctx == nil {
 				return unknown
@@ -153,7 +171,7 @@ func (m *module) factsAt(e hcl.Expression, ctx *hcl.EvalContext, depth int) fact
 		default:
 			return unknown
 		}
-		for _, step := range tr[2:] {
+		for _, step := range steps {
 			if !f.NonNull {
 				return unknown
 			}

@@ -58,3 +58,11 @@ The provider-free checks in `internal/analysis/fallback_compat_test.go` record o
 | `lookup({a=null}, "a", "missing")` | null |
 
 The oracle also accepts `nullable` written as a convertible constant string. With an explicit null from a variable file, `"false"` and `"0"` select the declared default, while `"true"` and `"1"` retain the null. The unquoted numbers 0 and 1, uppercase `"FALSE"`, trailing whitespace and a null flag fail validation. Use native booleans for clarity.
+
+## Module call sites
+
+A successfully analyzed single module call exports its declared outputs as attributes. For a declared output named `owner`, a caller's `try(module.worker.owner, "unknown")` returns the output even when the value is null. Likewise, `can(module.worker.owner)` cannot distinguish a null output from a populated one. These warnings refer to the caller. Warnings for fallback logic in the child still refer to its own expressions.
+
+The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
+
+Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.

@@ -15,9 +15,15 @@ Editor requests support hover, completion, document symbols, definitions, refere
 | Navigation and rename | Direct declaration and traversal references within a module, collision checks, workspace edits | Dynamic keys, external consumers, JSON references and state addresses are excluded. Review edits before applying |
 | Fallback diagnostics | CLI rules for `try`, `can`, `coalesce`, and nullable inputs run on every settled revision | The short hover description covers declared inputs. It does not reproduce every checker proof or print default values |
 | Cancellation | Requests accept `$/cancelRequest`. Superseded diagnostics are canceled and checked before publication | Cancellation is cooperative. A parse or builtin call already running may finish first |
-| Output | Editor diagnostics include a code, message, severity, version and range. Deferred checks appear as information | Use CLI JSON for stable IDs, certainty and related ranges. Diagnostics are published only for open files |
+| Output | Each diagnostic has a code, message, severity and range. The data field carries the stable ID, certainty and any applicable address and provider metadata | Deferred checks appear as information. Diagnostics without an open primary or related range remain available through the CLI |
 
 The end-to-end editor check changes `nullable` from true to false and back in one process. It compares each diagnostic set with a fresh process and verifies that a `try` fallback for an optional attribute becomes unreachable only while the parent is non-nullable.
+
+### Related diagnostic locations
+
+When the original diagnostic falls on an unopened file, tfck anchors it to the first related range in an open module file. The diagnostic keeps its CLI ID and carries `data.relocated = true`. For clients supporting related information, the first link points back to the original input when its source is available under the module root. Further links identify the related expressions. Explicit input files outside the module and symlinked inputs do not receive file links. Related locations use the same UTF-16 conversion as the main range.
+
+For example, with the queue schema, catalog and `--var-file sample.inputs`, a delay beyond the allowed range is shown on the resource assignment. The editor links back to the failing input and the local projection. The server reads the input file from disk. It does not track unsaved input edits.
 
 ## Architecture review
 
@@ -31,6 +37,19 @@ Run `bash scripts/performance.sh` on Linux. The synthetic module has 100 files o
 
 Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process costs. The test suite compares edited and fresh completion results, checks cancellation, exercises cross-file edits, and verifies Unicode position round trips.
 
+## Go 1.27.5 verification
+
+The final Linux amd64 development run used two Go workers and 30 samples per measurement on 10,000 synthetic declarations. The full diagnostics timing includes the edit debounce. The run passed the scripted performance checks.
+
+| Measurement | Observed |
+| --- | ---: |
+| Cold CLI p95 | 650.3 ms |
+| Edit to hover p95 | 16.1 ms |
+| Edit to full diagnostics p95 | 90.4 ms |
+| Peak child RSS | 45.3 MiB |
+
+The measurements below document earlier experiments. Host load and toolchain changes affect these results.
+
 ## Development measurements
 
 On a shared Linux amd64 worker with Go 1.25.6, an initial single-worker run reached 3355 ms cold p95 and 164 ms edit-to-hover p95. The server now caches the aggregate symbol table for a source revision, reuses immutable builtin functions, and waits 30 ms before analyzing edits so a burst of typing can cancel older work.
@@ -39,7 +58,7 @@ A second 30-sample run with two Go workers measured 2255 ms cold p95, 32 ms edit
 
 A separate one-worker in-process benchmark with 100 files measured 142 microseconds per edit. Verified query hits allocated zero bytes and took about 79 ns per lookup.
 
-The subsequent syntax-cache run exposed a remaining cost in rebuilding a whole-module declaration map on each edit. File indexes now retain their own declaration maps. The module query links these immutable indexes, and an individual hover looks up only the requested names. With two workers, the next 30-sample run measured 1051 ms cold p95, 23.8 ms edit-to-hover p95, 208 ms full diagnostics p95 and 43 MiB peak RSS. The full diagnostics path still exceeds 100 ms on this host.
+The subsequent syntax-cache run exposed a remaining cost in rebuilding a whole-module declaration map on each edit. File indexes now retain their own declaration maps. The module query links these immutable indexes, and an individual hover looks up only the requested names. With two workers, the next 30-sample run measured 1051 ms cold p95, 23.8 ms edit-to-hover p95, 208 ms full diagnostics p95 and 43 MiB peak RSS. That run exceeded 100 ms for full diagnostics.
 
 ## Nulls, optional attributes and fallback diagnostics
 
