@@ -1,0 +1,509 @@
+package lsp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+)
+
+type object = map[string]any
+type params struct {
+	TextDocument struct {
+		URI     string
+		Text    string
+		Version int
+	}
+	Changes        []struct{ URI string }
+	ContentChanges []change
+	Position       position
+	NewName        string
+	Context        struct{ IncludeDeclaration bool }
+}
+type message struct {
+	Method string
+	ID     json.RawMessage
+	Params json.RawMessage
+}
+
+var invalid = errors.New("invalid LSP frame")
+
+func readFrame(r *bufio.Reader) ([]byte, error) {
+	size := -1
+	for i := 0; i < 32; i++ {
+		raw, prefix, e := r.ReadLine()
+		if e != nil {
+			return nil, e
+		}
+		if prefix {
+			return nil, invalid
+		}
+		if len(raw) == 0 {
+			if size < 0 || size > 32<<20 {
+				return nil, invalid
+			}
+			b := make([]byte, size)
+			_, e = io.ReadFull(r, b)
+			return b, e
+		}
+		k, v, _ := strings.Cut(string(raw), ":")
+		if strings.EqualFold(k, "content-length") {
+			if size != -1 {
+				return nil, invalid
+			}
+			size, e = strconv.Atoi(strings.TrimSpace(v))
+			if e != nil {
+				return nil, invalid
+			}
+		}
+	}
+	return nil, invalid
+}
+
+type stream struct {
+	mu  sync.Mutex
+	w   io.Writer
+	err error
+}
+
+func (s *stream) send(v object) {
+	s.sendContext(context.Background(), v)
+}
+func (s *stream) sendContext(ctx context.Context, v object) {
+	v["jsonrpc"] = "2.0"
+	b, e := json.Marshal(v)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil || ctx.Err() != nil {
+		return
+	}
+	if e != nil {
+		s.err = e
+		return
+	}
+	_, s.err = fmt.Fprintf(s.w, "Content-Length: %d\r\n\r\n%s", len(b), b)
+}
+func (s *stream) fail(id json.RawMessage, code int, msg string) {
+	s.send(object{"id": id, "error": object{"code": code, "message": msg}})
+}
+func filePath(uri string) string {
+	u, e := url.Parse(uri)
+	if e != nil || u.Scheme != "file" || u.Host != "" && u.Host != "localhost" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	path := u.Path
+	if runtime.GOOS == "windows" {
+		path = strings.TrimPrefix(path, "/")
+	}
+	path = filepath.FromSlash(path)
+	if !filepath.IsAbs(path) || filepath.Ext(path) != ".tf" {
+		return ""
+	}
+	return filepath.Clean(path)
+}
+func fileURI(path string) string {
+	path = filepath.ToSlash(path)
+	if runtime.GOOS == "windows" {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
+}
+
+type buffer struct {
+	uri     string
+	version int
+}
+type workspace struct {
+	snap   *snapshot
+	docs   map[string]*document
+	open   map[string]buffer
+	cancel context.CancelFunc
+}
+
+func (w *workspace) refresh(root string) {
+	docs := make(map[string]*document)
+	for name := range w.open {
+		docs[name] = w.docs[name]
+	}
+	items, _ := os.ReadDir(root)
+	for _, item := range items {
+		name := item.Name()
+		if _, ok := w.open[name]; ok || !item.Type().IsRegular() || !strings.HasSuffix(name, ".tf") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if b, e := os.ReadFile(filepath.Join(root, name)); e == nil {
+			docs[name] = newDocument(string(b))
+		}
+	}
+	w.docs = docs
+	// Drop cached files removed on disk at a refresh boundary.
+	w.snap = newSnapshot()
+}
+func (w *workspace) commit() {
+	edits := make(map[string]any, len(w.docs))
+	for name, d := range w.docs {
+		edits[name] = d
+	}
+	w.snap = w.snap.With(edits)
+}
+func (w *workspace) publish(ctx context.Context, s *stream, root string, analyze Analyzer) {
+	files := make(map[string][]byte, len(w.docs))
+	for name, d := range w.docs {
+		files[name] = []byte(d.text)
+	}
+	byFile := map[string][]object{}
+	if analyze != nil {
+		for _, di := range analyze(ctx, root, files) {
+			d := w.docs[di.File]
+			if d == nil {
+				continue
+			}
+			severity := map[string]int{"warning": 2, "info": 3, "deferred": 3, "hint": 4}[di.Severity]
+			byFile[di.File] = append(byFile[di.File], object{"range": d.diagnostic(di), "severity": max(1, severity), "message": di.Message, "source": "tfck", "code": di.Code})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(w.open)) {
+		if ctx.Err() != nil {
+			return
+		}
+		b := w.open[name]
+		s.sendContext(ctx, object{"method": "textDocument/publishDiagnostics", "params": object{"uri": b.uri, "version": b.version, "diagnostics": append([]object{}, byFile[name]...)}})
+	}
+}
+func capabilities() object {
+	return object{"capabilities": object{
+		"positionEncoding": "utf-16",
+		"textDocumentSync": object{"openClose": true, "change": 2, "save": true},
+		"hoverProvider":    true, "definitionProvider": true, "referencesProvider": true,
+		"documentSymbolProvider": true, "renameProvider": object{"prepareProvider": true},
+		"completionProvider": object{"triggerCharacters": []string{"."}},
+	}}
+}
+
+// Serve accepts LSP over Content-Length framed JSON-RPC. The analyzer runs
+// serially and receives one module's complete source overlay per revision.
+func Serve(in io.Reader, out io.Writer, analyze func(string, map[string][]byte) []Diagnostic) error {
+	return ServeContext(context.Background(), in, out, func(_ context.Context, root string, files map[string][]byte) []Diagnostic {
+		if analyze == nil {
+			return nil
+		}
+		return analyze(root, files)
+	})
+}
+
+// Analyzer reports diagnostics for one complete immutable module overlay.
+type Analyzer func(context.Context, string, map[string][]byte) []Diagnostic
+
+// ServeContext cancels the analyzer when an edit supersedes its inputs.
+// Closing the transport unblocks a pending read.
+func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer) error {
+	parent, finish := context.WithCancel(parent)
+	defer finish()
+	s := &stream{w: out}
+	r := bufio.NewReader(in)
+	var wg sync.WaitGroup
+	var mu, analysis sync.Mutex
+	active := map[string]context.CancelFunc{}
+	workspaces := map[string]*workspace{}
+	shutdown := false
+	dynamicWatch := false
+	schedule := func(w *workspace, root string) {
+		w.commit()
+		if w.cancel != nil {
+			w.cancel()
+		}
+		ctx, cancel := context.WithCancel(parent)
+		w.cancel = cancel
+		copy := workspace{docs: maps.Clone(w.docs), open: maps.Clone(w.open)}
+		wg.Go(func() {
+			analysis.Lock()
+			defer analysis.Unlock()
+			if ctx.Err() == nil {
+				copy.publish(ctx, s, root, analyze)
+			}
+		})
+	}
+	defer wg.Wait()
+	for {
+		frame, e := readFrame(r)
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return e
+		}
+		var msg message
+		if json.Unmarshal(frame, &msg) != nil {
+			s.fail(nil, -32700, "Invalid JSON")
+			continue
+		}
+		id := msg.ID
+		switch msg.Method {
+		case "exit":
+			wg.Wait()
+			return s.err
+		case "shutdown":
+			shutdown = true
+			s.send(object{"id": id, "result": nil})
+			continue
+		case "":
+			continue // client response to capability registration
+		case "initialized":
+			if dynamicWatch {
+				watcher := object{"globPattern": "**/*.tf", "kind": 7}
+				registration := object{"id": "tfck-watch", "method": "workspace/didChangeWatchedFiles", "registerOptions": object{"watchers": []object{watcher}}}
+				s.send(object{"id": "tfck-register", "method": "client/registerCapability", "params": object{"registrations": []object{registration}}})
+			}
+			continue
+		case "initialize":
+			var init struct {
+				Capabilities struct {
+					Workspace struct {
+						DidChangeWatchedFiles struct{ DynamicRegistration bool }
+					}
+				}
+			}
+			if json.Unmarshal(msg.Params, &init) == nil {
+				dynamicWatch = init.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
+			}
+			s.send(object{"id": id, "result": capabilities()})
+			continue
+		case "$/cancelRequest":
+			var p struct{ ID json.RawMessage }
+			if json.Unmarshal(msg.Params, &p) == nil {
+				mu.Lock()
+				if stop := active[string(p.ID)]; stop != nil {
+					stop()
+				}
+				mu.Unlock()
+			}
+			continue
+		}
+
+		if shutdown {
+			if id != nil {
+				s.fail(id, -32600, "Server shut down")
+			}
+			continue
+		}
+		var p params
+		if json.Unmarshal(msg.Params, &p) != nil {
+			if id != nil {
+				s.fail(id, -32602, "Invalid parameters")
+			}
+			continue
+		}
+		if msg.Method == "workspace/didChangeWatchedFiles" {
+			dirs := map[string]bool{}
+			for _, c := range p.Changes {
+				if path := filePath(c.URI); path != "" {
+					dirs[filepath.Dir(path)] = true
+				}
+			}
+			for dir := range dirs {
+				if w := workspaces[dir]; w != nil {
+					w.refresh(dir)
+					schedule(w, dir)
+				}
+			}
+			continue
+		}
+		path := filePath(p.TextDocument.URI)
+		if path == "" {
+			if id != nil {
+				s.fail(id, -32601, "Unsupported method or document")
+			}
+			continue
+		}
+		root, name := filepath.Dir(path), filepath.Base(path)
+		w := workspaces[root]
+		if id == nil {
+			switch msg.Method {
+			case "textDocument/didOpen":
+				if w == nil {
+					w = &workspace{docs: map[string]*document{}, open: map[string]buffer{}}
+					workspaces[root] = w
+				}
+				w.docs[name] = newDocument(p.TextDocument.Text)
+				w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
+				w.refresh(root)
+			case "textDocument/didChange":
+				if w == nil || w.open[name].uri == "" || p.TextDocument.Version <= w.open[name].version {
+					continue
+				}
+				edited, ok := w.docs[name].apply(p.ContentChanges)
+				if !ok {
+					continue
+				}
+				w.docs[name] = edited
+				w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
+			case "textDocument/didSave":
+				if w == nil {
+					continue
+				}
+				w.refresh(root)
+			case "textDocument/didClose":
+				if w == nil {
+					continue
+				}
+				if w.cancel != nil {
+					w.cancel()
+				}
+				delete(w.open, name)
+				s.send(object{"method": "textDocument/publishDiagnostics", "params": object{"uri": p.TextDocument.URI, "diagnostics": []object{}}})
+				if len(w.open) == 0 {
+					delete(workspaces, root)
+					continue
+				}
+				w.refresh(root)
+			default:
+				continue
+			}
+			schedule(w, root)
+			continue
+		}
+		if w == nil || w.docs[name] == nil {
+			s.fail(id, -32602, "Document is not open")
+			continue
+		}
+		snap, names := w.snap, slices.Sorted(maps.Keys(w.docs))
+		open := maps.Clone(w.open)
+		ctx, stop := context.WithCancel(parent)
+		mu.Lock()
+		if active[string(id)] != nil {
+			mu.Unlock()
+			stop()
+			s.fail(id, -32600, "Duplicate request ID")
+			continue
+		}
+		active[string(id)] = stop
+		mu.Unlock()
+		wg.Go(func() {
+			defer func() { mu.Lock(); delete(active, string(id)); mu.Unlock(); stop() }()
+			m, err := loadModule(ctx, snap, names)
+			var result any
+			var code int
+			if err == nil {
+				result, code = m.request(msg.Method, root, name, open, p)
+			}
+			if ctx.Err() != nil {
+				s.fail(id, -32800, "Request cancelled")
+				return
+			}
+			if code != 0 {
+				s.fail(id, code, "Unsupported request or invalid parameters")
+				return
+			}
+			s.send(object{"id": id, "result": result})
+		})
+	}
+	wg.Wait()
+	return s.err
+}
+
+func (m *module) request(method, root, name string, open map[string]buffer, p params) (any, int) {
+	idx := m.files[name]
+	if method == "textDocument/documentSymbol" {
+		result := []object{}
+		for _, s := range idx.symbols {
+			if s.decl {
+				r := idx.extent(s.start, s.end)
+				result = append(result, object{"name": s.name, "range": r, "selectionRange": r, "kind": 13})
+			}
+		}
+		return result, 0
+	}
+	pos, ok := idx.offset(p.Position, true)
+	if !ok {
+		return nil, -32602
+	}
+	switch method {
+	case "textDocument/completion":
+		return m.completion(idx, pos), 0
+	case "textDocument/definition", "textDocument/references", "textDocument/rename", "textDocument/prepareRename", "textDocument/hover":
+	default:
+		return nil, -32601
+	}
+	var target symbol
+	for _, s := range idx.symbols {
+		if s.start <= pos && pos <= s.end {
+			target = s
+			break
+		}
+	}
+	if method == "textDocument/hover" {
+		a := len(strings.TrimRightFunc(idx.text[:pos], func(c rune) bool { return !separator(c) }))
+		b := pos + len(idx.text[pos:]) - len(strings.TrimLeftFunc(idx.text[pos:], func(c rune) bool { return !separator(c) }))
+		path := idx.text[a:b]
+		if target.decl {
+			path = target.name
+			a = target.start
+			b = target.end
+		}
+		if target.name == "" && (!strings.HasPrefix(path, "each.") && !strings.HasPrefix(path, "local.") && !strings.HasPrefix(path, "var.")) {
+			return nil, 0
+		}
+		if target.decl && target.expr != nil || strings.HasPrefix(path, "local.") || strings.HasPrefix(path, "var.") || strings.HasPrefix(path, "each.") {
+			t := m.describe(idx, pos, path)
+			return object{"range": idx.extent(a, b), "contents": object{"kind": "plaintext", "value": path + " : " + t.FriendlyName()}}, 0
+		}
+		return nil, 0
+	}
+	if target.name == "" {
+		return nil, 0
+	}
+	if _, ok := m.declarations[target.name]; !ok {
+		return nil, 0
+	}
+	if method == "textDocument/prepareRename" {
+		return idx.extent(target.start, target.end), 0
+	}
+	if method == "textDocument/rename" {
+		next := target.name[:strings.LastIndexByte(target.name, '.')+1] + p.NewName
+		if _, exists := m.declarations[next]; !hclsyntax.ValidIdentifier(p.NewName) || exists && next != target.name {
+			return nil, -32602
+		}
+	}
+	locations := []object{}
+	edits := map[string][]object{}
+	for _, n := range m.names {
+		uri := open[n].uri
+		if uri == "" {
+			uri = fileURI(filepath.Join(root, n))
+		}
+		for _, s := range m.files[n].symbols {
+			if s.name != target.name {
+				continue
+			}
+			if method == "textDocument/definition" && !s.decl || method == "textDocument/references" && s.decl && !p.Context.IncludeDeclaration {
+				continue
+			}
+			r := m.files[n].extent(s.start, s.end)
+			if method == "textDocument/rename" {
+				edits[uri] = append(edits[uri], object{"range": r, "newText": p.NewName})
+			} else {
+				locations = append(locations, object{"uri": uri, "range": r})
+			}
+		}
+	}
+	if method == "textDocument/rename" {
+		return object{"changes": edits}, 0
+	}
+	return locations, 0
+}
