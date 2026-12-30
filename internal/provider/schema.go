@@ -107,6 +107,25 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 			}
 		}
 	}
+	for name, attrs := range map[string]map[string]*tfjson.SchemaAttribute{
+		"terraform_data": {
+			"id":               {AttributeType: cty.String, Computed: true},
+			"input":            {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"output":           {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"triggers_replace": {AttributeType: cty.DynamicPseudoType, Optional: true},
+		},
+		"data.terraform_remote_state": {
+			"backend":   {AttributeType: cty.String, Required: true},
+			"config":    {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"defaults":  {AttributeType: cty.DynamicPseudoType, Optional: true},
+			"outputs":   {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"workspace": {AttributeType: cty.String, Optional: true},
+		},
+	} {
+		if r.types[name] == nil {
+			r.types[name], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
+		}
+	}
 	if catalogPath != "" {
 		if err := r.loadCatalog(catalogPath); err != nil {
 			return nil, err
