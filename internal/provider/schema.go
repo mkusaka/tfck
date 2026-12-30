@@ -27,6 +27,7 @@ type Registry struct {
 type Diagnostic struct {
 	Code, Severity, Attribute, Message string
 	Details
+	topLevel bool
 }
 
 type block struct {
@@ -34,7 +35,7 @@ type block struct {
 	sensitive bool
 	required  []string
 	ty        cty.Type
-	rpc       *connection
+	rpc       func(context.Context, string, cty.Value, cty.Type) []Diagnostic
 }
 
 type field struct {
@@ -189,10 +190,7 @@ func (r *Registry) Type(resource string) cty.Type {
 func (r *Registry) Validate(ctx context.Context, resource string, attrs map[string]cty.Value) []Diagnostic {
 	var ds diagnostics
 	if b := r.types[resource]; b != nil {
-		config := b.normalize("", attrs, &ds, b.rpc != nil)
-		if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
-			ds = append(ds, b.rpc.validate(ctx, resource, config, b.ty)...)
-		}
+		ds = b.validate(ctx, resource, attrs)
 	}
 	if reason := r.blocked[resource]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
@@ -205,7 +203,31 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 	slices.SortFunc(ds, func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.Code, b.Code), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Message, b.Message))
 	})
-	return slices.Compact(ds)
+	// Keep exact-path evidence when collapsing identical redacted diagnostics.
+	n := 0
+	for _, d := range ds {
+		if n > 0 {
+			prev := &ds[n-1]
+			same := *prev
+			same.topLevel = d.topLevel
+			if same == d {
+				prev.topLevel = prev.topLevel || d.topLevel
+				continue
+			}
+		}
+		ds[n] = d
+		n++
+	}
+	return ds[:n]
+}
+
+func (b *block) validate(ctx context.Context, resource string, attrs map[string]cty.Value) diagnostics {
+	var ds diagnostics
+	config := b.normalize("", attrs, &ds, b.rpc != nil)
+	if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
+		ds = append(ds, b.rpc(ctx, resource, config, b.ty)...)
+	}
+	return ds
 }
 
 type diagnostics []Diagnostic
