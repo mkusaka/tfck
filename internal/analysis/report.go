@@ -22,6 +22,7 @@ import (
 type Options struct {
 	Cache            *SyntaxCache
 	Trace            bool
+	FixSources       bool
 	Root             string
 	Files            map[string][]byte
 	Vars             []string
@@ -48,6 +49,7 @@ type Diagnostic struct {
 	Related         []Location `json:"related,omitempty"`
 	ID              string     `json:"id"`
 	provider.Details
+	IdentityConversion bool `json:"-"`
 }
 type Node struct {
 	Kind     string `json:"kind"`
@@ -64,13 +66,14 @@ type Node struct {
 	Range        Location `json:"range"`
 }
 type Report struct {
-	Suppressed  []string     `json:"suppressed,omitempty"`
-	Version     string       `json:"schema_version"`
-	Diagnostics []Diagnostic `json:"diagnostics"`
-	Deferred    int          `json:"deferred"`
-	Errors      int          `json:"errors"`
-	Nodes       []Node       `json:"-"`
-	Answer      *Node        `json:"-"`
+	Suppressed  []string          `json:"suppressed,omitempty"`
+	Version     string            `json:"schema_version"`
+	Diagnostics []Diagnostic      `json:"diagnostics"`
+	Deferred    int               `json:"deferred"`
+	Errors      int               `json:"errors"`
+	Nodes       []Node            `json:"-"`
+	Answer      *Node             `json:"-"`
+	Sources     map[string][]byte `json:"-"`
 }
 type session struct {
 	ruleSource string
@@ -141,7 +144,7 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 
 // addDetails keeps details out of the ID. A waiver then survives a changed
 // input value, and an ID never encodes one.
-func (s *session) addDetails(details provider.Details, code, level, msg string, r hcl.Range, related ...hcl.Range) {
+func (s *session) addDetails(details provider.Details, code, level, msg string, r hcl.Range, related ...hcl.Range) *Diagnostic {
 	certainty := "definite"
 	if level == "deferred" {
 		certainty = "unknown"
@@ -161,7 +164,7 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 	raw, _ := json.Marshal(d)
 	id := fmt.Sprintf("%x", sha256.Sum256(raw))[:24]
 	if s.seen[id] {
-		return
+		return nil
 	}
 	s.seen[id] = true
 	d.ID = id
@@ -173,6 +176,7 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 		s.report.Errors++
 	}
 	s.report.Diagnostics = append(s.report.Diagnostics, d)
+	return &s.report.Diagnostics[len(s.report.Diagnostics)-1]
 }
 func (s *session) diags(ds hcl.Diagnostics) {
 	for _, d := range ds {
@@ -217,6 +221,9 @@ func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Nod
 	return Node{Kind: "declaration", Nullability: status, Address: safeAddress(addr), Type: t, Known: u.IsWhollyKnown(), Sensitive: len(marks) > 0, Dependencies: deps, Range: s.loc(r)}
 }
 func (s *session) finish() Report {
+	if s.FixSources {
+		s.report.Sources = s.sources
+	}
 	slices.SortFunc(s.report.Diagnostics, func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Range.File, b.Range.File), cmp.Compare(a.Range.Line, b.Range.Line), cmp.Compare(a.Range.Column, b.Range.Column), cmp.Compare(a.ID, b.ID))
 	})

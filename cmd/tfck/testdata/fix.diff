@@ -1,0 +1,6 @@
+--- a/main.tf
++++ b/main.tf
+@@ -1,2 +1,2 @@
+ locals { item = { name = 1 } }
+-output "result" { value = ["😀", local.item.nmae, local.itme.name] }
++output "result" { value = ["😀", local.item.name, local.item.name] }

@@ -1,0 +1,332 @@
+package fix
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/mkusaka/tfck/internal/analysis"
+)
+
+type Edit struct {
+	File  string `json:"file"`
+	Range struct {
+		Line      int `json:"line"`
+		Column    int `json:"column"`
+		EndLine   int `json:"end_line"`
+		EndColumn int `json:"end_column"`
+	} `json:"range"`
+	Replacement string `json:"replacement"`
+	ID          string `json:"diagnostic_id"`
+	Code        string `json:"code"`
+	Safety      string `json:"safety"`
+}
+
+type finding struct {
+	diagnostic analysis.Diagnostic
+	site       Span
+	changes    []change // one logical repair may need several indivisible splices
+}
+
+type repair struct {
+	file, safety string
+	changes      []change
+	findings     []finding
+}
+
+type Result struct {
+	Edits    []Edit
+	original map[string][]byte
+	changes  map[string][]change
+}
+
+// Plan only returns edits in the original snapshot, never in intermediate overlays.
+func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map[string]string, stderr io.Writer) (Result, error) {
+	const rounds = 3
+	opt.FixSources = true
+	if opt.Cache == nil {
+		opt.Cache = new(analysis.SyntaxCache)
+	}
+	baseline, err := analysis.Analyze(ctx, opt)
+	result := Result{Edits: []Edit{}, original: baseline.Sources, changes: map[string][]change{}}
+	if err != nil {
+		return result, err
+	}
+	// Explicit inputs may use arbitrary extensions, even .tf. They must not
+	// become edit targets, nor shadow a config snapshot via a shared basename.
+	inputs := map[string]bool{}
+	for _, path := range opt.Vars {
+		inputs[filepath.Base(path)] = true
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(opt.Root, path)
+		}
+		root, _ := filepath.Abs(opt.Root)
+		abs, _ := filepath.Abs(path)
+		if rel, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(rel) {
+			inputs[filepath.ToSlash(rel)] = true
+		}
+	}
+	opt.Files = maps.Clone(opt.Files)
+	if opt.Files == nil {
+		opt.Files = map[string][]byte{}
+	}
+	for name, b := range baseline.Sources {
+		if configPath(name) && !inputs[name] {
+			opt.Files[filepath.FromSlash(name)] = b
+		}
+	}
+	var accepted []repair
+	for range rounds {
+		candidates, err := collect(ctx, baseline, unsafe, inputs, suppressed)
+		if err != nil {
+			return result, err
+		}
+		candidates = withoutConflicts(candidates, stderr)
+		original := map[*repair][]change{}
+		matches := map[string]bool{}
+		ready := candidates[:0]
+		for _, r := range candidates {
+			if _, ok := matches[r.file]; !ok {
+				matches[r.file] = bytes.Equal(baseline.Sources[r.file], apply(result.original[r.file], result.changes[r.file]))
+			}
+			for _, c := range r.changes {
+				s, ok := project(c.Span, result.changes[r.file], true)
+				if !ok {
+					break
+				}
+				c.Span = s
+				original[r] = append(original[r], c)
+			}
+			if len(original[r]) != len(r.changes) || !matches[r.file] {
+				note(stderr, r, "overlaps an earlier edit or source changed")
+				continue
+			}
+			ready = append(ready, r)
+		}
+		if len(ready) == 0 {
+			break
+		}
+		kept, after, overlays, err := verify(ctx, opt, baseline, ready, stderr)
+		if err != nil {
+			return result, err
+		}
+		if len(kept) == 0 {
+			break
+		}
+		for _, r := range kept {
+			result.changes[r.file] = append(result.changes[r.file], original[r]...)
+			accepted = append(accepted, repair{r.file, r.safety, original[r], r.findings})
+		}
+		for _, edits := range result.changes {
+			sortChanges(edits)
+		}
+		opt.Files, baseline = overlays, after
+	}
+	indexes := map[string]lineIndex{}
+	for _, r := range accepted {
+		index, ok := indexes[r.file]
+		if !ok {
+			index = positions(result.original[r.file])
+			indexes[r.file] = index
+		}
+		for _, c := range r.changes {
+			d := r.findings[0].diagnostic
+			e := Edit{File: r.file, Replacement: c.text, ID: d.ID, Code: d.Code, Safety: r.safety}
+			e.Range.Line, e.Range.Column = index.position(c.Start)
+			e.Range.EndLine, e.Range.EndColumn = index.position(c.End)
+			result.Edits = append(result.Edits, e)
+		}
+	}
+	slices.SortStableFunc(result.Edits, func(a, b Edit) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Range.Line, b.Range.Line), cmp.Compare(a.Range.Column, b.Range.Column))
+	})
+	return result, ctx.Err()
+}
+
+func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, suppressed map[string]string) ([]*repair, error) {
+	byFile := map[string][]analysis.Diagnostic{}
+	for _, d := range report.Diagnostics {
+		file := evaluatedSite(d).File
+		if configPath(file) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
+			byFile[file] = append(byFile[file], d)
+		}
+	}
+	if len(byFile) == 0 {
+		return nil, nil
+	}
+	local := map[string]bool{".": true}
+	for file := range byFile {
+		if strings.ContainsRune(file, '/') {
+			local = localDirs(ctx, report.Sources, inputs)
+			break
+		}
+	}
+	var repairs []*repair
+	for _, name := range slices.Sorted(maps.Keys(byFile)) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !local[filepath.Dir(filepath.FromSlash(name))] {
+			continue
+		}
+		src := parse(name, string(report.Sources[name]))
+		index := positions(report.Sources[name])
+		var names []NameRequest
+		var safe, risky []finding
+		for _, d := range byFile[name] {
+			s, ok := index.span(evaluatedSite(d))
+			if !ok || s.Start >= s.End {
+				continue
+			}
+			f := finding{diagnostic: d, site: s}
+			if safeName(d) {
+				safe = append(safe, f)
+				names = append(names, NameRequest{s, d.Code, d.Suggestion, d.RequestedName})
+			} else {
+				risky = append(risky, f)
+			}
+		}
+		for i, c := range src.names(ctx, names) {
+			if c.Start < c.End {
+				safe[i].changes = []change{c}
+			}
+		}
+		src.unsafe(ctx, risky)
+		starts := map[int][]*repair{}
+		for _, f := range append(safe, risky...) {
+			if len(f.changes) == 0 {
+				continue
+			}
+			sortChanges(f.changes)
+			at := f.changes[0].Start
+			if i := slices.IndexFunc(starts[at], func(r *repair) bool { return slices.Equal(r.changes, f.changes) }); i >= 0 {
+				r := starts[at][i]
+				r.findings = append(r.findings, f)
+				continue
+			}
+			safety := "safe"
+			if !safeName(f.diagnostic) {
+				safety = "unsafe"
+			}
+			r := &repair{name, safety, f.changes, []finding{f}}
+			repairs = append(repairs, r)
+			starts[at] = append(starts[at], r)
+		}
+	}
+	return repairs, nil
+}
+
+func evaluatedSite(d analysis.Diagnostic) analysis.Location {
+	if d.Code == "TFCK-V001" && len(d.Related) > 0 {
+		return d.Related[0] // Actual assignment, not the value's traced origin.
+	}
+	return d.Range
+}
+
+func safeName(d analysis.Diagnostic) bool {
+	if d.Suggestion == "" || d.AmbiguousSuggestion {
+		return false
+	}
+	switch d.Code {
+	case "TFCK_HIDDEN_ATTRIBUTE", "TFCK_EXTRA":
+		return true
+	case "TFCK_EXPRESSION", "TFCK_REFERENCE", "TFCK-V001":
+		return d.Severity == "error"
+	}
+	return false
+}
+
+func note(stderr io.Writer, r *repair, reason string) {
+	d := r.findings[0].diagnostic
+	fmt.Fprintf(stderr, "%s:%d:%d [%s] skipped fix: %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Code, reason)
+}
+
+func withoutConflicts(candidates []*repair, stderr io.Writer) []*repair {
+	slices.SortStableFunc(candidates, func(a, b *repair) int {
+		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.changes[0].Start, b.changes[0].Start))
+	})
+	conflict := make([]bool, len(candidates))
+	for i, a := range candidates {
+		for j := i + 1; j < len(candidates); j++ {
+			b := candidates[j]
+			if a.file != b.file || b.changes[0].Start > a.changes[len(a.changes)-1].End {
+				break
+			}
+			for _, x := range a.changes {
+				for _, y := range b.changes {
+					if overlaps(x.Span, y.Span) {
+						conflict[i], conflict[j] = true, true
+					}
+				}
+			}
+		}
+	}
+	var keep []*repair
+	for i, r := range candidates {
+		if conflict[i] {
+			note(stderr, r, "overlapping edits")
+		} else {
+			keep = append(keep, r)
+		}
+	}
+	return keep
+}
+
+func overlaps(a, b Span) bool {
+	if a.Start == b.Start {
+		return true
+	}
+	if a.Start > b.Start {
+		a, b = b, a
+	}
+	return b.Start < a.End
+}
+
+func sortChanges(edits []change) {
+	slices.SortStableFunc(edits, func(a, b change) int { return cmp.Compare(a.Start, b.Start) })
+}
+
+func apply(src []byte, edits []change) []byte {
+	if len(edits) == 0 {
+		return src
+	}
+	out := make([]byte, 0, len(src))
+	last := 0
+	for _, e := range edits {
+		out = append(out, src[last:e.Start]...)
+		out = append(out, e.text...)
+		last = e.End
+	}
+	return append(out, src[last:]...)
+}
+
+// project maps a span from the patched snapshot back into its predecessor.
+// Replacements have no byte-by-byte correspondence across snapshots.
+func project(s Span, edits []change, unchanged bool) (Span, bool) {
+	var delta, a, b int
+	for _, e := range edits {
+		start := e.Start + delta
+		end := start + len(e.text)
+		if unchanged && overlaps(s, Span{start, end}) || s.Start > start && s.Start < end || s.End > start && s.End < end {
+			return Span{}, false
+		}
+		step := end - start - (e.End - e.Start)
+		delta += step
+		if s.Start >= end {
+			a = delta
+		}
+		if s.End > start && s.End >= end {
+			b = delta
+		}
+	}
+	if s.Start == s.End {
+		b = a
+	}
+	return Span{s.Start - a, s.End - b}, true
+}

@@ -32,6 +32,8 @@ A structured suggestion such as `name` can offer **Replace with name**. The edit
 
 Clients that support `workspaceEdit.documentChanges` receive an edit tied to the document version. Other clients receive plain `changes`, which cannot enforce the version when the client applies the edit.
 
+The CLI shares the native identifier locator. Use `tfck fix` for batch edits that are verified by analyzing the patched module. The editor still offers individual, version-guarded replacements. Opt-in `--unsafe` rewrites are CLI-only: the action handler sees one buffer and the published suggestion, not the analyzer's proof data or a workspace snapshot for rechecking all affected files and call sites.
+
 ### Related diagnostic locations
 
 When the original diagnostic falls on an unopened file, tfck anchors it to the first related range in an open module file. The diagnostic keeps its CLI ID and carries `data.relocated = true`. For clients supporting related information, the first link points back to the original input when its source is available under the module root. Further links identify the related expressions. Explicit input files outside the module and symlinked inputs do not receive file links. Related locations use the same UTF-16 conversion as the main range.

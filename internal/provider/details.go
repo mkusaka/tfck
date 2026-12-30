@@ -20,6 +20,9 @@ type Details struct {
 	Actual          string `json:"actual,omitempty"`
 	Suggestion      string `json:"suggestion,omitempty"`
 	ProviderMessage string `json:"provider_message,omitempty"`
+
+	AmbiguousSuggestion bool   `json:"-"`
+	RequestedName       string `json:"-"`
 }
 
 // Names lists up to eight declared names and suggests a nearby spelling.
@@ -31,27 +34,33 @@ func Names(name string, candidates iter.Seq[string]) Details {
 		}
 	}
 	slices.Sort(names)
-	suggestion := Closest(name, names)
+	suggestion, ambiguous := ClosestMatch(name, names)
 	if len(names) > 8 {
 		names = append(names[:8], "...")
 	}
-	return Details{Expected: strings.Join(names, ", "), Suggestion: suggestion}
+	d := Details{Expected: strings.Join(names, ", "), Suggestion: suggestion, AmbiguousSuggestion: ambiguous}
+	if suggestion != "" {
+		d.RequestedName = name
+	}
+	return d
 }
 
-// Closest returns a nearby spelling from caller-validated declarations.
-func Closest(name string, candidates []string) string {
-	var suggestion string
+// ClosestMatch keeps the display tie-breaker but tells fixers not to use it.
+func ClosestMatch(name string, candidates []string) (suggestion string, ambiguous bool) {
 	best, size := 3, utf8.RuneCountInString(name)
 	for _, candidate := range candidates {
 		if delta := size - utf8.RuneCountInString(candidate); delta < -best || delta > best {
 			continue
 		}
 		dist := levenshtein.Distance(name, candidate, nil)
-		if dist < best || dist == best && candidate < suggestion {
-			best, suggestion = dist, candidate
+		if dist < best {
+			best, suggestion, ambiguous = dist, candidate, false
+		} else if dist == best && suggestion != "" && candidate != suggestion {
+			ambiguous = true
+			suggestion = min(candidate, suggestion)
 		}
 	}
-	return suggestion
+	return suggestion, ambiguous
 }
 
 // TypeName renders the Terraform type syntax without disclosing arbitrary keys.

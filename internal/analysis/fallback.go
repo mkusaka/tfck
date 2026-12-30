@@ -3,6 +3,7 @@ package analysis
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -15,18 +16,22 @@ import (
 // fallback inspects syntax without evaluating calls, including lazy try/can arguments.
 func (m *module) fallback(e hcl.Expression, ctx *hcl.EvalContext, vars bindings) {
 	if x, ok := e.(hclsyntax.Expression); ok {
-		w := &fallbackWalker{module: m, ctx: ctx}
-		if len(vars) > 0 {
-			w.types = make(map[string]cty.Type, len(vars))
-			for name := range vars {
-				w.types[name] = cty.DynamicPseudoType
-			}
-			if _, ok := vars["each"]; ok && m.current != nil && m.current.eachType != cty.NilType {
-				w.types["each"] = m.current.eachType
-			}
-		}
-		hclsyntax.Walk(x, w)
+		hclsyntax.Walk(x, &fallbackWalker{module: m, ctx: ctx, types: m.bindingTypes(vars)})
 	}
+}
+
+func (m *module) bindingTypes(vars bindings) map[string]cty.Type {
+	if len(vars) == 0 {
+		return nil
+	}
+	types := make(map[string]cty.Type, len(vars))
+	for name := range vars {
+		types[name] = cty.DynamicPseudoType
+	}
+	if _, ok := vars["each"]; ok && m.current != nil && m.current.eachType != cty.NilType {
+		types["each"] = m.current.eachType
+	}
+	return types
 }
 
 type fallbackWalker struct {
@@ -326,9 +331,47 @@ func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
 		t := f.Type
 		if name == "tostring" && t == cty.String || name == "tonumber" && t == cty.Number || name == "tobool" && t == cty.Bool ||
 			name == "toset" && t.IsSetType() || name == "tolist" && t.IsListType() || name == "tomap" && t.IsMapType() {
-			w.add("TFCK_CONVERSION", "warning", "The expression already has the requested type", x.Range())
+			d := w.addDetails(provider.Details{}, "TFCK_CONVERSION", "warning", "The expression already has the requested type", x.Range())
+			if d != nil && w.FixSources {
+				d.IdentityConversion = w.identityConversion(args[0], t)
+			}
 		}
 	}
+}
+
+// Collection conversion can lift marks from children to the whole result.
+// A declared list/map/set type does not rule out marked or unknown children.
+func (w *fallbackWalker) identityConversion(e hclsyntax.Expression, t cty.Type) bool {
+	if x := literal(unparen(e)); x != nil {
+		return t.IsPrimitiveType() && t.Equals(x.Val.Type())
+	}
+	r, ok := unparen(e).(*hclsyntax.ScopeTraversalExpr)
+	if !ok || r.Traversal.RootName() != "local" || len(r.Traversal) != 2 || w.types["local"] != cty.NilType || !t.IsCollectionType() || t.HasDynamicTypes() {
+		return false
+	}
+	d := w.items[referenceKey(r.Traversal)]
+	if d == nil || !d.done || d.invalid || d.val == cty.NilVal || !d.val.IsWhollyKnown() || d.val.ContainsMarked() || !t.Equals(d.val.Type()) {
+		return false
+	}
+	call, ok := unparen(d.expr).(*hclsyntax.FunctionCallExpr)
+	if !ok || call.ExpandFinal || len(call.Args) != 1 {
+		return false
+	}
+	switch strings.TrimPrefix(call.Name, "core::") {
+	case "tolist", "toset", "tomap":
+	default:
+		return false
+	}
+	switch arg := unparen(call.Args[0]).(type) {
+	case *hclsyntax.TupleConsExpr:
+		return !slices.ContainsFunc(arg.Exprs, func(e hclsyntax.Expression) bool { return literal(unparen(e)) == nil })
+	case *hclsyntax.ObjectConsExpr:
+		return !slices.ContainsFunc(arg.Items, func(item hclsyntax.ObjectConsItem) bool {
+			_, ok := staticObjectKey(item.KeyExpr.(*hclsyntax.ObjectConsKeyExpr))
+			return !ok || literal(unparen(item.ValueExpr)) == nil
+		})
+	}
+	return false
 }
 
 // Optionality is erased from cty runtime types by conversion. Recover it for
