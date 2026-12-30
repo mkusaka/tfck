@@ -68,3 +68,9 @@ A separate platform workflow on the validation branch requests Ubuntu x86-64 and
 
 
 After the transport changes, a 30-sample run measured 948.2 ms cold p95, 23.3 ms hover p95, 51.8 ms diagnostic p95 and 42.4 MiB peak RSS. Regression tests cover an idle read interrupted by cancellation and the ordering of final replies and diagnostics on shutdown. Release verification checks artifact creation within the successful packaging attempt and compares complete checksum manifests across separate staging trees.
+
+## Hosted verification and packaging corrections
+
+At [668ab28](https://github.com/mkusaka/tfck/actions/runs/52786093774) the Linux compatibility, test and proof jobs passed. Linux measured 30.7 ms cold p95, 1.3 ms hover p95, 16.6 ms full diagnostics p95 and 43.0 MiB peak RSS on the 10,000-declaration fixture. Four fuzz targets completed 184,566 executions and all ten mutations were detected. The hosted proof reported zero errors for both packages.
+
+The [candidate packaging job](https://github.com/mkusaka/tfck/actions/runs/52786093722/job/163387099552) reproduced and inspected all six archives. Cold p95 across thirty processes measured 27.4 ms on VPC, 6.3 ms on security group and 12.5 ms on network. An earlier [Windows smoke job](https://github.com/mkusaka/tfck/actions/runs/52781999511/job/163391064357) failed before invoking tfck because the runner lacked unzip. The workflow now uses the same Python installation for archive verification, ZIP extraction and stdio tests. Each new revision still requires a fresh release gate.

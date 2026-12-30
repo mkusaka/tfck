@@ -77,7 +77,7 @@ jobs:
           mkdir smoke
           if [[ "${{ matrix.archive }}" == *.zip ]]; then
             python scripts/verify_archives.py windows/amd64
-            unzip -q "dist/${{ matrix.archive }}" -d smoke
+            python -m zipfile -e "dist/${{ matrix.archive }}" smoke
             python scripts/lsp_queue.py smoke/tfck.exe
           else
             python3 scripts/verify_archives.py darwin/arm64
