@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	replacementFormat   = 4
+	replacementFormat   = 5
 	maxReplacementsFile = 16 << 20
 	publicRegistry      = "registry.terraform.io"
 )
@@ -26,6 +26,8 @@ type replacementFile struct {
 	Address, Version string
 	Format           int
 	Types            map[string]ArgumentFacts
+	// Partial marks missing lists of values, which a later run can add.
+	Partial bool
 }
 
 func replacementPath(address, version string) string {
@@ -36,17 +38,17 @@ func replacementPath(address, version string) string {
 	return filepath.Join(dir, "replacements", fmt.Sprintf("%x.json", sha256.Sum256(fmt.Appendf(nil, "%d %s %s", replacementFormat, address, version))))
 }
 
-func readReplacements(address, version string) map[string]ArgumentFacts {
+func readReplacements(address, version string) (types map[string]ArgumentFacts, partial bool) {
 	f, err := os.Open(replacementPath(address, version))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	var got replacementFile
 	if json.NewDecoder(io.LimitReader(f, maxReplacementsFile)).Decode(&got) != nil || got.Address != address || got.Version != version || got.Format != replacementFormat {
-		return nil
+		return nil, false
 	}
-	return got.Types
+	return got.Types, got.Partial
 }
 
 // SourceFacts holds what the sources of the locked providers say.
@@ -64,7 +66,7 @@ func LockedSourceFacts(ctx context.Context, root string) SourceFacts {
 		return out
 	}
 	for _, p := range locked {
-		types := readReplacements(p.address, p.version)
+		types, _ := readReplacements(p.address, p.version)
 		if types == nil {
 			continue
 		}
@@ -99,13 +101,13 @@ func ReadProviderSources(ctx context.Context, root, base string, log io.Writer) 
 	defer done()
 	for _, p := range locked {
 		name := p.address + " " + p.version
-		if readReplacements(p.address, p.version) != nil {
+		if types, partial := readReplacements(p.address, p.version); types != nil && !partial {
 			fmt.Fprintln(log, "Provider source already read:", name)
 			continue
 		}
-		types, err := readProviderSource(ctx, view, p)
+		types, partial, err := readProviderSource(ctx, view, p)
 		if err == nil {
-			err = writeReplacements(p, types)
+			err = writeReplacements(p, types, partial)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -115,13 +117,16 @@ func ReadProviderSources(ctx context.Context, root, base string, log io.Writer) 
 			continue
 		}
 		fmt.Fprintf(log, "Read provider source: %s, %d resource types\n", name, len(types))
+		if partial {
+			fmt.Fprintln(log, "Some lists of values are unavailable. Run the command again to add them.")
+		}
 	}
 	return nil
 }
 
-func writeReplacements(p lockedProvider, types map[string]ArgumentFacts) error {
+func writeReplacements(p lockedProvider, types map[string]ArgumentFacts, partial bool) error {
 	path := replacementPath(p.address, p.version)
-	data, err := json.Marshal(replacementFile{p.address, p.version, replacementFormat, types})
+	data, err := json.Marshal(replacementFile{p.address, p.version, replacementFormat, types, partial})
 	if err != nil || path == "" || os.MkdirAll(filepath.Dir(path), 0700) != nil {
 		return errSchemaCacheWrite
 	}
@@ -143,10 +148,10 @@ var (
 	sourceTag        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 )
 
-func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (map[string]ArgumentFacts, error) {
+func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (map[string]ArgumentFacts, bool, error) {
 	path, public := strings.CutPrefix(p.address, publicRegistry+"/")
 	if !public {
-		return nil, errors.New("only providers of the public registry are supported")
+		return nil, false, errors.New("only providers of the public registry are supported")
 	}
 	arguments := map[string][]string{}
 	if archive := view.cached.archive(p.address); archive != nil {
@@ -165,29 +170,29 @@ func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (
 		}
 	}
 	if len(arguments) == 0 {
-		return nil, errors.New("no cached schema")
+		return nil, false, errors.New("no cached schema")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	info, err := download(ctx, "https://"+publicRegistry+"/v1/providers/"+path+"/"+p.version)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer info.Close()
 	var release struct{ Source, Tag string }
 	if json.NewDecoder(io.LimitReader(info, maxReplacementsFile)).Decode(&release) != nil {
-		return nil, errors.New("unexpected registry response")
+		return nil, false, errors.New("unexpected registry response")
 	}
 	repository := sourceRepository.FindStringSubmatch(release.Source)
 	if repository == nil || !sourceTag.MatchString(release.Tag) {
-		return nil, errors.New("its source is not a tagged GitHub release")
+		return nil, false, errors.New("its source is not a tagged GitHub release")
 	}
 	archive, err := download(ctx, "https://codeload.github.com/"+repository[1]+"/"+repository[2]+"/tar.gz/refs/tags/"+release.Tag)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer archive.Close()
-	return sourceArguments(ctx, archive, arguments)
+	return sourceArguments(ctx, archive, arguments, proxyPackage)
 }
 
 func download(ctx context.Context, url string) (io.ReadCloser, error) {

@@ -263,7 +263,7 @@ The same step, `tfck init DIR --provider-source`, records what the source says a
 - a known value or combination that the provider rejects is an error, **TFCK-V007**;
 - a value that some input leads to is a **TFCK_VALUE** warning, and a validation that permits too much a **TFCK_RANGE** or **TFCK_ENUM** warning.
 
-A live provider and a reviewed catalog take precedence. Validators that tfck does not recognize are left out, as are those of the plugin framework, values that come from another package such as the enumerations of the AWS SDK, and groups with blocks. Unknown values never defer these checks.
+A live provider and a reviewed catalog take precedence. Validators that tfck does not recognize are left out, as are those of the plugin framework and groups with blocks. Enumerations of another package, such as a cloud SDK, are read from the module proxy of Go at the version that the provider requires. Unknown values never defer these checks.
 
 ## Checks between roots
 

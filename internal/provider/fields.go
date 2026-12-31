@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -9,6 +10,9 @@ import (
 type Field struct {
 	Name, Type      string
 	Required, Block bool
+	Values          []string `json:",omitempty"` // The only ones permitted.
+	Limit, Default  string   // As far as the source of the provider tells.
+	Replaces        bool     // A change creates a new object.
 }
 
 // PlainAttribute reports whether a name is an argument that cannot be written
@@ -35,6 +39,7 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 	if b == nil {
 		return nil
 	}
+	source := r.source[qualifiedResource(resource)]
 	var out []Field
 	for name, f := range b.fields {
 		if f.readOnly || f.deprecated {
@@ -44,8 +49,52 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 		if !f.isBlock {
 			field.Type = TypeName(f.ty)
 		}
+		full := strings.Join(append(slices.Clone(path), name), ".")
+		field.Default, field.Replaces = source.Defaults[full], slices.Contains(source.Replace, full)
+		limits := f.limits
+		if len(limits) == 0 && f.documented != nil {
+			limits = []Constraint{*f.documented}
+		}
+		var texts []string
+		for _, c := range limits {
+			if c.Kind == "enum" {
+				field.Values = c.Values
+			} else {
+				texts = append(texts, c.Expectation(name))
+			}
+		}
+		field.Limit = strings.Join(texts, ", ")
 		out = append(out, field)
 	}
 	slices.SortFunc(out, func(a, b Field) int { return strings.Compare(a.Name, b.Name) })
 	return out
+}
+
+// TypeNames lists the types with a schema: resources for an empty kind, or
+// data or ephemeral.
+func (r *Registry) TypeNames(kind string) []string {
+	prefix := ""
+	if kind != "" {
+		prefix = kind + "."
+	}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if rest, ok := strings.CutPrefix(name, prefix); ok && rest != "" && !strings.ContainsAny(rest, ".@/") {
+			seen[rest] = true
+		}
+	}
+	for key := range r.types {
+		_, name, _ := strings.CutLast(key, "/")
+		add(name)
+	}
+	if r.cached != nil {
+		for address := range r.cached.providers {
+			if archive := r.cached.archive(address); archive != nil {
+				for name := range archive.types {
+					add(name)
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }

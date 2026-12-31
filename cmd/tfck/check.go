@@ -36,6 +36,7 @@ type request struct {
 	position       string
 	selected       lsp.Query
 	limited        bool   // The code is selected, not only the place.
+	complete       bool   // Suggest what can follow instead.
 	action         string // --fix, --rewrite, --rename, --delete, --move or nothing.
 	reasons        map[string]string
 	fixed          []fix.Edit
@@ -51,7 +52,7 @@ func parseRequest(args []string) (*request, error) {
 	fs := flag.NewFlagSet("tfck", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	for name, value := range map[string]string{"pattern": "", "kind": "", "strictness": "", "level": "", "rewrite": "", "rename": "", "move": "", "format": "text", "mode": "symbolic",
-		"profile": "compatible", "schema": "", "catalog": "", "provider-validation": "static", "suppress": "", "fail-on": "error", "base": ""} {
+		"profile": "compatible", "schema": "", "catalog": "", "provider-validation": "static", "suppress": "", "complete": "", "fail-on": "error", "base": ""} {
 		r.text[name] = fs.String(name, value, "")
 	}
 	for short, name := range map[string]string{"p": "pattern", "k": "kind", "r": "rewrite"} {
@@ -96,7 +97,7 @@ func parseRequest(args []string) (*request, error) {
 			selections++
 		}
 	}
-	r.limited = selections > 0
+	r.limited, r.complete = selections > 0, given["complete"]
 	var err error
 	switch {
 	case selections > 1:
@@ -129,6 +130,8 @@ func parseRequest(args []string) (*request, error) {
 	}
 	rpc := r.get("provider-validation") == "rpc"
 	switch {
+	case r.complete && (r.action != "" || given["pattern"] || given["kind"] || len(r.places) > 1 || r.position != "" && len(r.places) > 0):
+		return nil, errors.New("--complete takes one directory or FILE:LINE:COLUMN, and no other selection or action")
 	case r.action == "rewrite" && !given["pattern"]:
 		return nil, errors.New("--rewrite needs a pattern with -p. Use --rename to change names")
 	case (r.action == "rename" || r.action == "delete") && !r.limited:
@@ -173,6 +176,9 @@ func check(args []string, out, errOut io.Writer) int {
 	open := func() *lsp.Workspace {
 		return lsp.OpenWorkspace(ctx, where.cwd, where.allDirs(), where.modules(), where.covers)
 	}
+	if r.complete {
+		return r.suggest(ctx, open(), where)
+	}
 	switch r.action {
 	case "rewrite", "rename", "delete", "move":
 		return r.change(open(), where)
@@ -182,6 +188,61 @@ func check(args []string, out, errOut io.Writer) int {
 		}
 	}
 	return r.report(ctx, open(), where)
+}
+
+// suggest lists what can follow unfinished code.
+func (r *request) suggest(ctx context.Context, w *lsp.Workspace, where *area) int {
+	fail := func(err error) int { fmt.Fprintln(r.errOut, err); return 2 }
+	dir := where.cwd
+	if len(where.places) == 1 && where.places[0].isDir {
+		dir = where.places[0].path
+	}
+	if r.position != "" {
+		path, err := filepath.Abs(r.selected.File)
+		if err != nil {
+			return fail(err)
+		}
+		dir = filepath.Dir(path)
+	}
+	// A called module has no lockfile of its own, and uses that of a root.
+	locked := dir
+	for _, root := range append([]string{dir}, where.roots([]string{dir})...) {
+		if _, err := os.Stat(filepath.Join(root, ".terraform.lock.hcl")); err == nil {
+			locked = root
+			break
+		}
+	}
+	opt, release, err := r.options(ctx, locked)
+	if err != nil {
+		return fail(err)
+	}
+	defer release()
+	found, err := w.Complete(r.selected, dir, r.get("complete"), completer(ctx, opt))
+	if err != nil {
+		return fail(err)
+	}
+	if r.get("format") == "json" {
+		err = r.encode(found)
+	} else {
+		var b strings.Builder
+		for _, c := range found {
+			line := []string{c.Text}
+			for _, text := range []string{c.Detail, strings.ReplaceAll(c.Docs, "\n", "; ")} {
+				if text != "" {
+					line = append(line, text)
+				}
+			}
+			if c.Declared != nil {
+				line = append(line, c.Declared.String())
+			}
+			b.WriteString(strings.Join(line, "\t") + "\n")
+		}
+		_, err = io.WriteString(r.out, b.String())
+	}
+	if err != nil {
+		return fail(errors.New("Cannot print suggestions"))
+	}
+	return 0
 }
 
 func (r *request) encode(v any) error {
