@@ -20,7 +20,7 @@ import (
 
 func TestSymbolicCollectionBounds(t *testing.T) {
 	rng := rand.New(rand.NewPCG(9, 31))
-	s := &session{ctx: t.Context(), Options: snapshot(t, ""), seen: map[string]bool{}}
+	s := &session{ctx: t.Context(), Options: snapshot(t, "").withShared(), seen: map[string]bool{}}
 	m := s.newModule(nil, ".", "", nil)
 	bounded := cty.UnknownVal(cty.List(cty.String)).Refine().NotNull().CollectionLengthLowerBound(1).CollectionLengthUpperBound(3).NewValue()
 	symbolic := bindings{

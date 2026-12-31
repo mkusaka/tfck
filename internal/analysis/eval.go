@@ -33,7 +33,8 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 	namespaced := map[string]map[string]bindings{}
 	var calls map[string][]hcl.Traversal
 	var projected map[hcl.Range]hcl.Traversal
-	for _, tr := range e.Variables() {
+	syntax := m.syntaxOf(e)
+	for _, tr := range syntax.variables {
 		root := tr.RootName()
 		if _, ok := vars[root]; ok || len(tr) < 2 || root == "terraform" || root == "path" {
 			continue
@@ -102,7 +103,9 @@ func (m *module) context(e hcl.Expression, vars bindings) *hcl.EvalContext {
 			ctx.Variables[k] = v
 		}
 	}
-	m.providerFunctions(e, ctx)
+	if syntax.providerCalls {
+		m.providerFunctions(e, ctx)
+	}
 	return ctx
 }
 
@@ -170,9 +173,11 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		}
 	}
 	ctx := m.context(e, vars)
-	m.fallback(e, ctx, vars)
 	m.checkNullUse(e, ctx)
-	m.checkFlow(e, ctx)
+	if m.assume == nil { // Cases report errors only.
+		m.fallback(e, ctx, vars)
+		m.checkFlow(e, ctx)
+	}
 	m.checkObjectKeys(e, ctx)
 	v, ds := m.value(e, ctx, vars, 0, true)
 	if ds.HasErrors() {
@@ -266,7 +271,7 @@ func (m *module) checkObjectKeys(e hcl.Expression, ctx *hcl.EvalContext) {
 	}
 }
 func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
-	attrs := attributes(b.Body)
+	attrs := m.attributesOf(b.Body)
 	typ := cty.DynamicPseudoType
 	var defs *typeexpr.Defaults
 	if a := attrs["type"]; a != nil {
@@ -419,7 +424,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	return d.val
 }
 func (m *module) outputValue(b *hcl.Block, d *decl) cty.Value {
-	a := attributes(b.Body)
+	a := m.attributesOf(b.Body)
 	m.dependsOn(a)
 	sensitive := m.constant(a["sensitive"], cty.Bool, false) == cty.True
 	ephemeral := m.constant(a["ephemeral"], cty.Bool, false) == cty.True
@@ -475,8 +480,8 @@ func (m *module) conditions(body hcl.Body, name string, vars bindings) {
 	m.checkConditions(body, name, vars, "")
 }
 func (m *module) checkConditions(body hcl.Body, name string, vars bindings, variable string) {
-	for _, b := range blocks(body, name) {
-		attrs := attributes(b.Body)
+	for _, b := range m.blocksOf(body, name) {
+		attrs := m.attributesOf(b.Body)
 		if msg := attrs["error_message"]; msg != nil {
 			m.checkReferenceExpr(msg.Expr, vars)
 		}

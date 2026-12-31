@@ -29,6 +29,26 @@ The output protocol is intentionally smaller than the internal representation. I
 - The editor's fast index and diagnostic analyzer have different precision. The index is module-local. Full diagnostics and hover latency must be reported separately.
 - The bounded syntax cache holds parsed source in process memory. There is no persistent source cache or telemetry. Do not enable plugins on untrusted workspaces.
 
+## Performance
+
+Symbolic diagnosis analyzes the module once in general and once per [case](rules.md#cases), in parallel. The cases dominate the cost, so they share source files, syntax trees and facts derived from syntax, and each case evaluates only the root declarations that depend on the assumed inputs. A property test compares this with evaluating everything. The command sets a garbage collection target of 400 percent, which trades memory for time in a short process. Set `GOGC` to choose another value.
+
+Median wall time and processor time of `tfck diagnose` with cached provider schemas, on an 18-core Apple silicon laptop, before and after this sharing:
+
+| Module | Before | After |
+| --- | --- | --- |
+| terraform-aws-vpc | 410 ms, 3.3 s CPU | 83 ms, 0.6 s CPU |
+| terraform-aws-eks | 357 ms, 2.9 s CPU | 119 ms, 0.8 s CPU |
+| google-kubernetes-engine, beta-private-cluster | 496 ms, 4.4 s CPU | 186 ms, 1.7 s CPU |
+| avm-res-compute-virtualmachine | 240 ms, 1.8 s CPU | 107 ms, 0.7 s CPU |
+
+To measure or profile the whole command, set `TFCK_BENCH_ROOTS` to a path list of real roots, or leave it unset for a generated module:
+
+```sh
+go test ./cmd/tfck -run '^$' -bench BenchmarkDiagnose -benchmem -cpuprofile cpu.out -memprofile mem.out
+go tool pprof -top -sample_index=alloc_space mem.out
+```
+
 ## Verification boundaries
 
 Gobra checks the annotated predicates extracted from production Go. Passing predicates do not establish correctness of the parser, solver, RPC or whole program. Mutation tests require each behavioral change to cause its intended assertion failure. Fuzzing targets parsing, Unicode positions, function evaluation and constraints. Property tests compare definite symbolic findings and collection length bounds at the same source site against generated partial and concrete inputs, including empty collections and duplicate set elements, and check repeatability with warm and cold syntax caches. Each traced virtual instance must have a concrete non-empty witness. Concrete queries also check that the generated comprehensions and nested dynamic blocks run. These are finite witnesses, not a proof for all inputs. The expansion property checks for `TFCK_COUNT`, `TFCK_KEYS` or `TFCK_APPLY_KEYS` before a sampled concrete expansion fails. A known invalid collection or key is a separate case: it already receives a definite `TFCK_EACH` or `TFCK_KEY` error, not a redundant deferral. An explicit null collection or string-set key still fails in both concrete profiles; its speculative symbolic warning is strict-only. See the [module trials](trials.md), [provider validation notes](../internal/provider/README.md) and [editor measurements](../internal/lsp/README.md).

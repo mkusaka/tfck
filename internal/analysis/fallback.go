@@ -70,7 +70,7 @@ func (m *module) dynamicBindingTypes(body *hclsyntax.Body, at hcl.Pos, types map
 		if len(b.Labels) != 1 {
 			return
 		}
-		attrs := attributes(b.Body)
+		attrs := m.attributesOf(b.Body)
 		iter := dynamicIterator(b.Labels[0], attrs)
 		collection := attrs["for_each"]
 		if iter == "" || collection == nil {

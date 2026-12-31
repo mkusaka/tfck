@@ -29,6 +29,9 @@ type assumption struct {
 	// finding too. sources holds the text of these files.
 	supplied bool
 	sources  map[string][]byte
+	// unaffected holds the root declarations that do not depend on values. The
+	// general analysis has already checked them.
+	unaffected map[string]bool
 }
 
 const maxAssumptions = 512
@@ -46,7 +49,7 @@ func (m *module) assumptions() []assumption {
 		if !ok || d.block == nil || d.origin != "symbolic_input" || d.invalid || d.val.ContainsMarked() {
 			continue
 		}
-		if a := attributes(d.block.Body)["default"]; a != nil {
+		if a := m.attributesOf(d.block.Body)["default"]; a != nil {
 			if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.IsWhollyKnown() {
 				defaults[name] = input{v, a.Expr.Range(), a.Expr}
 			}
@@ -85,7 +88,7 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 	// belong to it, such as envs/prod.tfvars.
 	var visit func(dir string, depth int)
 	visit = func(dir string, depth int) {
-		entries, err := os.ReadDir(filepath.Join(m.rootDir, dir))
+		entries, err := m.disk.readDir(filepath.Join(m.rootDir, dir))
 		if err != nil || depth > 0 && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) }) {
 			return
 		}
@@ -123,7 +126,7 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 }
 
 func (m *module) withVariableFile(a assumption, name string) (assumption, bool) {
-	src, err := os.ReadFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
+	src, err := m.disk.readFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
 	if err != nil {
 		return a, false
 	}
@@ -149,6 +152,76 @@ func (m *module) withVariableFile(a assumption, name string) (assumption, bool) 
 		}
 	}
 	return a, true
+}
+
+// declarationUsers maps each root declaration to the declarations that refer
+// to it. A nil result means that some references cannot be listed.
+func (m *module) declarationUsers() map[string][]string {
+	if len(m.stateBlocksOf("import")) > 0 {
+		return nil // Import checks need every module instance.
+	}
+	users := map[string][]string{}
+	for key, d := range m.items {
+		var refs []hcl.Traversal
+		if d.block == nil {
+			refs = m.syntaxOf(d.expr).variables
+		} else if body, ok := d.block.Body.(*hclsyntax.Body); ok {
+			_ = hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
+				if x, ok := n.(*hclsyntax.ScopeTraversalExpr); ok {
+					refs = append(refs, x.Traversal)
+				}
+				return nil
+			})
+		} else {
+			return nil
+		}
+		for _, tr := range refs {
+			target := referenceKey(tr)
+			if root := tr.RootName(); target == "" && (root == "var" || root == "local" || root == "module" || root == "data") {
+				return nil // Such as var["name"].
+			}
+			users[target] = append(users[target], key)
+		}
+	}
+	return users
+}
+
+// unaffectedBy leaves out inputs, because an assumed value can break the
+// validation of another one.
+func (m *module) unaffectedBy(values map[string]input, users map[string][]string) map[string]bool {
+	if users == nil {
+		return nil
+	}
+	affected := map[string]bool{}
+	var spread func(string)
+	spread = func(key string) {
+		if !affected[key] {
+			affected[key] = true
+			for _, user := range users[key] {
+				spread(user)
+			}
+		}
+	}
+	for name := range values {
+		spread("var." + name)
+	}
+	out := map[string]bool{}
+	for key := range m.items {
+		if !affected[key] && !strings.HasPrefix(key, "var.") {
+			out[key] = true
+		}
+	}
+	return out
+}
+
+func (m *module) stateBlocksOf(kind string) hcl.Blocks {
+	var out hcl.Blocks
+	for _, b := range m.stateBlocks {
+		if b.Type == kind {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // checkAssumptions analyzes the module once per assumption and adds the errors
@@ -177,13 +250,15 @@ func (m *module) checkAssumptions() {
 	}
 	opt := m.Options
 	opt.Cases, opt.Trace, opt.FixSources, opt.Rules, opt.Query = false, false, false, nil, ""
-	if opt.Cache == nil {
-		opt.Cache = new(SyntaxCache)
-	}
 	results := make([][]Diagnostic, len(cases))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var users map[string][]string
+	if !m.wholeCases {
+		users = m.declarationUsers()
+	}
 	for i, c := range cases {
+		c.unaffected = m.unaffectedBy(c.values, users)
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()

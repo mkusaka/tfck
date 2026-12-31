@@ -82,6 +82,18 @@ func sorted[T any](m map[string]T) []string {
 	slices.Sort(keys)
 	return keys
 }
+
+// withShared adds what modules called several times, and every case, share.
+func (opt Options) withShared() Options {
+	if opt.Cache == nil {
+		opt.Cache = new(SyntaxCache)
+	}
+	if opt.disk == nil {
+		opt.disk, opt.syntaxMemo = new(diskFiles), new(syntaxMemo)
+	}
+	return opt
+}
+
 func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if opt.Root == "" {
 		opt.Root = "."
@@ -96,6 +108,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if canonical, err := filepath.EvalSymlinks(root); err == nil {
 		root = canonical
 	}
+	opt = opt.withShared()
 	s := &session{Options: opt, rootDir: root, ctx: ctx, sources: map[string][]byte{}, seen: map[string]bool{}, report: Report{Version: "1.0", Diagnostics: []Diagnostic{}}, budget: 50000}
 	if opt.assume != nil {
 		maps.Copy(s.sources, opt.assume.sources)
@@ -134,7 +147,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	}
 	m.readEnvironment()
 	m.run()
-	m.checkMoves()
+	if opt.assume == nil || len(m.stateBlocksOf("import")) > 0 {
+		m.checkMoves()
+	}
 	var pins map[string]string
 	if data, err := s.readCatalogLock(); err == nil && data != nil {
 		pins = s.catalogPins(data)
@@ -195,7 +210,7 @@ var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 
 func (m *module) read() error {
 	files := map[string][]byte{}
-	entries, err := os.ReadDir(filepath.Join(m.rootDir, m.dir))
+	entries, err := m.disk.readDir(filepath.Join(m.rootDir, m.dir))
 	if err != nil && (m.Files == nil || !errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
@@ -230,7 +245,7 @@ func (m *module) read() error {
 		b := files[name]
 		if b == nil {
 			var err error
-			b, err = os.ReadFile(filepath.Join(m.rootDir, name))
+			b, err = m.disk.readFile(filepath.Join(m.rootDir, name))
 			if err != nil {
 				return err
 			}
@@ -240,7 +255,7 @@ func (m *module) read() error {
 		if f == nil || f.Body == nil {
 			continue
 		}
-		body, ds := f.Body.Content(&top)
+		body, ds := m.contentOf(f.Body, &top)
 		m.diags(ds)
 		if body == nil {
 			continue
@@ -416,6 +431,9 @@ func (m *module) run() {
 		if m.ctx.Err() != nil {
 			return
 		}
+		if m.parent == nil && m.assume != nil && m.assume.unaffected[k] {
+			continue
+		}
 		m.resolve(k)
 	}
 	for _, k := range sorted(m.inputs) {
@@ -432,7 +450,9 @@ func (m *module) run() {
 		}
 	}
 	m.checkScopedBlocks()
-	m.checkProviderAliases()
+	if m.assume == nil {
+		m.checkProviderAliases()
+	}
 	for _, child := range m.children {
 		child.run()
 	}

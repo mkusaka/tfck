@@ -53,7 +53,7 @@ var (
 )
 
 func (m *module) languageBody(body hcl.Body, schema *hcl.BodySchema) *hcl.BodyContent {
-	content, ds := body.Content(schema)
+	content, ds := m.contentOf(body, schema)
 	var args, blocks []string
 	for _, d := range ds {
 		if d.Subject == nil || d.Severity != hcl.DiagError {

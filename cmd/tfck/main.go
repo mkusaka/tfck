@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,7 +26,13 @@ type files []string
 
 func (f *files) String() string     { return "variable files" }
 func (f *files) Set(s string) error { *f = append(*f, s); return nil }
-func main()                         { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() {
+	// One run lives for a moment, so memory is cheaper than collection.
+	if os.Getenv("GOGC") == "" && !slices.Contains(os.Args[1:], "lsp") {
+		debug.SetGCPercent(400)
+	}
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
 const usage = `tfck checks Terraform configurations without state.
 

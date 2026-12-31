@@ -49,8 +49,8 @@ func (m *module) acceptedInputs(b *hcl.Block, d *decl) {
 			}
 		}
 	}
-	for _, block := range blocks(b.Body, "validation") {
-		if a := attributes(block.Body)["condition"]; a != nil {
+	for _, block := range m.blocksOf(b.Body, "validation") {
+		if a := m.attributesOf(block.Body)["condition"]; a != nil {
 			visit(a.Expr)
 		}
 	}

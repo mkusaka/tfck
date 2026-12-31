@@ -59,7 +59,7 @@ func (m *module) providerReference(b *hcl.Block, attrs hcl.Attributes) {
 }
 
 func (m *module) provisionerMetadata(b *hcl.Block) {
-	attrs := attributes(b.Body)
+	attrs := m.attributesOf(b.Body)
 	for name, allowed := range map[string][]string{"when": {"create", "destroy"}, "on_failure": {"continue", "fail"}} {
 		if a := attrs[name]; a != nil {
 			keyword := hcl.ExprAsKeyword(a.Expr)
@@ -314,7 +314,7 @@ func (m *module) replaceTriggeredBy(e hcl.Expression) {
 		}
 		// Unlike ignore_changes, validate may not walk this trigger until plan.
 		// Check only paths rejected by a known resource shape.
-		ty := m.Provider.Type(m.resourceSchema(d.block, attributes(d.block.Body)))
+		ty := m.Provider.Type(m.resourceSchema(d.block, m.attributesOf(d.block.Body)))
 		if ty.IsObjectType() && !validTriggerPath(ty, path) {
 			m.add("TFCK_LIFECYCLE_PATH", "error", "replace_triggered_by path does not exist in the resource schema", original)
 		}

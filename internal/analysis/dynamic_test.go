@@ -14,7 +14,7 @@ import (
 
 func evaluateNested(t *testing.T, source string, scope bindings, budget int) (bindings, Report) {
 	t.Helper()
-	s := &session{ctx: t.Context(), Options: snapshot(t, source), sources: map[string][]byte{}, seen: map[string]bool{}, budget: budget}
+	s := &session{ctx: t.Context(), Options: snapshot(t, source).withShared(), sources: map[string][]byte{}, seen: map[string]bool{}, budget: budget}
 	m := s.newModule(nil, ".", "", nil)
 	body := s.parse("main.tf", []byte(source)).file.Body
 	vals := bindings{}

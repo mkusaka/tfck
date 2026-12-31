@@ -88,7 +88,7 @@ func LockedConstraints(opt Options, resource, attribute string) ([]provider.Cons
 	if !opt.Provider.HasVersionedCatalog() {
 		return opt.Provider.Constraints(resource, attribute), true
 	}
-	s := session{Options: opt, ctx: context.Background(), sources: map[string][]byte{}, seen: map[string]bool{}}
+	s := session{Options: opt.withShared(), ctx: context.Background(), sources: map[string][]byte{}, seen: map[string]bool{}}
 	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", nil)
 	_ = m.read()

@@ -95,7 +95,7 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 			return
 		}
 		if block.Type == "dynamic" && len(block.Labels) == 1 {
-			attrs := attributes(block.Body)
+			attrs := m.attributesOf(block.Body)
 			if a := attrs["for_each"]; a != nil {
 				m.checkReferenceExpr(a.Expr, scope)
 			}
@@ -122,7 +122,7 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 }
 
 func (m *module) checkNestedBody(body hcl.Body, scope bindings) {
-	attrs := attributes(body)
+	attrs := m.attributesOf(body)
 	for _, name := range sorted(attrs) {
 		m.checkReferenceExpr(attrs[name].Expr, scope)
 	}

@@ -42,7 +42,7 @@ func (m *module) checkProviderAliases() {
 		m.address = m.prefix + key
 		switch b.Type {
 		case "resource", "data", "ephemeral", "action":
-			if a := attributes(b.Body)["provider"]; a != nil {
+			if a := m.attributesOf(b.Body)["provider"]; a != nil {
 				missing(a.Expr)
 			}
 		case "module":
@@ -55,7 +55,7 @@ func (m *module) checkProviderAliases() {
 // the called module declares in configuration_aliases.
 func (m *module) checkPassedProviders(b *hcl.Block, missing func(hcl.Expression)) {
 	var passed []string
-	if a := attributes(b.Body)["providers"]; a != nil {
+	if a := m.attributesOf(b.Body)["providers"]; a != nil {
 		pairs, ds := hcl.ExprMap(a.Expr)
 		if ds.HasErrors() {
 			return
