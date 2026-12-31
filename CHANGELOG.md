@@ -36,7 +36,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Compare replacements for each variable file, and say when `prevent_destroy` makes the plan fail.
 - Read attributes of blocks that can appear only once, such as `timeouts`, without a false error.
 - With `--base`, warn when a provider upgrade changes the default of an argument that a resource leaves out (`TFCK_PROVIDER_DEFAULT`).
-- Find and rewrite code with `tfck query` and the pattern syntax of ast-grep, or find declarations with selectors, with positions, docs and references. Change all modules with `tfck rename`, `tfck delete` and `tfck move`.
+- Find and rewrite code with `tfck query` and the pattern syntax of ast-grep, or find declarations with selectors. `--info` shows docs, types and references of the declarations involved. Limit `tfck diagnose` to a symbol with the same options. Change all modules with `tfck rename`, `tfck delete` and `tfck move`.
 - In the editor, follow and rename module arguments and outputs across modules, update sources when files move, add `moved` blocks to renames, and offer formatting, workspace symbols, highlights, links and signature help.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.

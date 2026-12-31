@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,20 +17,24 @@ import (
 )
 
 const queryUsage = `Usage
-  tfck query  -p PATTERN | -k SELECTOR | FILE:LINE[:COL]  [DIR] [-r TEMPLATE [-U]] [--refs] [--source] [--json]
-      Find code in every module below DIR (default .). Declarations come with position, docs, type and default
-      --refs adds the places that refer to them, --source the text. -r rewrites the matches of a pattern
-  tfck rename -p PATTERN | -k SELECTOR | FILE:LINE[:COL]  -r NEW_NAME [DIR] [-U] [--json]
+  tfck query  -p PATTERN | -k SELECTOR  [DIR] [-r TEMPLATE [-U]] [--info] [--json]
+      Find code in every module below DIR (default .). -r rewrites the matches of a pattern
+      --info adds the declarations that match or that the code refers to: position, docs, type,
+      default and references
+  tfck rename -p PATTERN | -k SELECTOR  -r NEW_NAME [DIR] [-U] [--json]
       Rename declarations everywhere: references, callers, variable files and tests. Resources and
       module calls get a moved block
-  tfck delete -p PATTERN | -k SELECTOR | FILE:LINE[:COL]  [DIR] [-U] [--json]
+  tfck delete -p PATTERN | -k SELECTOR  [DIR] [-U] [--json]
       Remove blocks and arguments, unless something still refers to them
+  tfck diagnose [DIR] -p PATTERN | -k SELECTOR  [options]
+      Report only what concerns the code, or a declaration and the places that refer to it
   tfck move OLD_PATH NEW_PATH [DIR] [-U] [--json]
       Move a file or directory and update module sources and file paths
   Changes are printed. -U (--update-all) applies them.
 
 Patterns are those of ast-grep: $X is one node, $$$ any number, $_ is not captured
   -p 'instance_type = $TYPE'
+  -p 'var.region' --info                       where it is declared, and who uses it
   -p 'resource "aws_instance" $NAME { $$$ instance_type = "t3.micro" $$$ }'
   -p 'variable $N { $$$ }' -r 'app_$N'         with rename
   -p 'lookup($M, $K)' -r '$M[$K]' -U           with query
@@ -79,7 +84,7 @@ func query(args []string, out, errOut io.Writer) int {
 				return fail(name + " is given twice")
 			}
 			values[name] = value
-		case !inline && (name == "-U" || command == "query" && (name == "--refs" || name == "--source")):
+		case !inline && (name == "-U" || command == "query" && name == "--info"):
 			flags[name] = true
 		case strings.HasPrefix(name, "-"):
 			return fail(queryUsage)
@@ -100,34 +105,10 @@ func query(args []string, out, errOut io.Writer) int {
 		}
 		from, to, rest = rest[0], rest[1], rest[2:]
 	} else {
-		text, hasPattern := values["-p"]
-		selection, hasSelector := values["-k"]
+		_, hasPattern := values["-p"]
 		var err error
-		switch {
-		case hasPattern && hasSelector:
-			return fail("use either -p or -k")
-		case hasPattern:
-			selected.Pattern, err = pattern.Parse(text)
-		case hasSelector:
-			selected.Selector, err = selector.Parse(selection)
-		default:
-			ok := false
-			if len(rest) > 0 {
-				selected, ok = lsp.ParsePosition(rest[0])
-			}
-			if !ok {
-				return fail("give a pattern with -p, a selector with -k, or FILE:LINE[:COLUMN]\nSee tfck query --help")
-			}
-			rest = rest[1:]
-		}
-		if err != nil {
+		if selected, err = selection(values); err != nil {
 			return fail(err.Error() + "\nSee tfck query --help")
-		}
-		if strictness, ok := values["--strictness"]; ok {
-			if !hasPattern || strictness != "smart" && strictness != "relaxed" {
-				return fail("--strictness accepts smart or relaxed, with -p")
-			}
-			selected.Pattern.Exact = strictness == "relaxed"
 		}
 		if command == "query" && rewrites && !hasPattern {
 			return fail("tfck query rewrites the matches of a pattern. Use tfck rename to change names")
@@ -151,7 +132,7 @@ func query(args []string, out, errOut io.Writer) int {
 		encoder.SetIndent("", "  ")
 	}
 	if command == "query" && !rewrites {
-		found, err := lsp.Find(ctx, dir, selected, flags["--refs"], flags["--source"])
+		found, err := lsp.Find(ctx, dir, selected, flags["--info"])
 		if err != nil {
 			return fail(err.Error())
 		}
@@ -165,7 +146,7 @@ func query(args []string, out, errOut io.Writer) int {
 		case asJSON:
 			err = encoder.Encode(found)
 		default:
-			err = printHits(out, found, flags["--source"])
+			err = printHits(out, found, flags["--info"])
 		}
 		if err != nil {
 			return fail("Cannot print results")
@@ -212,6 +193,27 @@ func query(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+// selection reads -p, -k and --strictness.
+func selection(values map[string]string) (out lsp.Query, err error) {
+	text, hasPattern := values["-p"]
+	kind, hasSelector := values["-k"]
+	switch {
+	case hasPattern == hasSelector:
+		return out, errors.New("give either a pattern with -p or a selector with -k")
+	case hasPattern:
+		out.Pattern, err = pattern.Parse(text)
+	default:
+		out.Selector, err = selector.Parse(kind)
+	}
+	if strictness, ok := values["--strictness"]; ok && err == nil {
+		if !hasPattern || strictness != "smart" && strictness != "relaxed" {
+			return out, errors.New("--strictness accepts smart or relaxed, with -p")
+		}
+		out.Pattern.Exact = strictness == "relaxed"
+	}
+	return out, err
+}
+
 func printChanges(out io.Writer, changes lsp.Changes) error {
 	var b strings.Builder
 	for _, e := range changes.Edits {
@@ -234,41 +236,36 @@ func printChanges(out io.Writer, changes lsp.Changes) error {
 	return err
 }
 
-func printHits(out io.Writer, found []lsp.Hit, source bool) error {
+func printHits(out io.Writer, found []lsp.Hit, info bool) error {
 	var b strings.Builder
 	for _, h := range found {
-		if h.Symbol == nil {
-			text := h.Text
-			if first, _, more := strings.Cut(text, "\n"); more && !source {
-				text = strings.TrimRight(first, "\r") + " ..."
+		text := h.Text
+		if first, _, more := strings.Cut(text, "\n"); more {
+			text = strings.TrimRight(first, "\r") + " ..."
+		}
+		fmt.Fprintf(&b, "%s:%d:%d %s\n", h.File, h.Range.Start.Line+1, h.Range.Start.Column+1, text)
+		if info && h.In != "" {
+			fmt.Fprintf(&b, "  in %s\n", h.In)
+		}
+		for _, s := range h.Symbols {
+			fmt.Fprintf(&b, "  %s %s\n", s.Address, s.Place)
+			line := func(name, text string) {
+				if text != "" {
+					fmt.Fprintf(&b, "    %s: %s\n", name, strings.ReplaceAll(text, "\n", "\n      "))
+				}
 			}
-			fmt.Fprintf(&b, "%s:%d:%d %s\n", h.File, h.Range.Start.Line+1, h.Range.Start.Column+1, text)
-			if h.In != "" {
-				fmt.Fprintf(&b, "  in: %s\n", h.In)
+			line("docs", s.Docs)
+			line("type", s.Type)
+			line("default", s.Default)
+			line("value", s.Value)
+			line("url", s.URL)
+			var refs []string
+			for _, r := range s.References {
+				refs = append(refs, r.String())
 			}
-			continue
+			slices.Sort(refs)
+			line("references", strings.Join(refs, "\n"))
 		}
-		s := h.Symbol
-		fmt.Fprintf(&b, "%s %s\n", s.Place, s.Address)
-		line := func(name, text string) {
-			if text != "" {
-				fmt.Fprintf(&b, "  %s: %s\n", name, strings.ReplaceAll(text, "\n", "\n    "))
-			}
-		}
-		line("docs", s.Docs)
-		line("type", s.Type)
-		line("default", s.Default)
-		line("value", s.Value)
-		line("url", s.URL)
-		var refs []string
-		for _, r := range s.References {
-			refs = append(refs, r.String())
-		}
-		slices.Sort(refs)
-		if len(refs) > 0 {
-			line("references", "\n"+strings.Join(refs, "\n"))
-		}
-		line("source", s.Source)
 	}
 	_, err := io.WriteString(out, b.String())
 	return err

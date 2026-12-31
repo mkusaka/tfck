@@ -16,7 +16,7 @@ import (
 )
 
 // The JSON form of a match is that of ast-grep: lines and columns start at 0
-// here. Symbol and In are additions.
+// here. In and Symbols are additions.
 
 type point struct {
 	Line   int `json:"line"`
@@ -58,8 +58,10 @@ type Hit struct {
 	Replacement   *string       `json:"replacement,omitempty"`
 	Language      string        `json:"language"`
 	MetaVariables metaVariables `json:"metaVariables"`
-	Symbol        *Symbol       `json:"symbol,omitempty"` // When the match is a declaration or a block.
-	In            string        `json:"in,omitempty"`     // The block around any other match.
+	In            string        `json:"in,omitempty"` // The block around a match that is no block itself.
+	// Symbols are the declaration that matches, or else those that the code
+	// refers to.
+	Symbols []*Symbol `json:"symbols,omitempty"`
 }
 
 type hit struct {
@@ -135,7 +137,7 @@ func (h hit) edit(root string, start, end int, text string) Edit {
 	return Edit{place(root, h.path, h.idx.text, start), h.idx.text[start:end], text, h.path, start, end}
 }
 
-func (h hit) result(root string, references, source bool) Hit {
+func (h hit) result(root string) Hit {
 	text := h.idx.text
 	at := func(offset int) point {
 		line := strings.LastIndexByte(text[:offset], '\n') + 1
@@ -165,26 +167,154 @@ func (h hit) result(root string, references, source bool) Hit {
 		}
 		out.MetaVariables.Multi[name] = all
 	}
-	if h.node != nil {
-		s := h.node.symbol(references, source)
-		out.Symbol = &s
-	} else if h.in != nil {
+	if h.node == nil && h.in != nil {
 		out.In = h.in.address()
 	}
 	return out
 }
 
-// Find lists what a query selects below a directory.
-func Find(ctx context.Context, root string, query Query, references, source bool) ([]Hit, error) {
+// referred lists the declarations that the code of a match names, in the
+// order of their first use. nodes is by directory.
+func (p *project) referred(root string, h hit, nodes map[string][]*blockNode) (out []*blockNode) {
+	if h.node != nil {
+		return []*blockNode{h.node}
+	}
+	dir := strings.TrimSuffix(strings.TrimSuffix(h.path, filepath.FromSlash(h.file)), string(filepath.Separator))
+	var at []int
+	for _, s := range h.idx.symbols {
+		at = append(at, s.start)
+	}
+	for _, o := range h.idx.outputs {
+		at = append(at, o.at.start)
+	}
+	for _, c := range h.idx.calls {
+		for _, a := range c.arguments {
+			at = append(at, a.start)
+		}
+	}
+	slices.Sort(at)
+	for _, pos := range slices.Compact(at) {
+		if pos < h.Start || pos >= h.End {
+			continue
+		}
+		t := p.target(dir, h.file, pos)
+		if t.name == "" {
+			continue
+		}
+		if _, ok := nodes[t.dir]; !ok {
+			nodes[t.dir] = p.nodes(root, t.dir)
+		}
+		i := slices.IndexFunc(nodes[t.dir], func(n *blockNode) bool { return n.key == t.name })
+		if i >= 0 && !slices.Contains(out, nodes[t.dir][i]) {
+			out = append(out, nodes[t.dir][i])
+		}
+	}
+	return out
+}
+
+// Find lists what a query selects below a directory, on request with what is
+// known about the declarations.
+func Find(ctx context.Context, root string, query Query, info bool) ([]Hit, error) {
 	p, root, err := command(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 	out := []Hit{}
+	nodes, symbols := map[string][]*blockNode{}, map[*blockNode]*Symbol{}
 	for _, h := range p.hits(root, query) {
-		out = append(out, h.result(root, references, source))
+		r := h.result(root)
+		if info {
+			for _, n := range p.referred(root, h, nodes) {
+				if symbols[n] == nil {
+					s := n.symbol()
+					symbols[n] = &s
+				}
+				r.Symbols = append(r.Symbols, symbols[n])
+			}
+		}
+		out = append(out, r)
 	}
 	return out, ctx.Err()
+}
+
+// Area is the code of a query within some modules, with the places that refer
+// to the declarations in it.
+type Area struct {
+	texts map[string]string
+	spans map[string][]pattern.Span // By path.
+}
+
+// Locate finds the area in the modules at the given directories.
+func Locate(ctx context.Context, dirs []string, query Query) (Area, error) {
+	p := projects{}.project(ctx, dirs)
+	p.dirs = dirs // Not what lies below them.
+	out := Area{map[string]string{}, map[string][]pattern.Span{}}
+	add := func(path string, idx *index, s pattern.Span) {
+		path = resolvedDir(path)
+		out.texts[path] = idx.text
+		out.spans[path] = append(out.spans[path], s)
+	}
+	hits := p.hits(dirs[0], query)
+	if len(hits) == 0 {
+		return out, errNothing
+	}
+	for _, h := range hits {
+		add(h.path, h.idx, h.Span)
+		if h.node != nil && h.node.key != "" {
+			for _, o := range p.occurrences(h.node.dir, h.node.key, true) {
+				add(o.path, o.idx, withValue(o))
+			}
+		}
+	}
+	return out, ctx.Err()
+}
+
+// withValue widens the name of an argument, in a module call or a variable
+// file, to its value.
+func withValue(o occurrence) pattern.Span {
+	out := pattern.Span{Start: o.at.start, End: o.at.end}
+	if !strings.HasPrefix(strings.TrimLeft(o.idx.text[o.at.end:], " \t"), "=") {
+		return out
+	}
+	if f, _ := hclsyntax.ParseConfig([]byte(o.idx.text), o.path, hcl.InitialPos); f != nil {
+		_ = hclsyntax.VisitAll(f.Body.(*hclsyntax.Body), func(n hclsyntax.Node) hcl.Diagnostics {
+			if a, ok := n.(*hclsyntax.Attribute); ok && a.NameRange.Start.Byte == out.Start {
+				out.End = a.SrcRange.End.Byte
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// Overlaps reports whether a range of a diagnostic touches the area.
+func (a Area) Overlaps(path string, line, column, endLine, endColumn int) bool {
+	path = resolvedDir(path)
+	text, ok := a.texts[path]
+	if !ok {
+		return false
+	}
+	start, end := byteOffset(text, line, column), byteOffset(text, endLine, endColumn)
+	return slices.ContainsFunc(a.spans[path], func(s pattern.Span) bool {
+		return start < s.End && s.Start < max(end, start+1)
+	})
+}
+
+// byteOffset converts a 1-based position with columns in code points.
+func byteOffset(text string, line, column int) int {
+	at := 0
+	for ; line > 1; line-- {
+		n := strings.IndexByte(text[at:], '\n')
+		if n < 0 {
+			return len(text)
+		}
+		at += n + 1
+	}
+	for ; column > 1 && at < len(text) && text[at] != '\n'; column-- {
+		_, size := utf8.DecodeRuneInString(text[at:])
+		at += size
+	}
+	return at
 }
 
 // outermost drops matches inside others, and those with content that the
