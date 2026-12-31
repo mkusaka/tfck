@@ -1,9 +1,12 @@
 package analysis
 
 import (
-	version "github.com/hashicorp/go-version"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 
+	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
@@ -210,4 +213,59 @@ func (m *module) bindPlainProviders() error {
 	}
 	m.Provider = view
 	return nil
+}
+
+// assumeProviderVersions permits cached schemas without a lockfile if every
+// module accepts their version. The modules are read only if that matters.
+func (m *module) assumeProviderVersions() {
+	required := sync.OnceValue(func() map[string][]versionRequirement {
+		scan := &session{Options: m.Options, rootDir: m.rootDir, ctx: m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}}
+		root := scan.newModule(nil, ".", "", map[string]input{})
+		out := map[string][]versionRequirement{}
+		if root.read() != nil {
+			return out
+		}
+		remaining := 1000
+		var visit func(*module)
+		visit = func(mod *module) {
+			for address, reqs := range mod.providerVersions {
+				out[address] = append(out[address], reqs...)
+			}
+			for _, key := range sorted(mod.items) {
+				if b := mod.items[key].block; b != nil && b.Type == "module" && remaining > 0 && m.ctx.Err() == nil {
+					remaining--
+					if child := mod.loadChild(b, mod.moduleAttributes(b), nil); child != nil {
+						visit(child)
+					}
+				}
+			}
+		}
+		visit(root)
+		return out
+	})
+	m.Provider.AssumeVersions(func(address, text string) bool {
+		v, err := version.NewVersion(text)
+		return err == nil && !slices.ContainsFunc(required()[address], func(r versionRequirement) bool { return !r.constraints.Check(v) })
+	})
+}
+
+// softenAssumed turns errors that rest on an assumed schema into warnings:
+// another version of the provider can have the argument.
+func (s *session) softenAssumed() {
+	assumed := s.Provider.AssumedVersions()
+	if len(assumed) == 0 {
+		return
+	}
+	var names []string
+	for _, address := range sorted(assumed) {
+		names = append(names, address[strings.LastIndexByte(address, '/')+1:]+" "+assumed[address])
+	}
+	for i := range s.report.Diagnostics {
+		d := &s.report.Diagnostics[i]
+		if d.Severity == "error" && (strings.HasPrefix(d.Code, "TFCK-V") || strings.HasPrefix(d.Message, "Unsupported attribute") && s.schemaRefs[fmt.Sprint(d.Range.File, ":", d.Range.Line)]) {
+			d.Severity, d.Certainty = "warning", "possible"
+			d.Message = strings.TrimSuffix(d.Message, ".") + ", going by " + strings.Join(names, " and ") + " (no lockfile selects a version)"
+			s.report.Errors--
+		}
+	}
 }

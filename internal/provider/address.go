@@ -54,7 +54,7 @@ func qualifiedResource(resource string) string {
 func (r *Registry) schema(resource string) *block {
 	b := r.declaredSchema(resource)
 	key := qualifiedResource(resource)
-	limits := r.source[key].Limits
+	limits := r.facts(key).Limits
 	if b == nil || b.rpc != nil || len(limits) == 0 {
 		return b
 	}
@@ -63,6 +63,19 @@ func (r *Registry) schema(resource string) *block {
 	}
 	known, _ := r.sourced.LoadOrStore(key, b.limited("", limits))
 	return known.(*block)
+}
+
+// facts returns what the source of the provider says about a type.
+func (r *Registry) facts(key string) ArgumentFacts {
+	if f, ok := r.source[key]; ok || r.sourced == nil {
+		return f
+	}
+	address, name := resourceParts(key)
+	if v := r.AssumedVersions()[address]; v != "" {
+		types, _ := readReplacements(address, v)
+		return types[name]
+	}
+	return ArgumentFacts{}
 }
 
 func (r *Registry) declaredSchema(resource string) *block {

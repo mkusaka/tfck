@@ -127,6 +127,7 @@ type session struct {
 	ignoreProvider *providerCoverage
 	static         []staticFinding
 	misused        map[string]bool // Lines with a wrong call.
+	schemaRefs     map[string]bool // Lines with an attribute that a schema lacks.
 }
 
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
@@ -301,6 +302,9 @@ func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Nod
 	return Node{Kind: "declaration", Nullability: status, Address: safeAddress(addr), Type: t, Known: u.IsWhollyKnown(), Sensitive: len(marks) > 0, Dependencies: deps, Range: s.loc(r)}
 }
 func (s *session) finish() Report {
+	if s.assume == nil { // Cases keep errors apart from warnings.
+		s.softenAssumed()
+	}
 	if s.FixSources {
 		s.report.Sources = s.sources
 	}
