@@ -224,7 +224,7 @@ func assertExpansionDiagnostic(t *testing.T, r Report, address, code string) {
 		t.Fatalf("unexpected errors: %+v", r.Diagnostics)
 	}
 	want := map[string]bool{}
-	for _, code := range strings.Fields(code) {
+	for code := range strings.FieldsSeq(code) {
 		want[code] = true
 	}
 	for _, d := range r.Diagnostics {

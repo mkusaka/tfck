@@ -128,8 +128,7 @@ func (w *fallbackWalker) proof(e hcl.Expression) facts {
 		return f
 	}
 	path := attrPath(e)
-	for i := len(w.guards) - 1; i >= 0; i-- {
-		guard := w.guards[i]
+	for _, guard := range slices.Backward(w.guards) {
 		if !guard.active {
 			continue
 		}

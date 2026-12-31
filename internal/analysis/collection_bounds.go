@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -147,8 +148,7 @@ func (w *expansionWalk) length(m *module, e hcl.Expression, ctx *hcl.EvalContext
 			if obj.Type().HasAttribute(key.AsString()) {
 				b = valueBounds(obj.GetAttr(key.AsString()))
 				if cons, ok := unparen(x.Args[0]).(*hclsyntax.ObjectConsExpr); ok {
-					for i := len(cons.Items) - 1; i >= 0; i-- {
-						item := cons.Items[i]
+					for _, item := range slices.Backward(cons.Items) {
 						k, err := convert.Convert(read(item.KeyExpr), cty.String)
 						if err != nil || !k.IsKnown() || k.IsNull() {
 							return best

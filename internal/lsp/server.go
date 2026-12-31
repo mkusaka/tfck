@@ -48,7 +48,7 @@ var invalid = errors.New("invalid LSP frame")
 
 func readFrame(r *bufio.Reader) ([]byte, error) {
 	size := -1
-	for i := 0; i < 32; i++ {
+	for range 32 {
 		raw, prefix, e := r.ReadLine()
 		if e != nil {
 			return nil, e

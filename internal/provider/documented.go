@@ -80,7 +80,7 @@ func (f field) checkDocumented(path string, v cty.Value, ds *diagnostics) {
 	}
 	raw, _ := v.Unmark()
 	if !c.Permits(raw) {
-		*ds = append(*ds, Diagnostic{Code: "TFCK-V012", Severity: "warning", Attribute: path, Message: "The provider's description does not list this value.", Details: Details{Expected: c.Expectation(path), Actual: Display(v)}})
+		*ds = append(*ds, Diagnostic{Code: "TFCK-V012", Severity: "warning", Attribute: path, Message: "The provider's description does not list this value.", Expected: c.Expectation(path), Actual: Display(v)})
 	}
 }
 

@@ -1,9 +1,13 @@
 package analysis
 
 import (
+	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
@@ -57,19 +61,55 @@ func (w *flowWalker) Enter(n hclsyntax.Node) hcl.Diagnostics {
 				w.m.compareChoices(x, x.RHS, x.LHS)
 			}
 		}
-	case *hclsyntax.IndexExpr:
-		if w.guards == 0 {
-			w.m.checkKeyCoverage(x, w.ctx)
-		}
-	case *hclsyntax.ScopeTraversalExpr:
-		if w.guards == 0 {
-			w.m.checkOptionalUse(x)
-		}
+	}
+	if w.guards == 0 {
+		w.unguarded(n)
 	}
 	if flowGuard(n) {
 		w.guards++
 	}
 	return nil
+}
+
+// unguarded checks an expression that is evaluated whenever the whole is.
+func (w *flowWalker) unguarded(n hclsyntax.Node) {
+	operands := func(es ...hclsyntax.Expression) {
+		for _, e := range es {
+			if x, ok := unparen(e).(*hclsyntax.ScopeTraversalExpr); ok {
+				w.m.checkOptionalUse(x, w.loops, true)
+			}
+		}
+	}
+	switch x := n.(type) {
+	case *hclsyntax.IndexExpr:
+		w.m.checkKeyCoverage(x, w.ctx)
+		operands(x.Collection, x.Key)
+	case *hclsyntax.RelativeTraversalExpr:
+		w.m.checkEntryAttributes(x, w.ctx)
+	case *hclsyntax.ScopeTraversalExpr:
+		w.m.checkOptionalUse(x, w.loops, false)
+	case *hclsyntax.TemplateExpr:
+		operands(x.Parts...)
+	case *hclsyntax.UnaryOpExpr:
+		operands(x.Val)
+	case *hclsyntax.ConditionalExpr:
+		operands(x.Condition)
+	case *hclsyntax.ForExpr:
+		operands(x.CollExpr)
+	case *hclsyntax.BinaryOpExpr:
+		switch x.Op {
+		case hclsyntax.OpEqual, hclsyntax.OpNotEqual:
+		case hclsyntax.OpLogicalAnd, hclsyntax.OpLogicalOr:
+			operands(x.LHS)
+		default:
+			operands(x.LHS, x.RHS)
+		}
+	case *hclsyntax.FunctionCallExpr:
+		if !x.ExpandFinal {
+			operands(nonNullArguments(x)...)
+			w.m.checkFormat(x, w.ctx)
+		}
+	}
 }
 
 func (w *flowWalker) Exit(n hclsyntax.Node) hcl.Diagnostics {
@@ -152,11 +192,11 @@ func (m *module) declaredType(e hcl.Expression, loops []*hclsyntax.ForExpr, dept
 		return cty.NilType
 	}
 	root, steps := tr.Traversal.RootName(), tr.Traversal[1:]
-	for i := len(loops) - 1; i >= 0; i-- {
+	for i, loop := range slices.Backward(loops) {
 		switch root {
-		case loops[i].ValVar:
-			return declaredStep(m.declaredElement(loops[i].CollExpr, loops[:i], depth+1), steps)
-		case loops[i].KeyVar:
+		case loop.ValVar:
+			return declaredStep(m.declaredElement(loop.CollExpr, loops[:i], depth+1), steps)
+		case loop.KeyVar:
 			return cty.NilType
 		}
 	}
@@ -193,7 +233,7 @@ func (m *module) declaredElement(e hcl.Expression, loops []*hclsyntax.ForExpr, d
 		if x.Group {
 			return cty.NilType
 		}
-		return m.declaredType(x.ValExpr, append(loops[:len(loops):len(loops)], x), depth+1)
+		return m.declaredType(x.ValExpr, append(slices.Clip(loops), x), depth+1)
 	case *hclsyntax.FunctionCallExpr:
 		switch strings.TrimPrefix(x.Name, "core::") {
 		case "values", "tomap", "tolist", "toset":
@@ -297,47 +337,266 @@ func (m *module) checkKeyCoverage(x *hclsyntax.IndexExpr, ctx *hcl.EvalContext) 
 	}
 }
 
-// checkOptionalUse reports an attribute read from an optional object that has
-// no default: the read fails for every caller that omits the object. A block
-// with instances or dynamic content can depend on the same condition through
-// any path, so only expressions that Terraform always evaluates are reported.
-func (m *module) checkOptionalUse(x *hclsyntax.ScopeTraversalExpr) {
-	if len(x.Traversal) < 4 || x.Traversal.RootName() != "var" {
+// checkEntryAttributes handles collection[key].attribute, where the key is an
+// input and only some entries have the attribute, and lookup(..., {}).attribute.
+func (m *module) checkEntryAttributes(x *hclsyntax.RelativeTraversalExpr, ctx *hcl.EvalContext) {
+	if m.conditionalBlock(x.Range()) {
 		return
 	}
-	name := traversalName(x.Traversal[1])
-	d := m.items["var."+name]
-	if d == nil || d.block == nil || d.origin != "symbolic_input" || d.invalid || d.optional == cty.NilType || m.conditionalBlock(x.Range()) {
-		return
-	}
-	t, defaults := d.optional, d.defaults
-	for i, step := range x.Traversal[2 : len(x.Traversal)-1] {
-		attr := traversalName(step)
-		if attr == "" || !t.IsObjectType() || !t.HasAttribute(attr) {
+	switch source := unparen(x.Source).(type) {
+	case *hclsyntax.IndexExpr:
+		key := unparen(source.Key)
+		if !strings.HasPrefix(attrPath(key), "var.") {
+			return // Other keys often come from the entries that fit.
+		}
+		if v, _ := key.Value(ctx); v.IsKnown() {
 			return
 		}
-		optional := t.AttributeOptional(attr)
-		t = t.AttributeType(attr)
-		if defaults != nil {
-			if value, ok := defaults.DefaultValues[attr]; ok && !value.IsNull() {
-				optional = false
-			}
-			defaults = defaults.Children[attr]
+		v, ds := source.Collection.Value(ctx)
+		if ds.HasErrors() || v.IsMarked() || !v.IsKnown() || v.IsNull() || !v.Type().IsObjectType() {
+			return
 		}
-		if !optional {
+		choices := m.refine(key).choices
+		var missing []string
+		name, found := "", false
+		for _, entry := range sorted(v.Type().AttributeTypes()) {
+			if _, permitted := choices[entry]; len(choices) > 0 && !permitted {
+				continue
+			}
+			if gone := missingAttribute(v.GetAttr(entry), x.Traversal); gone != "" {
+				missing, name = append(missing, entry), gone
+			} else {
+				found = true
+			}
+		}
+		if len(missing) == 0 || !found {
+			return
+		}
+		m.possible++
+		m.addDetails(provider.Details{Actual: strings.Join(missing[:min(len(missing), 8)], ", ")}, "TFCK_KEY_COVERAGE", "warning",
+			"Not every entry of this collection has the attribute "+name+", so some values of "+attrPath(key)+" fail", x.Range())
+		m.possible--
+	case *hclsyntax.FunctionCallExpr:
+		if strings.TrimPrefix(source.Name, "core::") != "lookup" || len(source.Args) != 3 || source.ExpandFinal {
+			return
+		}
+		if v, _ := source.Args[1].Value(ctx); v.IsKnown() {
+			return
+		}
+		fallback, ds := source.Args[2].Value(ctx)
+		if ds.HasErrors() {
+			return
+		}
+		if name := missingAttribute(fallback, x.Traversal); name != "" {
+			m.possible++
+			m.add("TFCK_KEY_COVERAGE", "warning", "The default of lookup has no attribute "+name+", so this fails whenever the key is missing", x.Range(), source.Args[2].Range())
+			m.possible--
+		}
+	}
+}
+
+func missingAttribute(v cty.Value, steps hcl.Traversal) string {
+	for _, step := range steps {
+		name := traversalName(step)
+		if name == "" || v.IsMarked() || !v.IsKnown() || v.IsNull() || !v.Type().IsObjectType() {
+			return ""
+		}
+		if !v.Type().HasAttribute(name) {
+			return name
+		}
+		v = v.GetAttr(name)
+	}
+	return ""
+}
+
+// optionalContract is the declared type of a value with its optional
+// attributes. input names the variable, and path the value itself.
+type optionalContract struct {
+	t        cty.Type
+	defaults *typeexpr.Defaults
+	input    *decl
+	path     string
+}
+
+func (c optionalContract) element() optionalContract {
+	if c.input == nil || !c.t.IsCollectionType() {
+		return optionalContract{}
+	}
+	c.t = c.t.ElementType()
+	if c.defaults != nil {
+		c.defaults = c.defaults.Children[""]
+	}
+	return c
+}
+
+// contract follows a reference to an input: directly, as each.value, or as a
+// variable of a for expression over all elements.
+func (m *module) contract(tr hcl.Traversal, loops []*hclsyntax.ForExpr, depth int) (out optionalContract, steps hcl.Traversal) {
+	if len(tr) < 2 && len(loops) == 0 || depth > 8 {
+		return out, nil
+	}
+	whole := func(e hcl.Expression, loops []*hclsyntax.ForExpr) optionalContract {
+		x, ok := unparen(e).(*hclsyntax.ScopeTraversalExpr)
+		if !ok {
+			return optionalContract{}
+		}
+		c, steps := m.contract(x.Traversal, loops, depth+1)
+		for _, step := range steps {
+			if c, _, _ = c.step(step); c.input == nil {
+				break
+			}
+		}
+		return c
+	}
+	root := tr.RootName()
+	for i, loop := range slices.Backward(loops) {
+		switch root {
+		case loop.ValVar:
+			if out = whole(loop.CollExpr, loops[:i]).element(); out.input != nil {
+				out.path = root
+			}
+			return out, tr[1:]
+		case loop.KeyVar:
+			return out, nil
+		}
+	}
+	if len(tr) < 2 {
+		return out, nil
+	}
+	name := traversalName(tr[1])
+	switch root {
+	case "var":
+		if d := m.items["var."+name]; d != nil && d.block != nil && d.origin == "symbolic_input" && !d.invalid && d.optional != cty.NilType {
+			out = optionalContract{d.optional, d.defaults, d, "var." + name}
+		}
+	case "each":
+		if name == "value" && m.current != nil && m.current.block != nil {
+			if a := m.attributesOf(m.current.block.Body)["for_each"]; a != nil {
+				if out = whole(a.Expr, nil).element(); out.input != nil {
+					out.path = "each.value"
+				}
+			}
+		}
+	}
+	return out, tr[2:]
+}
+
+// step returns the contract of an attribute, and whether callers can omit it.
+func (c optionalContract) step(step hcl.Traverser) (next optionalContract, name string, optional bool) {
+	name = traversalName(step)
+	if c.input == nil || name == "" || !c.t.IsObjectType() || !c.t.HasAttribute(name) {
+		return optionalContract{}, name, false
+	}
+	optional = c.t.AttributeOptional(name)
+	c.t = c.t.AttributeType(name)
+	c.path += "." + name
+	if c.defaults != nil {
+		if value, ok := c.defaults.DefaultValues[name]; ok && !value.IsNull() {
+			optional = false
+		}
+		c.defaults = c.defaults.Children[name]
+	}
+	return c, name, optional
+}
+
+// checkOptionalUse reports the use of an optional attribute without a default
+// where null fails: an attribute read from it, or as an operand. That happens
+// for every caller that omits it. A block with instances or dynamic content
+// can depend on the same condition through any path, so only expressions that
+// Terraform always evaluates are reported, or for each.value those that it
+// evaluates for every element.
+func (m *module) checkOptionalUse(x *hclsyntax.ScopeTraversalExpr, loops []*hclsyntax.ForExpr, operand bool) {
+	c, steps := m.contract(x.Traversal, loops, 0)
+	if c.input == nil || m.conditionalBlock(x.Range()) && (!strings.HasPrefix(c.path, "each.") || m.conditionalInstance(x.Range())) {
+		return
+	}
+	for i, step := range steps {
+		next, name, optional := c.step(step)
+		if next.input == nil {
+			return
+		}
+		c = next
+		if !optional || i == len(steps)-1 && !operand {
 			continue
 		}
-		path := traversalPath(x.Traversal[:3+i])
-		for _, v := range m.blocksOf(d.block.Body, "validation") {
-			if cond := m.attributesOf(v.Body)["condition"]; cond != nil && mentions(cond.Expr, path) {
+		for _, v := range m.blocksOf(c.input.block.Body, "validation") {
+			if cond := m.attributesOf(v.Body)["condition"]; cond != nil && (mentions(cond.Expr, c.path) || m.names(cond.Expr, name)) {
 				return // The input's own contract may exclude null.
 			}
 		}
+		details, message := provider.Details{Expected: "a non-null value", Actual: "null when omitted"}, " is optional and has no default. This operation fails for callers that omit it."
+		if i < len(steps)-1 {
+			details.Expected, message = "a non-null object", " is optional and has no default. Reading an attribute of it fails for callers that omit it."
+		}
 		m.possible++
-		m.addDetails(provider.Details{Expected: "a non-null object", Actual: "null when omitted"}, "TFCK_OPTIONAL_USE", "warning",
-			path+" is optional and has no default. Reading an attribute of it fails for callers that omit it.", x.Range())
+		m.addDetails(details, "TFCK_OPTIONAL_USE", "warning", c.path+message, x.Range())
 		m.possible--
 		return
+	}
+}
+
+// names reports whether an expression contains a name anywhere.
+func (m *module) names(e hcl.Expression, name string) bool {
+	r := e.Range()
+	src := m.sources[r.Filename]
+	return r.End.Byte <= len(src) && strings.Contains(string(r.SliceBytes(src)), name)
+}
+
+// conditionalInstance is conditionalBlock for expressions with each.value.
+func (m *module) conditionalInstance(r hcl.Range) bool {
+	body, ok := m.current.block.Body.(*hclsyntax.Body)
+	return !ok || inDynamic(body, r)
+}
+
+// nonNullArguments returns arguments for which null is an error.
+func nonNullArguments(x *hclsyntax.FunctionCallExpr) []hclsyntax.Expression {
+	if len(x.Args) == 0 {
+		return nil
+	}
+	switch strings.TrimPrefix(x.Name, "core::") {
+	case "join", "concat", "setunion", "split":
+		return x.Args
+	case "length", "keys", "values", "flatten", "distinct", "reverse", "sort", "compact", "lower", "upper", "trimspace", "contains", "lookup", "zipmap", "sum", "one", "alltrue", "anytrue":
+		return x.Args[:1]
+	}
+	return nil
+}
+
+// checkFormat compares the verbs of a constant format with the arguments, and
+// compiles a constant pattern. An unknown argument otherwise hides both until
+// the plan.
+func (m *module) checkFormat(x *hclsyntax.FunctionCallExpr, ctx *hcl.EvalContext) {
+	constant := func(i int) (string, bool) {
+		if len(x.Args) <= i {
+			return "", false
+		}
+		v, ds := x.Args[i].Value(ctx)
+		if ds.HasErrors() || v.IsMarked() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+			return "", false
+		}
+		return v.AsString(), true
+	}
+	if v, _ := x.Value(ctx); v.IsWhollyKnown() {
+		return // Evaluation has reported it.
+	}
+	switch strings.TrimPrefix(x.Name, "core::") {
+	case "format", "formatlist":
+		text, ok := constant(0)
+		if !ok {
+			return
+		}
+		if verbs, ok := formatVerbs([]byte(text)); ok && verbs != len(x.Args)-1 {
+			m.addDetails(provider.Details{Expected: fmt.Sprint(verbs, " values"), Actual: fmt.Sprint(len(x.Args)-1, " values")}, "TFCK_EXPRESSION", "error",
+				"The number of values does not match the format", x.Range())
+		}
+	case "replace":
+		text, ok := constant(1)
+		if !ok || len(text) < 2 || !strings.HasPrefix(text, "/") || !strings.HasSuffix(text, "/") {
+			return
+		}
+		if _, err := regexp.Compile(text[1 : len(text)-1]); err != nil {
+			m.add("TFCK_EXPRESSION", "error", "Invalid regular expression", x.Args[1].Range())
+		}
 	}
 }
 
@@ -368,16 +627,16 @@ func (m *module) conditionalBlock(r hcl.Range) bool {
 	if !ok || body.Attributes["count"] != nil || body.Attributes["for_each"] != nil {
 		return true
 	}
-	var dynamic func(*hclsyntax.Body) bool
-	dynamic = func(body *hclsyntax.Body) bool {
-		for _, b := range body.Blocks {
-			if b.Range().Overlaps(r) && (b.Type == "dynamic" || dynamic(b.Body)) {
-				return true
-			}
+	return inDynamic(body, r)
+}
+
+func inDynamic(body *hclsyntax.Body, r hcl.Range) bool {
+	for _, b := range body.Blocks {
+		if b.Range().Overlaps(r) && (b.Type == "dynamic" || inDynamic(b.Body, r)) {
+			return true
 		}
-		return false
 	}
-	return dynamic(body)
+	return false
 }
 
 // checkDefault evaluates the validations of an input with its own default.
@@ -392,6 +651,12 @@ func (m *module) checkDefault(b *hcl.Block, name string, value cty.Value, at hcl
 		}
 		ctx := m.context(cond.Expr, bindings{"var": cty.ObjectVal(bindings{name: value})})
 		result, ds := cond.Expr.Value(ctx)
+		if ds.HasErrors() && value.IsWhollyKnown() && !slices.ContainsFunc(cond.Expr.Variables(), func(tr hcl.Traversal) bool {
+			return tr.RootName() != "var" || len(tr) < 2 || traversalName(tr[1]) != name
+		}) {
+			m.add("TFCK_DEFAULT_INVALID", "warning", "The validation of this input fails with an error for the default. Every plan that omits the input fails.", at, cond.Expr.Range())
+			return
+		}
 		if ds.HasErrors() || result.IsMarked() || result.Type() != cty.Bool || !result.IsKnown() || result.IsNull() || result.True() {
 			continue
 		}

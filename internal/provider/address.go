@@ -33,8 +33,8 @@ func ImpliedSource(local string) string {
 func ResourceKey(address, name string) string { return address + "/" + name }
 
 func resourceParts(resource string) (address, name string) {
-	if i := strings.LastIndexByte(resource, '/'); i >= 0 {
-		return resource[:i], resource[i+1:]
+	if before, after, ok := strings.CutLast(resource, "/"); ok {
+		return before, after
 	}
 	local := strings.TrimPrefix(strings.TrimPrefix(resource, "data."), "ephemeral.")
 	local, _, _ = strings.Cut(local, "_")

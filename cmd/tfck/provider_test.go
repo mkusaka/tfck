@@ -315,10 +315,8 @@ resource "fixture_probe" "next" {
 		}
 	})
 	t.Run("ambiguous filename uses resource type", func(t *testing.T) {
-		// Nothing calls it any more, so it would be a root of its own.
-		if err := os.RemoveAll(filepath.Join(root, "child")); err != nil {
-			t.Fatal(err)
-		}
+		root := t.TempDir() // Without the module of the cases above.
+		base := append([]string{root}, base[1:]...)
 		writeProviderFixture(t, filepath.Join(root, "main.tf"), `terraform {
  required_providers {
   fixture = { source = "example/stable" }
@@ -338,6 +336,8 @@ resource "fixture_item" "second" {
 		}
 	})
 	t.Run("same filename type with disjoint schemas", func(t *testing.T) {
+		root := t.TempDir()
+		base := append([]string{root}, base[1:]...)
 		first, second := link("fallback_first"), link("fallback_second")
 		const config = `resource "fixture_item" "first" { label = "ok" }
 resource "fixture_probe" "second" { gate = "relaxed" }

@@ -18,7 +18,7 @@ func TestTerraformTestdata(t *testing.T) {
 	if bin == "" || source == "" {
 		t.Skip("set TFCK_TERRAFORM and TFCK_TERRAFORM_TESTDATA to compare configurations")
 	}
-	for _, group := range strings.Fields("valid-files valid-modules invalid-files invalid-modules error-files warning-files") {
+	for group := range strings.FieldsSeq("valid-files valid-modules invalid-files invalid-modules error-files warning-files") {
 		dir := filepath.Join(source, group)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -65,7 +65,7 @@ func TestTerraformTestdata(t *testing.T) {
 					var ds []terraformTestDiagnostic
 					if args[0] == "init" {
 						// Init emits a stream, not the single JSON document from validate.
-						for _, line := range strings.Split(string(out), "\n") {
+						for line := range strings.SplitSeq(string(out), "\n") {
 							var event struct{ Diagnostic terraformTestDiagnostic }
 							if json.Unmarshal([]byte(line), &event) == nil && event.Diagnostic.Severity == "error" {
 								ds = append(ds, event.Diagnostic)

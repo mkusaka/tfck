@@ -22,9 +22,10 @@ func githubAnnotations(out io.Writer, r analysis.Report) error {
 		if level == "info" {
 			level = "notice"
 		}
-		text := d.Message
+		var text strings.Builder
+		text.WriteString(d.Message)
 		for _, extra := range detailLines(d) {
-			text += "\n" + extra
+			text.WriteString("\n" + extra)
 		}
 		// A column range is only valid on one line.
 		columns := ""
@@ -32,7 +33,7 @@ func githubAnnotations(out io.Writer, r analysis.Report) error {
 			columns = fmt.Sprintf(",col=%d,endColumn=%d", d.Range.Column, d.Range.EndColumn)
 		}
 		if _, err := fmt.Fprintf(out, "::%s file=%s,line=%d,endLine=%d%s,title=%s::%s\n", level, property.Replace(d.Range.File),
-			d.Range.Line, d.Range.EndLine, columns, property.Replace(d.Code), data.Replace(text)); err != nil {
+			d.Range.Line, d.Range.EndLine, columns, property.Replace(d.Code), data.Replace(text.String())); err != nil {
 			return err
 		}
 	}

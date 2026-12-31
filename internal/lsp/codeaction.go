@@ -86,7 +86,7 @@ func codeActions(ctx context.Context, name string, doc *document, b buffer, vers
 		case "TFCK_REFERENCE", "TFCK_BLOCK", "TFCK_ARGUMENT":
 			code = d.Code
 		}
-		requests = append(requests, fix.NameRequest{Span: fix.Span{Start: a, End: z}, Code: code, Suggestion: d.Data.Suggestion})
+		requests = append(requests, fix.NameRequest{Start: a, End: z, Code: code, Suggestion: d.Data.Suggestion})
 	}
 	if ctx.Err() != nil {
 		return result

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/mkusaka/tfck/internal/graph"
 )
 
 // idleness explains why a declaration has no effect.
@@ -183,39 +185,36 @@ func (p *project) facts(dir string) *moduleFacts {
 // number of locals and modules, with the first one that it goes to in vain.
 func idleReferences(facts map[string]*moduleFacts) map[string]map[string]consumer {
 	type place struct{ dir, key string }
-	live := map[place]bool{}
-	sources := map[place][]place{} // What a declaration gets its value from.
-	var queue []place
-	mark := func(at place) {
-		if !live[at] {
-			live[at] = true
-			queue = append(queue, at)
+	index := map[place]int{}
+	var live []bool
+	number := func(at place) int {
+		i, ok := index[at]
+		if !ok {
+			i = len(live)
+			index[at], live = i, append(live, false)
 		}
+		return i
 	}
+	var flows []graph.Edge // A declaration is used if one that it flows into is.
 	for dir, f := range facts {
 		for key, consumers := range f.uses {
+			from := number(place{dir, key})
 			for _, c := range consumers {
 				if to := facts[c.dir]; c.key == "" || to == nil || to.opaque || to.declared[c.key] == nil {
-					mark(place{dir, key})
+					live[from] = true
 				} else {
-					sources[place{c.dir, c.key}] = append(sources[place{c.dir, c.key}], place{dir, key})
+					flows = append(flows, graph.Edge{From: from, To: number(place{c.dir, c.key})})
 				}
 			}
 		}
 	}
-	for len(queue) > 0 {
-		at := queue[0]
-		queue = queue[1:]
-		for _, from := range sources[at] {
-			mark(from)
-		}
-	}
+	graph.Spread(live, flows)
 	out := map[string]map[string]consumer{}
 	for dir, f := range facts {
 		out[dir] = map[string]consumer{}
 		for key := range f.declared {
 			kind, _, _ := strings.Cut(key, ".")
-			if (kind == "var" || kind == "local" || kind == "data") && !live[place{dir, key}] {
+			if i, used := index[place{dir, key}]; (kind == "var" || kind == "local" || kind == "data") && !(used && live[i]) {
 				out[dir][key] = consumer{}
 				if uses := f.uses[key]; len(uses) > 0 {
 					out[dir][key] = uses[0]

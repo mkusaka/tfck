@@ -256,12 +256,12 @@ func diagnosticScopeVisible(expr hcl.Expression, ctx *hcl.EvalContext, d *hcl.Di
 		}
 		return nil
 	})
-	for i := len(scopes) - 1; i >= 0; i-- {
+	for _, scope := range slices.Backward(scopes) {
 		if inner == nil || inner == ctx {
 			return false
 		}
 		inner = inner.Parent()
-		v := diagnosticValue(scopes[i].CollExpr, inner)
+		v := diagnosticValue(scope.CollExpr, inner)
 		if v == cty.NilVal || v.ContainsMarked() {
 			return false
 		}

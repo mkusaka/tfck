@@ -257,11 +257,8 @@ func (src syntax) unsafe(ctx context.Context, findings []finding) {
 					}
 					changes = append(changes, change{Span{earlier.KeyExpr.StartRange().Start.Byte, n.Items[j+1].KeyExpr.StartRange().Start.Byte}, ""})
 				}
-				for _, j := range keys[i+1:] {
-					if j == keys[i] { // Every duplicate finding needs the same atomic edit.
-						changes = nil
-						break
-					}
+				if slices.Contains(keys[i+1:], keys[i]) { // Every duplicate finding needs the same atomic edit.
+					changes = nil
 				}
 				if len(changes) != 0 {
 					mark(site, "TFCK_DUPLICATE_KEY", changes, nil)

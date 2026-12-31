@@ -19,7 +19,7 @@ var provisionerArgs = map[string]map[string]cty.Type{
 // Terraform validates against the union of SSH and WinRM argument schemas.
 var connectionArgs = func() map[string]cty.Type {
 	fields := map[string]cty.Type{}
-	for _, name := range strings.Fields("host type user password timeout script_path target_platform private_key certificate host_key agent_identity proxy_scheme proxy_host proxy_user_name proxy_user_password bastion_host bastion_host_key bastion_user bastion_password bastion_private_key bastion_certificate cacert") {
+	for name := range strings.FieldsSeq("host type user password timeout script_path target_platform private_key certificate host_key agent_identity proxy_scheme proxy_host proxy_user_name proxy_user_password bastion_host bastion_host_key bastion_user bastion_password bastion_private_key bastion_certificate cacert") {
 		fields[name] = cty.String
 	}
 	for _, name := range []string{"port", "proxy_port", "bastion_port"} {
