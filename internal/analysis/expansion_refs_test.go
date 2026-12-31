@@ -16,6 +16,7 @@ variable "items" { type = map(string) }
 variable "names" { type = list(string) }
 variable "uncertain" { type = any }
 locals {
+  names = [var.name]
   len = length(var.items)
   proven = (max(local.len, 2) + min(local.len, 1)) * 2
   derived = aws_sqs_queue.app[0].arn
@@ -31,7 +32,13 @@ resource "aws_sqs_queue" "origin" {
   for_each = { for k, v in var.items : k => v }
   name = each.value
 }
-data "sample" "remote" {}
+data "sample" "remote" { depends_on = [aws_sqs_queue.singleton] }
+data "sample" "planned" {
+  name = var.name
+  filter { values = local.names }
+}
+data "sample" "managed" { name = aws_sqs_queue.app[0].name }
+data "sample" "indirect" { name = data.sample.managed.name }
 check "input" {
   assert {
     condition = var.create
@@ -78,6 +85,10 @@ func TestExpansionChecks(t *testing.T) {
 		{"configured by iteration", "for_each = toset([for v in aws_sqs_queue.origin : v.name])", ""},
 		{"omitted optional is not computed", "for_each = toset(aws_sqs_queue.app[*].name_prefix)", "TFCK_KEYS"},
 		{"data source", "for_each = tomap(data.sample.remote.items)", "TFCK_KEYS"},
+		{"data source read during planning", `count = data.sample.planned.name == "" ? 1 : 0`, ""},
+		{"list from a data source read during planning", "count = length(slice(data.sample.planned.items, 0, 3))", ""},
+		{"data source refers to a managed resource", `count = data.sample.managed.name == "" ? 1 : 0`, "TFCK_COUNT"},
+		{"data source refers to a managed resource indirectly", `count = data.sample.indirect.name == "" ? 1 : 0`, "TFCK_COUNT"},
 		{"ambiguous fallback", `for_each = toset([try(var.names[0], local.derived)])`, "TFCK_KEYS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,7 +112,10 @@ func TestForwardedCountProof(t *testing.T) {
 			opt := snapshot(t, fmt.Sprintf(`variable "names" { type = list(string) }
 variable "enabled" { type = bool }
 variable "limit" { type = number }
-data "fixture" "remote" {}
+data "fixture" "remote" {
+  depends_on = [terraform_data.first]
+}
+resource "terraform_data" "first" {}
 locals {
   rows = slice(%s, 0, 3)
   subnets = [for i, row in local.rows : tostring(i)]
