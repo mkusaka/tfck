@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/builtin"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -69,11 +70,18 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		before := m.report.Errors
 		raw := m.eval(x.Expr, nil)
-		if raw.HasMarkDeep("ephemeral") {
-			m.add("TFCK_EPHEMERAL", "error", "count cannot use an ephemeral value", x.Expr.Range())
-			return cty.DynamicVal
+		if severity := marks.Status(raw, "ephemeral"); severity != "" {
+			m.add("TFCK_EPHEMERAL", severity, "count cannot use an ephemeral value", x.Expr.Range())
+			if severity == "error" {
+				return cty.DynamicVal
+			}
 		}
-		n, _ := raw.Unmark()
+		n, countMarks := raw.Unmark()
+		for mark := range countMarks {
+			if !marks.IsPayload(mark) {
+				delete(countMarks, mark)
+			}
+		}
 		m.checkMetaNull(x.Expr)
 		v, err := convert.Convert(n, cty.Number)
 		if err != nil || v.IsNull() {
@@ -81,7 +89,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		m.warnCoercion(x.Expr, x.Expr.Range(), n.Type(), v.Type())
-		at := func(i cty.Value) cty.Value { return one(bindings{"count": cty.ObjectVal(bindings{"index": i})}) }
+		at := func(i cty.Value) cty.Value {
+			return one(bindings{"count": cty.ObjectVal(bindings{"index": i.WithMarks(countMarks)})})
+		}
 		if !v.IsKnown() {
 			dep := expansionUnknown
 			walk := expansionWalkBudget
@@ -107,7 +117,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 					result = result.Refine().CollectionLengthLowerBound(int(n)).NewValue()
 				}
 			}
-			return result
+			return marks.WithElement(result.WithMarks(countMarks), sample)
 		}
 		size, acc := v.AsBigFloat().Int64()
 		if acc != 0 || size < 0 {
@@ -139,7 +149,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			}
 			out = append(out, at(cty.NumberIntVal(i)))
 		}
-		return cty.TupleVal(out)
+		return cty.TupleVal(out).WithMarks(countMarks)
 	}
 	x := a["for_each"]
 	if x == nil {
@@ -148,15 +158,28 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	before := m.report.Errors
 	raw := m.eval(x.Expr, nil)
 	m.checkMetaNull(x.Expr)
-	v, marks := raw.Unmark()
+	outer, payload := marks.Split(raw)
+	v, keyMarks := outer.Unmark()
 	t := v.Type()
-	if raw.HasMark("ephemeral") || t.IsSetType() && raw.HasMarkDeep("ephemeral") {
+	if t.IsSetType() {
+		_, keyMarks = marks.Uncertain(raw).UnmarkDeep()
+	}
+	if _, ephemeral := keyMarks["ephemeral"]; ephemeral {
 		m.add("TFCK_EPHEMERAL", "error", "for_each keys cannot depend on an ephemeral value", x.Expr.Range())
 		return cty.DynamicVal
 	}
-	if len(marks) > 0 || t.IsSetType() && raw.ContainsMarked() {
-		m.add("TFCK_KEY", "error", "Marked instance keys are not permitted", x.Range)
-		return cty.DynamicVal
+	for mark := range keyMarks {
+		if !marks.IsPayload(mark) {
+			m.add("TFCK_KEY", "error", "Marked instance keys are not permitted", x.Range)
+			return cty.DynamicVal
+		}
+	}
+	keyValue := cty.UnknownVal(cty.String).RefineNotNull().WithMarks(keyMarks)
+	if marks.Status(keyValue, "ephemeral") == "deferred" {
+		m.add("TFCK_EPHEMERAL", "deferred", "for_each keys may depend on an ephemeral value", x.Expr.Range())
+	}
+	if marks.Status(keyValue, "sensitive") == "deferred" {
+		m.add("TFCK_SENSITIVE", "deferred", "for_each keys may depend on a sensitive value", x.Expr.Range())
 	}
 	if v.IsNull() || t != cty.DynamicPseudoType && !t.IsMapType() && !t.IsObjectType() && !(t.IsSetType() && (t.ElementType() == cty.String || t.ElementType() == cty.DynamicPseudoType)) {
 		m.add("TFCK_EACH", "error", "Expected a map, object or set of strings", x.Range)
@@ -182,16 +205,17 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			dep = walk.expr(m, x.Expr, nil, true, nil)
 		}
 		item := cty.DynamicVal
-		if t.IsCollectionType() {
+		if payload != cty.NilVal {
+			item = payload
+		} else if t.IsCollectionType() {
 			item = cty.UnknownVal(t.ElementType())
 		}
 		m.current.virtual = true
 		m.possible++
-		key := cty.UnknownVal(cty.String).RefineNotNull()
 		if t.IsSetType() {
-			item = key
+			item = keyValue
 		}
-		sample := at(key, item)
+		sample := at(keyValue, item.WithMarks(keyMarks))
 		m.possible--
 		stringSet := t.IsSetType() && t.ElementType() == cty.String
 		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
@@ -206,7 +230,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.add("TFCK_NULL_META", "warning", "An input set may contain a null instance key", x.Expr.Range())
 			m.possible--
 		}
-		return cty.UnknownVal(cty.Map(sample.Type()))
+		return marks.WithElement(cty.UnknownVal(cty.Map(sample.Type())).WithMarks(keyMarks), sample)
 	}
 	if v.LengthInt() == 0 {
 		m.incompleteIgnoreBody(b.Body)
@@ -231,9 +255,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.add("TFCK_KEY", "error", "Null instance key", x.Range)
 			continue
 		}
-		out[k.AsString()] = at(k, item)
+		out[k.AsString()] = at(k.WithMarks(keyMarks), item.WithMarks(keyMarks))
 	}
-	return cty.ObjectVal(out)
+	return cty.ObjectVal(out).WithMarks(keyMarks)
 }
 
 // Terraform checks argument lifetime even when a managed resource or data
@@ -360,7 +384,8 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		before := m.report.Errors
-		coll, marks := m.eval(a.Expr, scope).Unmark()
+		outer, payload := marks.Split(m.eval(a.Expr, scope))
+		coll, outerMarks := outer.Unmark()
 		labels := attrs["labels"]
 		t := coll.Type()
 		if coll.IsNull() || t != cty.DynamicPseudoType && !coll.CanIterateElements() {
@@ -374,7 +399,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 				m.current.eachType = cty.NilType
 				defer func() { m.current.eachType = outer }()
 			}
-			item := cty.ObjectVal(bindings{"key": key, "value": value}).WithMarks(marks)
+			item := cty.ObjectVal(bindings{"key": key, "value": value}).WithMarks(outerMarks)
 			inner := iteratorScope(scope, iter, item)
 			label := cty.NilVal
 			if labels != nil {
@@ -431,6 +456,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		if unknown && bounds.upper != 0 {
 			unknownCount(bounds)
 			key, value := dynamicElement(t)
+			if payload != cty.NilVal {
+				value = payload
+			}
 			if value.Type() == cty.DynamicPseudoType {
 				m.add("TFCK_DYNAMIC", "deferred", "Dynamic block element type is unknown", a.Range)
 			}
@@ -514,7 +542,11 @@ func dynamicElement(t cty.Type) (key, value cty.Value) {
 }
 func nestedValue(group provider.BlockGroup) cty.Value {
 	if group.UnknownCount {
-		return cty.DynamicVal
+		v := cty.DynamicVal
+		for _, item := range group.Instances {
+			v = marks.WithPossible(v, item.Value)
+		}
+		return v
 	}
 	items := make([]cty.Value, 0, len(group.Instances))
 	keyed := bindings{}

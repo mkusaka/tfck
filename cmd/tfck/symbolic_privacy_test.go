@@ -13,6 +13,72 @@ import (
 	"github.com/mkusaka/tfck/internal/provider"
 )
 
+func TestVirtualCollectionMarksNeverRendered(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "child"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string]string{
+		"main.tf": `variable "items" { type = map(string) }
+module "item" {
+  source = "./child"
+  for_each = var.items
+}
+locals {
+  private = [for v in module.item : v.secret]
+  temporary = [for v in module.item : v.session]
+  opaque = try(module.item["missing"].secret, {})
+}
+output "private" { value = local.private }
+output "temporary" { value = local.temporary }
+output "opaque" { value = local.opaque }
+`,
+		"child/main.tf": `output "secret" {
+  value = { hidden_sensitive_field = "value" }
+  sensitive = true
+}
+output "session" {
+  value = { hidden_ephemeral_field = "value" }
+  ephemeral = true
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(raw []byte) {
+		t.Helper()
+		if bytes.Contains(raw, []byte("hidden_sensitive_field")) || bytes.Contains(raw, []byte("hidden_ephemeral_field")) {
+			t.Fatal("a marked shape escaped")
+		}
+	}
+	for _, args := range [][]string{
+		{"diagnose", root, "--format", "text"},
+		{"diagnose", root, "--format", "json"},
+		{"diagnose", root, "--format", "sarif"},
+		{"debug", root},
+		{"type", "local.private", "--root", root},
+		{"explain", "local.opaque", "--root", root},
+	} {
+		var out, stderr bytes.Buffer
+		run(append(args, "--offline"), &out, &stderr)
+		if out.Len() == 0 || stderr.Len() != 0 {
+			t.Fatalf("%s did not return a report", args[0])
+		}
+		check(out.Bytes())
+		if args[0] != "diagnose" && !bytes.Contains(out.Bytes(), []byte(`"redacted"`)) {
+			t.Fatalf("%s did not redact the marked result", args[0])
+		}
+	}
+	diagnostics := editorDiagnostics(t.Context(), analysis.Options{}, root, nil)
+	encoded, err := json.Marshal(diagnostics)
+	if err != nil || len(diagnostics) == 0 {
+		t.Fatal("editor diagnostics did not return a report")
+	}
+	check(encoded)
+}
+
 func TestGeneratedMarkedInputsNeverRendered(t *testing.T) {
 	const seed = 4129
 	t.Logf("PCG seed=(%d, 0)", seed)

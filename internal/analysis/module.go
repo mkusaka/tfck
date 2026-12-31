@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hjson "github.com/hashicorp/hcl/v2/json"
 	"github.com/mkusaka/tfck/internal/builtin"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -630,7 +631,7 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 	// Each instance can use the same feedback expression over the same shape.
 	// Keep one projection, not one padded collection per reference.
 	reusable := !full && len(call.instances) > 1
-	shape := call.shape
+	shape, shapeMarks := call.shape.Unmark()
 	project := func(slot, key cty.Value) cty.Value {
 		if slot.Type() != cty.Number || m.ctx.Err() != nil {
 			return cty.DynamicVal
@@ -702,20 +703,12 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 		if len(call.instances) > 0 {
 			sample = project(cty.Zero, cty.DynamicVal)
 		}
-		_, marks := sample.UnmarkDeep()
-		if len(marks) > 0 && !full && len(paths) == 1 && len(paths[0]) > 1 {
-			// A virtual collection must lift its marks. For a single known
-			// projection, lift only marks on the selected value.
-			if selected, ds := paths[0][1:].TraverseRel(sample); !ds.HasErrors() {
-				_, marks = selected.UnmarkDeep()
-			}
-		}
 		if t.IsListType() {
 			v = cty.UnknownVal(cty.List(sample.Type())).Refine().CollectionLengthLowerBound(shape.Range().LengthLowerBound()).NewValue()
 		} else {
 			v = cty.UnknownVal(cty.Map(sample.Type()))
 		}
-		v = v.WithMarks(marks)
+		v = marks.WithElement(v, sample)
 	case t.IsTupleType():
 		out := make([]cty.Value, 0, shape.LengthInt())
 		for it := shape.ElementIterator(); it.Next(); {
@@ -731,6 +724,7 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 		}
 		v = cty.ObjectVal(out)
 	}
+	v = v.WithMarks(shapeMarks)
 	if full {
 		d.val, d.done, call.full = v, true, false
 		if child := call.singleChild(); child != nil {

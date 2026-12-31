@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
@@ -45,16 +46,14 @@ func collections(m map[string]fn) {
 			v := a[0]
 			switch name {
 			case "issensitive":
+				if !v.HasMark("sensitive") && marks.MayBeMarked(v, "sensitive") {
+					return cty.UnknownVal(cty.Bool), nil
+				}
 				return cty.BoolVal(v.HasMark("sensitive")), nil
 			case "sensitive":
 				return v.Mark("sensitive"), nil
 			case "ephemeralasnull":
-				return cty.Transform(v, func(_ cty.Path, x value) (value, error) {
-					if x.HasMark("ephemeral") {
-						return cty.NullVal(x.Type()), nil
-					}
-					return x, nil
-				})
+				return marks.EphemeralAsNull(v)
 			default:
 				u, marks := v.Unmark()
 				delete(marks, "sensitive")
