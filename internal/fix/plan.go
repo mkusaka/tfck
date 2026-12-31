@@ -53,6 +53,17 @@ const maxRounds = 3
 // Plan only returns edits in the original snapshot, never in intermediate overlays.
 func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map[string]string, stderr io.Writer) (Result, error) {
 	opt.FixSources = true
+	// Verify edits against the original severities, but do not repair a rule that is off.
+	suppressed = maps.Clone(suppressed)
+	for code, level := range opt.Rules {
+		if level == "off" {
+			if suppressed == nil {
+				suppressed = map[string]string{}
+			}
+			suppressed[code] = level
+		}
+	}
+	opt.Rules = nil
 	if opt.Cache == nil {
 		opt.Cache = new(analysis.SyntaxCache)
 	}
@@ -160,7 +171,7 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 	for _, d := range report.Diagnostics {
 		file := d.Range.File
 		tail := configTail(file)
-		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
+		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && suppressed[d.Code] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
 			byFile[file] = append(byFile[file], d)
 		}
 	}

@@ -1,6 +1,9 @@
 package provider
 
-import "github.com/zclconf/go-cty/cty"
+import (
+	"github.com/mkusaka/tfck/internal/marks"
+	"github.com/zclconf/go-cty/cty"
+)
 
 // MarkSensitive applies schema annotations without losing existing value
 // marks. A whole unknown container is marked if a child could be sensitive.
@@ -38,8 +41,12 @@ func (r *Registry) MarkSensitive(resource, attribute string, v cty.Value) cty.Va
 				}
 			}
 		}
-		if current.sensitive || (!x.IsKnown() && current.nested != nil && current.nested.sensitive) {
+		if current.sensitive {
 			return x.Mark("sensitive"), nil
+		}
+		if !x.IsKnown() && current.nested != nil && current.nested.sensitive {
+			// The schema names sensitive children, but an optional block may be absent.
+			return marks.Maybe(x, "sensitive"), nil
 		}
 		return x, nil
 	})

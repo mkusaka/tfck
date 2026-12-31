@@ -1,0 +1,35 @@
+name: tfck
+description: Check the Terraform root modules that a pull request affects, without state or cloud credentials
+inputs:
+  directory:
+    description: Directory that contains the root modules, relative to the repository
+    default: .
+  base:
+    description: Revision to compare with. Without one, only the directory itself is checked as a root module.
+    default: ${{ github.event.pull_request.base.sha }}
+  init:
+    description: Install modules and providers with tfck init. Needs terraform on PATH and runs the providers to read their schemas.
+    default: "true"
+  provider-validation:
+    description: static, or rpc to also let the installed providers validate arguments
+    default: static
+  fail-on:
+    description: error or warning
+    default: error
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - shell: bash
+      run: go build -C "$GITHUB_ACTION_PATH" -trimpath -o "$RUNNER_TEMP/tfck" ./cmd/tfck
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/scripts/action.sh" "$RUNNER_TEMP/tfck"
+      env:
+        TFCK_DIRECTORY: ${{ inputs.directory }}
+        TFCK_BASE: ${{ inputs.base }}
+        TFCK_INIT: ${{ inputs.init }}
+        TFCK_PROVIDER_VALIDATION: ${{ inputs.provider-validation }}
+        TFCK_FAIL_ON: ${{ inputs.fail-on }}

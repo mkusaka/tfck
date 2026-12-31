@@ -414,7 +414,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 		children, shape := call.instances, call.shape
 		if index != cty.NilVal && index.IsKnown() && shape.IsKnown() {
 			slot, ds := hcl.Index(shape, index, nil)
-			if ds.HasErrors() || slot.Type() != cty.Number {
+			if ds.HasErrors() || slot.IsMarked() || slot.Type() != cty.Number {
 				return expansionUnknown
 			}
 			i, _ := slot.AsBigFloat().Int64()

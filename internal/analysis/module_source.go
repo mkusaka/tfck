@@ -1,16 +1,54 @@
 package analysis
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2"
 	tfaddr "github.com/hashicorp/terraform-registry-address"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
 
-const installedModules = ".terraform/modules/"
+// Terraform installs into the first directory, tfck init into the second.
+const (
+	installedModules    = ".terraform/modules/"
+	ownInstalledModules = provider.OwnDataDir + "/modules/"
+)
+
+func inInstalledModule(name string) bool {
+	return strings.HasPrefix(name, installedModules) || strings.HasPrefix(name, ownInstalledModules)
+}
+
+// installedDir finds the directory of a module call that matches the installed
+// source and version, relative to the root.
+func (m *module) installedDir(key, source string, version *hcl.Attribute) string {
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	for _, dir := range []string{installedModules, ownInstalledModules} {
+		var manifest struct {
+			Modules []struct{ Key, Dir, Source, Version string }
+		}
+		data, _ := root.ReadFile(dir + "modules.json")
+		if json.Unmarshal(data, &manifest) != nil {
+			continue
+		}
+		for _, entry := range manifest.Modules {
+			if entry.Key == key && installedSource(entry.Source) == installedSource(source) && installedVersion(version, entry.Version) &&
+				filepath.IsLocal(entry.Dir) && safeFile(filepath.ToSlash(entry.Dir)) {
+				return filepath.FromSlash(entry.Dir)
+			}
+		}
+	}
+	return ""
+}
 
 // advice identifies findings about style or intent, which only the author of a
 // module can act on. The strict profile raises some of them to errors.

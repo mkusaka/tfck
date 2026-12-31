@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hjson "github.com/hashicorp/hcl/v2/json"
 	"github.com/mkusaka/tfck/internal/builtin"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -29,6 +29,7 @@ type decl struct {
 	nonEmpty     bool
 	nonNull      bool
 	defaults     *typeexpr.Defaults
+	optional     cty.Type // an input's declared type, including optional attributes
 	exact        cty.Type // shape from syntax or a type constraint, independent of val
 	eachType     cty.Type // shared by all instances of a for_each expansion
 	invalid      bool
@@ -63,6 +64,7 @@ type module struct {
 	pending             []string
 	requiredProviders   map[string]string
 	unknownRequirements bool
+	providerVersions    map[string][]versionRequirement
 	providerRemaps      map[string]string
 	providerConfigs     hcl.Blocks
 	stateBlocks         hcl.Blocks
@@ -128,6 +130,11 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	m.readEnvironment()
 	m.run()
 	m.checkMoves()
+	var pins map[string]string
+	if data, err := s.readCatalogLock(); err == nil && data != nil {
+		pins = s.catalogPins(data)
+	}
+	m.checkProviderVersions(pins)
 	if opt.Query != "" {
 		e, ds := hclsyntax.ParseExpression([]byte(opt.Query), "<query>", hcl.InitialPos)
 		s.syntaxDiags(ds)
@@ -531,31 +538,14 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 				}
 			} else {
 				installed = true
-				var manifest struct {
-					Modules []struct{ Key, Dir, Source, Version string }
-				}
-				var data []byte
-				if root, err := os.OpenRoot(m.Root); err == nil {
-					data, _ = root.ReadFile(installedModules + "modules.json")
-					root.Close()
-				}
-				if json.Unmarshal(data, &manifest) == nil {
-					for _, entry := range manifest.Modules {
-						if entry.Key == strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0] &&
-							installedSource(entry.Source) == installedSource(path) && installedVersion(attrs["version"], entry.Version) {
-							if filepath.IsLocal(entry.Dir) && safeFile(filepath.ToSlash(entry.Dir)) {
-								dir = filepath.FromSlash(entry.Dir)
-							}
-						}
-					}
-				}
+				dir = m.installedDir(strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0], path, attrs["version"])
 			}
 		}
 	}
 	// A parent directory like ../.. becomes a valid filename once a leaf is added.
 	outside := !filepath.IsLocal(dir)
 	if dir == "" || (outside && installed) || !safeFile(filepath.ToSlash(filepath.Join(dir, "main.tf"))) || strings.Count(m.prefix, ".") > 64 {
-		m.add("TFCK_MODULE", "deferred", "Module source is unavailable. Run terraform init to install it.", b.DefRange)
+		m.add("TFCK_MODULE", "deferred", "Module source is unavailable. Run tfck init to install it.", b.DefRange)
 		return nil
 	}
 	for p := m; p != nil; p = p.parent {
@@ -574,7 +564,7 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 		return nil
 	}
 	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
-	child.installed = installed || strings.HasPrefix(filepath.ToSlash(dir)+"/", installedModules)
+	child.installed = installed || inInstalledModule(filepath.ToSlash(dir)+"/")
 	child.rootCall = m.rootCall
 	if m.parent == nil {
 		child.rootCall = m.loc(b.DefRange)
@@ -674,7 +664,7 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 	// Each instance can use the same feedback expression over the same shape.
 	// Keep one projection, not one padded collection per reference.
 	reusable := !full && len(call.instances) > 1
-	shape := call.shape
+	shape, shapeMarks := call.shape.Unmark()
 	project := func(slot, key cty.Value) cty.Value {
 		if slot.Type() != cty.Number || m.ctx.Err() != nil {
 			return cty.DynamicVal
@@ -746,20 +736,12 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 		if len(call.instances) > 0 {
 			sample = project(cty.Zero, cty.DynamicVal)
 		}
-		_, marks := sample.UnmarkDeep()
-		if len(marks) > 0 && !full && len(paths) == 1 && len(paths[0]) > 1 {
-			// A virtual collection must lift its marks. For a single known
-			// projection, lift only marks on the selected value.
-			if selected, ds := paths[0][1:].TraverseRel(sample); !ds.HasErrors() {
-				_, marks = selected.UnmarkDeep()
-			}
-		}
 		if t.IsListType() {
 			v = cty.UnknownVal(cty.List(sample.Type())).Refine().CollectionLengthLowerBound(shape.Range().LengthLowerBound()).NewValue()
 		} else {
 			v = cty.UnknownVal(cty.Map(sample.Type()))
 		}
-		v = v.WithMarks(marks)
+		v = marks.WithElement(v, sample)
 	case t.IsTupleType():
 		out := make([]cty.Value, 0, shape.LengthInt())
 		for it := shape.ElementIterator(); it.Next(); {
@@ -775,6 +757,7 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 		}
 		v = cty.ObjectVal(out)
 	}
+	v = v.WithMarks(shapeMarks)
 	if full {
 		d.val, d.done, call.full = v, true, false
 		if child := call.singleChild(); child != nil {

@@ -9,7 +9,7 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so missing schema information and ambiguous paths stay deferred. A data source counts as known during planning, unless its arguments refer to a managed resource or `depends_on` applies to it or to a module call around it; Terraform then reads it during apply, and the check stays deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent for these expansion checks.
 - **TFCK_NULL_META** warns in strict symbolic mode about nullable inputs used directly for expansion or potentially null elements in a plan-known string set. A possibly null set element does not defer the key check. Concrete null keys still fail in both profiles.
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided. For a validation using only boolean operators, literals and its own symbolic boolean input, tfck checks both booleans (and null if allowed). It decides the validation only if every case evaluates to the same boolean. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
-- A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
+- A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound. Marks on representative values do not mark the collection's keys. For example, a module may export a sensitive password alongside a public ID: projecting the IDs or using the module map as `for_each` does not itself produce a mark error. If a transformation loses a mark's location, tfck keeps the value redacted and defers the check rather than reporting an error based on that mark.
 
 ## Terraform language checks
 
@@ -23,6 +23,13 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 `override.tf`, `override.tf.json`, `*_override.tf`, and `*_override.tf.json` are applied after base files, in filename order. Overrides replace attributes and whole groups of nested blocks of the same type, including dynamic blocks. Resource lifecycle settings merge by argument, locals by name, and `required_providers` by provider name. A backend or cloud override replaces the previous backend configuration. An override that requires a base declaration reports **TFCK_REQUIRED** if none matches. Findings use the source range of the argument that survives the merge, so editor diagnostics and `tfck fix` can target the file that supplied it. Ambiguous JSON merges and unsupported override semantics produce **TFCK_SCOPE** instead of guessing at the resulting declaration.
 
 `TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison. Set `TFCK_TERRAFORM_TESTDATA` as well to compare Terraform's configuration corpus.
+
+## Comparisons and permitted values
+
+- **TFCK_COMPARE** warns about an equality test whose result never changes. Terraform does not convert the operands of `==` and `!=`: `var.names == []` is always false for a `list(string)`, even when the list is empty, and `var.port == "80"` is always false for a number. Use `length(var.names) == 0` instead. The rule needs a declared type on one side, followed through attributes, local aliases, `each.value` and `for` variables, and a constant on the other. It also warns when a string constant is outside the values that the validation of the input permits.
+- **TFCK_KEY_COVERAGE** warns when a validation permits a value that has no entry in a constant map, as with `local.size[var.env]` where `size` lacks `stg`. An index inside `try`, `can`, a conditional or a short-circuit operator is not reported.
+- **TFCK_OPTIONAL_USE** warns when an expression reads an attribute of an `optional(object(...))` input that has no default, as in `var.app.network.id`. Callers that omit `network` then fail. It is not reported behind a condition, `try` or `can`, in a block with `count` or `for_each`, in dynamic content, or if a validation mentions the object.
+- **TFCK_DEFAULT_INVALID** warns when a default does not satisfy the validation of its own input, so that every plan that omits the input fails.
 
 ## Dynamic blocks
 
@@ -39,6 +46,26 @@ Provider diagnostics name identifier-only paths such as `ingress.from_portt`, wi
 A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated (`TFCK-V004`) or conversion (`TFCK-V006`) finding offline. The live provider can still reject the configuration. An unsupported argument name (`TFCK-V001`) is an error even when its value is null.
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
+
+## Rule levels
+
+Put a `.tfck.hcl` in the root module or any parent directory to change the level of a rule:
+
+```hcl
+rules {
+  TFCK_DEFAULT_NON_NULL = "off"
+  TFCK_TRY              = "error"
+  TFCK-V004             = "warn"
+}
+```
+
+The nearest file applies as a whole; files are not merged. The search ends at the directory that contains `.git`. Rules that are not listed keep their default level, and the file takes precedence over `--profile`, which still decides which checks run.
+
+`off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
+
+An unknown rule, level or block is an error with exit status 2. The editor shows it as `TFCK_CONFIG`, uses the default levels, and reanalyzes when the file changes on disk.
+
+To hide a single finding, use an inline suppression instead.
 
 ## Inline suppressions
 
@@ -152,9 +179,13 @@ The module regression tests exercise omitted arguments, explicit null, empty obj
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
 
+## Provider versions
+
+**TFCK_VERSION** reports requirements that `terraform init` cannot satisfy, across the root and every module that tfck can read. With a `.terraform.lock.hcl`, each `required_providers` constraint must allow the locked version. Without a locked version, the constraints of all modules must have a version in common; whether that version was ever published is not checked. Prereleases are left to Terraform.
+
 ## Installed modules
 
-After `terraform init`, tfck reads registry and Git modules through `.terraform/modules/modules.json`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
+After `tfck init` or `terraform init`, tfck reads registry and Git modules through `modules.json` in `.terraform/tfck/modules` or `.terraform/modules`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
 
 ## State migration and import blocks
 

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,14 +37,16 @@ Usage
   tfck explain EXPR [options]      Include dependencies and diagnostics
   tfck constraints TYPE.FIELD --catalog FILE
   tfck catalog MANIFEST...
-  tfck schema DIR                  Run verified providers to fill the schema cache
+  tfck init [DIR]                  Install modules and providers without reading state, then cache schemas
+  tfck schema [DIR]                Run verified providers to fill the schema cache
+  tfck affected [DIR] --base REV   List root modules that changes since REV can affect
   tfck lsp [options]               Start the language server on stdio
   tfck version                     Print the version
 
 Options
   --root DIR                     Module for expression queries
   --offline                      Forbid provider execution
-  --format text|json|sarif       Diagnostic output
+  --format text|json|sarif|github  Diagnostic output
   --mode symbolic|concrete       Use symbolic inputs or concrete values
   --var-file FILE                Add concrete inputs (repeatable)
   --profile compatible|strict    Enable additional checks in strict mode
@@ -83,8 +86,10 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail("Invalid constraint manifest")
 		}
 		return 0
-	case "schema":
-		if len(args) != 2 || args[1] == "" || strings.HasPrefix(args[1], "-") {
+	case "affected":
+		return affected(args[1:], out, errOut)
+	case "schema", "init":
+		if len(args) > 2 || len(args) == 2 && (args[1] == "" || strings.HasPrefix(args[1], "-")) {
 			return fail(usage)
 		}
 	case "diagnose", "check", "fix", "debug", "type", "explain", "constraints", "lsp":
@@ -130,14 +135,14 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if *failOn != "warning" && *failOn != "error" {
 		return fail(usage)
 	}
-	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && (*format != "sarif" || command == "fix") {
+	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && (*format != "sarif" && *format != "github" || command == "fix") {
 		return fail(usage)
 	}
 	rpc := *validation == "rpc"
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug" || command == "schema") {
+	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug" || command == "schema" || command == "init") {
 		*root = target
 	}
 	signals := []os.Signal{os.Interrupt}
@@ -146,6 +151,12 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), signals...)
 	defer cancel()
+	if command == "init" {
+		if err := installDependencies(ctx, *root, errOut); err != nil {
+			return fail(err.Error())
+		}
+		command = "schema"
+	}
 	reg, err := provider.Load(*schema, *catalog)
 	if err != nil {
 		return fail("Cannot load schema or catalog")
@@ -180,6 +191,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		reg = view
 	}
 	opt := analysis.Options{Trace: command == "debug" || command == "explain" || command == "type", Root: *root, Provider: reg, Vars: vars, Strict: *profile == "strict", Concrete: *mode == "concrete" || len(vars) > 0}
+	if command != "lsp" && command != "constraints" {
+		if opt.Rules, err = analysis.ReadRules(*root); err != nil {
+			return fail(err.Error())
+		}
+	}
 	enc := json.NewEncoder(out)
 	switch command {
 	case "fix":
@@ -261,6 +277,10 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		err = enc.Encode(r.Answer)
 	case *format == "json":
 		err = enc.Encode(r)
+	case *format == "github":
+		if err = githubAnnotations(out, *root, r); err == nil {
+			_, err = fmt.Fprintf(out, "%s: %d errors, %d deferred, %d suppressed\n", filepath.ToSlash(*root), r.Errors, r.Deferred, len(r.Suppressed))
+		}
 	case *format == "sarif":
 		err = enc.Encode(sarif(r))
 	default:
@@ -268,11 +288,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			if _, err := fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message); err != nil {
 				return 2
 			}
-			for _, extra := range [][2]string{{"expected", d.Expected}, {"actual", d.Actual}, {"suggestion", d.Suggestion}, {"provider", d.ProviderMessage}} {
-				if extra[1] != "" {
-					if _, err := fmt.Fprintf(out, "  %s: %s\n", extra[0], extra[1]); err != nil {
-						return 2
-					}
+			for _, extra := range detailLines(d) {
+				if _, err := fmt.Fprintln(out, " ", extra); err != nil {
+					return 2
 				}
 			}
 		}

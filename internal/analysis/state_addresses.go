@@ -17,7 +17,7 @@ type addressStep struct {
 func instanceKey(scope bindings) cty.Value {
 	for _, binding := range []struct{ name, key string }{{"each", "key"}, {"count", "index"}} {
 		if v, ok := scope[binding.name]; ok {
-			if key := v.GetAttr(binding.key); key.IsKnown() {
+			if key := v.GetAttr(binding.key); key.IsKnown() && !key.IsMarked() {
 				return key
 			}
 			return cty.DynamicVal
@@ -230,7 +230,9 @@ func (m *module) lookupAddress(a stateAddress, config, whole bool) (owner *modul
 			return nil, nil, true
 		}
 	} else if key != cty.NilVal {
-		shape, _ = shape.Unmark()
+		if shape.IsMarked() {
+			return nil, nil, true
+		}
 		if !(shape.Type().IsObjectType() || shape.Type().IsTupleType()) {
 			return nil, nil, true
 		}

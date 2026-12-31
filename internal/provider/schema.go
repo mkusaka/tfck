@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
@@ -621,7 +622,7 @@ func (f field) blockForm() field {
 	return f
 }
 
-func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks, ds *diagnostics, unknown map[string]bool) cty.Value {
+func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueMarks, ds *diagnostics, unknown map[string]bool) cty.Value {
 	if group.UnknownCount && unknown != nil {
 		unknown[path] = true
 	}
@@ -647,7 +648,7 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 	}
 	for i, item := range group.Instances {
 		start := len(*ds)
-		raw := item.Value.WithMarks(marks)
+		raw := item.Value.WithMarks(outerMarks)
 		v := f.nested.normalizeBlocks(path+".", blockAttributes(raw), item.Children, ds, true, unknown).WithSameMarks(raw)
 		for i := start; i < len(*ds); i++ {
 			if (*ds)[i].Source == 0 {
@@ -709,7 +710,7 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 	}
 	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, unbounded); {
 	case fail:
-		show := !group.UnknownCount && lower == upper && len(marks) == 0 && !f.nested.sensitive && !suppliedMarks(nil, NestedBlocks{path: group})
+		show := !group.UnknownCount && lower == upper && len(outerMarks) == 0 && !f.nested.sensitive && !suppliedMarks(nil, NestedBlocks{path: group})
 		f.badCount(path, int(lower), show, ds)
 	case deferCheck:
 		ds.deferCheck(path)
@@ -717,17 +718,14 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 	if len(group.Instances) == 0 && group.UnknownCount {
 		v := cty.UnknownVal(f.ty)
 		if f.nested.sensitive {
-			v = v.Mark("sensitive")
+			v = marks.Maybe(v, "sensitive")
 		}
 		return v
 	}
 	if one {
 		// shortcut: Single RPC fields carry the real block first; validating both would need another payload.
 		if firstReal != cty.NilVal {
-			if slices.ContainsFunc(list, cty.Value.ContainsMarked) {
-				return firstReal.Mark("sensitive")
-			}
-			return firstReal
+			return marks.WithPossible(firstReal, cty.TupleVal(list))
 		}
 		if len(list) == 0 {
 			return f.empty()

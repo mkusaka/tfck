@@ -10,6 +10,11 @@ First release. The compatibility target is Terraform 1.15.0.
 - Validate provider blocks, provider functions, data sources in checks, provisioners, connections and provider action configurations. Check lifecycle action references.
 - Apply Terraform override files before diagnostics and fixes. Accept escaping blocks and newer syntax such as `lifecycle.destroy`, const provider requirements and `state_store` without treating the 1.15 compatibility target as a syntax ceiling.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
+- Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, unguarded reads of optional objects, and defaults that fail their own validation.
+- Install modules and providers with `tfck init`, which reads no state.
+- Report provider version constraints that conflict between modules or with the lockfile.
+- List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
+- Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.
 - An explicit null for an optional computed argument is unknown until apply, not null.
