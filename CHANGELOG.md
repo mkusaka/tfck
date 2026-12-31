@@ -12,6 +12,7 @@ First release. The compatibility target is Terraform 1.15.0.
 - Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, and defaults that fail their own validation.
 - Install modules and providers with `tfck init`, which reads no state.
 - Report provider version constraints that conflict between modules or with the lockfile.
+- List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.
