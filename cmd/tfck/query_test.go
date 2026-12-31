@@ -72,7 +72,19 @@ resource "aws_security_group" "sg" {
 	if got := call(0, "query", "-p", "size = $_", "--info", root); !strings.Contains(got, "\n  var.size modules/app/main.tf:1:11\n") {
 		t.Error(got)
 	}
-	call(2, "query", "modules/app/main.tf:12:9", root)
+	for position, want := range map[string]string{
+		"modules/app/main.tf:12:16": "modules/app/main.tf:1:1 variable \"size\"", // a reference
+		"modules/app/main.tf:12:11": "modules/app/main.tf:1:1 variable \"size\"",
+		"live/main.tf:4:3":          "modules/app/main.tf:1:1 variable \"size\"", // an argument of the call
+		"modules/app/main.tf:15":    "modules/app/main.tf:15:5 content",
+	} {
+		if got := call(0, "query", filepath.Join(root, position), root); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: %s", position, got)
+		}
+	}
+	call(1, "query", filepath.Join(root, "live/main.tf:99"), root)
+	call(2, "query", filepath.Join(root, "live/main.tf:4:3"), "-k", "variable", root)
+	call(1, "rename", filepath.Join(root, "live/main.tf:4:3"), "-r", "replicas", root)
 	call(1, "query", "-k", "output", root)
 	call(2, "query", "-k", "output[", root)
 	call(2, "rename", "-k", "variable", "-r", "x", root)
@@ -208,6 +220,7 @@ func TestDiagnoseSelection(t *testing.T) {
 }
 output "a" { value = var.missing }
 `,
+		"other/main.tf": "variable \"far\" {}\n",
 		"app/main.tf": `variable "size" { type = number }
 variable "names" {
   type    = list(string)
@@ -230,6 +243,9 @@ locals {
 		{1, []string{"-k", "variable#names"}, []string{"../app/main.tf:7"}}, // a reference
 		{1, []string{"-p", "y = $_"}, []string{"../app/main.tf:8"}},
 		{1, []string{"--pattern", "output $_ $_"}, []string{"main.tf:5"}},
+		{1, []string{filepath.Join(root, "app/main.tf:7:13")}, []string{"../app/main.tf:7"}},
+		{1, []string{filepath.Join(root, "live/main.tf:3:3")}, []string{"main.tf:3"}},
+		{2, []string{filepath.Join(root, "other/main.tf:1:10")}, nil},
 		{2, []string{"-k", "variable#other"}, nil},
 		{2, []string{"-k", "variable", "-p", "$A"}, nil},
 	} {

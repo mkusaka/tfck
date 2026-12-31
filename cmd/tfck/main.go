@@ -42,7 +42,7 @@ const usage = `Agents: start with tfck docs, or tfck docs search "QUERY" with an
 tfck checks Terraform configurations without state.
 
 Usage
-  tfck diagnose [DIR] [options]    Check a root module (alias: check); -p PATTERN or -k SELECTOR limits the report
+  tfck diagnose [DIR] [options]    Check a root module (alias: check); -p, -k or FILE:LINE:COL limits the report
   tfck fix [DIR] [options]         Preview fixes; use --write to apply them
   tfck debug [DIR] [options]       Print redacted intermediate results
   tfck type EXPR [options]         Inspect the type of an expression
@@ -144,6 +144,16 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	args = args[1:]
 	target := ""
+	positions := []string{}
+	if command == "diagnose" || command == "check" {
+		args = slices.DeleteFunc(slices.Clone(args), func(s string) bool {
+			_, ok := lsp.ParsePosition(s)
+			if ok {
+				positions = append(positions, s)
+			}
+			return ok
+		})
+	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		target = args[0]
 		args = args[1:]
@@ -189,10 +199,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return fail("--base applies to diagnose")
 	}
 	var selected lsp.Query
-	if len(only) > 0 {
+	limited := len(only)+len(positions) > 0
+	if limited {
 		var err error
-		if selected, err = selection(only); err != nil {
-			return fail(err.Error() + "\nSee tfck query --help")
+		if selected, positions, err = selection(only, positions); err != nil || len(positions) > 0 {
+			return fail("Give one of -p, -k and FILE:LINE:COLUMN\nSee tfck query --help")
 		}
 	}
 	if *failOn != "warning" && *failOn != "error" {
@@ -360,7 +371,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if *suppress != "" && waive(&r, *suppress) != nil {
 		return fail("Invalid suppression file")
 	}
-	if len(only) > 0 {
+	if limited {
 		if err := limit(ctx, &r, *root, selected); err != nil {
 			return fail(err.Error())
 		}

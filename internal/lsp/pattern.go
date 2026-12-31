@@ -254,7 +254,10 @@ func Locate(ctx context.Context, dirs []string, query Query) (Area, error) {
 		out.texts[path] = idx.text
 		out.spans[path] = append(out.spans[path], s)
 	}
-	hits := p.hits(dirs[0], query)
+	hits := slices.DeleteFunc(p.hits(dirs[0], query), func(h hit) bool {
+		// A position can lie elsewhere.
+		return query.File != "" && !slices.ContainsFunc(dirs, func(dir string) bool { return resolvedDir(dir) == resolvedDir(h.node.dir) })
+	})
 	if len(hits) == 0 {
 		return out, errNothing
 	}

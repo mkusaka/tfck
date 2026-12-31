@@ -5,6 +5,7 @@
 ```sh
 tfck query -p 'instance_type = $TYPE'                     # an ast-grep pattern
 tfck query -k 'variable#region'                           # a selector
+tfck query modules/app/main.tf:12:9 --info                # a position: the declaration of the name there
 tfck query -p 'count = $_' --info                         # with the declarations it refers to: docs, type, who uses them
 tfck query -p 'lookup($M, $K)' -r '$M[$K]' -U             # rewrite
 tfck rename -p 'variable $N { $$$ }' -r 'app_$N' -U
@@ -12,6 +13,8 @@ tfck delete -k 'variable:unused' modules/app
 tfck move modules/app modules/service -U
 tfck diagnose live -k 'variable#region'                   # only the findings about it
 ```
+
+All commands but `move` select code in one of three ways: a [pattern](#patterns) with `-p`, a [selector](#selectors) with `-k`, or a position `FILE:LINE:COLUMN` as in the output of tfck, with a path from the current directory. A position stands for the declaration of the name there, also in a called module, or for the block around it. Without a column the first text of the line counts.
 
 Text output is `file:line:column` and the first line of the match. Lines and columns start at 1 and columns count characters. Exit status 1 means that nothing matched.
 
@@ -68,7 +71,7 @@ Unlike esquery, there are no sibling combinators or `:nth-child`. As in esquery,
 
 ## Diagnosing a symbol
 
-`tfck diagnose DIR` accepts `-p` and `-k` as well. It checks the whole root module, but reports only findings inside the matching code. For a declaration this includes the places that refer to it, such as an argument in a call whose value does not fit the variable. The search covers the root module and the local modules that it calls. The exit status depends on the reported findings alone, and is 2 if nothing matches.
+`tfck diagnose DIR` accepts `-p`, `-k` or a position as well. It checks the whole root module, but reports only findings inside the matching code. For a declaration this includes the places that refer to it, such as an argument in a call whose value does not fit the variable. The search covers the root module and the local modules that it calls. The exit status depends on the reported findings alone, and is 2 if nothing matches.
 
 ## Changes
 
@@ -76,7 +79,7 @@ All changes are printed first, with exit status 1. `-U` or `--update-all` applie
 
 `tfck query -p ... -r ...` replaces each match with the text, in which placeholders stand for what they captured. It changes nothing if a file would no longer be valid HCL. Of nested matches it changes the outer one, so a second run can find more.
 
-`tfck rename` takes one or more declarations. `-r` is the new name, with the placeholders of the pattern, or `$NAME` for the present name with a selector. It covers references, calls of the module and their outputs, variable files and `.tftest.hcl` files, and refuses names that are taken. Renaming a resource or a module call adds a `moved` block, because the next plan would otherwise destroy the object and create another. Names inside strings and in configuration outside the directory are not changed. State addresses in scripts are not either.
+`tfck rename` takes one or more declarations. `-r` is the new name, with the placeholders of the pattern, or `$NAME` for the present name with a selector or position. It covers references, calls of the module and their outputs, variable files and `.tftest.hcl` files, and refuses names that are taken. Renaming a resource or a module call adds a `moved` block, because the next plan would otherwise destroy the object and create another. Names inside strings and in configuration outside the directory are not changed. State addresses in scripts are not either.
 
 `tfck delete` removes blocks and arguments with the comment above a block or argument. If anything outside the deleted code still refers to a declaration, it lists those places and changes nothing. After the deletion of a resource the next plan destroys the object, unless a `removed` block says otherwise.
 

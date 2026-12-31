@@ -17,20 +17,23 @@ import (
 )
 
 const queryUsage = `Usage
-  tfck query  -p PATTERN | -k SELECTOR  [DIR] [-r TEMPLATE [-U]] [--info] [--json]
+  tfck query  -p PATTERN | -k SELECTOR | FILE:LINE:COL  [DIR] [-r TEMPLATE [-U]] [--info] [--json]
       Find code in every module below DIR (default .). -r rewrites the matches of a pattern
       --info adds the declarations that match or that the code refers to: position, docs, type,
       default and references
-  tfck rename -p PATTERN | -k SELECTOR  -r NEW_NAME [DIR] [-U] [--json]
+  tfck rename -p PATTERN | -k SELECTOR | FILE:LINE:COL  -r NEW_NAME [DIR] [-U] [--json]
       Rename declarations everywhere: references, callers, variable files and tests. Resources and
       module calls get a moved block
-  tfck delete -p PATTERN | -k SELECTOR  [DIR] [-U] [--json]
+  tfck delete -p PATTERN | -k SELECTOR | FILE:LINE:COL  [DIR] [-U] [--json]
       Remove blocks and arguments, unless something still refers to them
-  tfck diagnose [DIR] -p PATTERN | -k SELECTOR  [options]
+  tfck diagnose [DIR] -p PATTERN | -k SELECTOR | FILE:LINE:COL  [options]
       Report only what concerns the code, or a declaration and the places that refer to it
   tfck move OLD_PATH NEW_PATH [DIR] [-U] [--json]
       Move a file or directory and update module sources and file paths
   Changes are printed. -U (--update-all) applies them.
+
+Code is selected by a pattern, a selector or a position. FILE:LINE[:COL] stands for the declaration of
+the name there, also in a called module, or for the block around it
 
 Patterns are those of ast-grep: $X is one node, $$$ any number, $_ is not captured
   -p 'instance_type = $TYPE'
@@ -107,7 +110,7 @@ func query(args []string, out, errOut io.Writer) int {
 	} else {
 		_, hasPattern := values["-p"]
 		var err error
-		if selected, err = selection(values); err != nil {
+		if selected, rest, err = selection(values, rest); err != nil {
 			return fail(err.Error() + "\nSee tfck query --help")
 		}
 		if command == "query" && rewrites && !hasPattern {
@@ -193,13 +196,18 @@ func query(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
-// selection reads -p, -k and --strictness.
-func selection(values map[string]string) (out lsp.Query, err error) {
+// selection reads -p, -k and --strictness, or takes a position from the other
+// arguments.
+func selection(values map[string]string, args []string) (out lsp.Query, rest []string, err error) {
+	at := slices.IndexFunc(args, func(s string) bool { _, ok := lsp.ParsePosition(s); return ok })
 	text, hasPattern := values["-p"]
 	kind, hasSelector := values["-k"]
 	switch {
-	case hasPattern == hasSelector:
-		return out, errors.New("give either a pattern with -p or a selector with -k")
+	case hasPattern && hasSelector || at >= 0 && (hasPattern || hasSelector) || at < 0 && !hasPattern && !hasSelector:
+		return out, args, errors.New("give one of a pattern with -p, a selector with -k, or FILE:LINE:COLUMN")
+	case at >= 0:
+		out, _ = lsp.ParsePosition(args[at])
+		args = slices.Delete(slices.Clone(args), at, at+1)
 	case hasPattern:
 		out.Pattern, err = pattern.Parse(text)
 	default:
@@ -207,11 +215,11 @@ func selection(values map[string]string) (out lsp.Query, err error) {
 	}
 	if strictness, ok := values["--strictness"]; ok && err == nil {
 		if !hasPattern || strictness != "smart" && strictness != "relaxed" {
-			return out, errors.New("--strictness accepts smart or relaxed, with -p")
+			return out, args, errors.New("--strictness accepts smart or relaxed, with -p")
 		}
 		out.Pattern.Exact = strictness == "relaxed"
 	}
-	return out, err
+	return out, args, err
 }
 
 func printChanges(out io.Writer, changes lsp.Changes) error {
