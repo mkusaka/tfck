@@ -136,7 +136,7 @@ func TestResourceProvisionersAreNotProviderBlocks(t *testing.T) {
 }
 `)
 	r := check(t, opt)
-	if r.Errors != 0 || r.Deferred != 2 {
+	if r.Errors != 0 || r.Deferred != 0 {
 		t.Fatal(r.Diagnostics)
 	}
 	opt.Files["main.tf"] = []byte(`resource "terraform_data" "item" {

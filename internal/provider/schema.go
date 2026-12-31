@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	"github.com/zclconf/go-cty/cty/function"
 )
 
 type Registry struct {
@@ -71,6 +72,8 @@ type block struct {
 	sensitive bool
 	required  []string
 	ty        cty.Type
+	identity  cty.Type
+	functions map[string]function.Function
 	rpc       func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
 }
 
@@ -133,6 +136,11 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 				return nil, invalidSchema
 			}
 			seen[address] = true
+			config, err := snapshotConfig(p)
+			if err != nil {
+				return nil, err
+			}
+			r.types[ConfigurationKey(address)] = config
 			for prefix, group := range map[string]map[string]*tfjson.Schema{"": p.ResourceSchemas, "data.": p.DataSourceSchemas, "ephemeral.": p.EphemeralResourceSchemas} {
 				for name, s := range group {
 					if s == nil || name == "" {
@@ -141,6 +149,20 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 					typ, err := compile(s.Block)
 					if err != nil {
 						return nil, err
+					}
+					if identity := p.ResourceIdentitySchemas[name]; prefix == "" && identity != nil {
+						fields := make(map[string]cty.Type, len(identity.Attributes))
+						var optional []string
+						for name, attr := range identity.Attributes {
+							if attr == nil || attr.IdentityType == cty.NilType {
+								return nil, invalidSchema
+							}
+							fields[name] = attr.IdentityType
+							if !attr.RequiredForImport {
+								optional = append(optional, name)
+							}
+						}
+						typ.identity = cty.ObjectWithOptionalAttrs(fields, optional)
 					}
 					r.types[ResourceKey(address, prefix+name)] = typ
 				}
@@ -167,6 +189,7 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 			r.types[key], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
 		}
 	}
+	r.types[ResourceKey(builtinTerraform, "terraform_data")].identity = cty.Object(map[string]cty.Type{"id": cty.String})
 	if catalogPath != "" {
 		if err := r.loadCatalog(catalogPath); err != nil {
 			return nil, err
@@ -240,7 +263,7 @@ func (f *field) nest(s *tfjson.SchemaBlock, mode tfjson.SchemaNestingMode, min, 
 }
 
 func (r *Registry) Type(resource string) cty.Type {
-	if b := r.schema(resource); b != nil {
+	if b := r.schema(resource); b != nil && b.ty != cty.NilType {
 		return b.ty
 	}
 	return cty.DynamicPseudoType
@@ -342,17 +365,36 @@ func suppliedMarks(attrs map[string]cty.Value, blocks NestedBlocks) bool {
 }
 
 func (b *block) validate(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) diagnostics {
+	if resource == configName {
+		// Provider configuration decoding requires the argument to be written,
+		// not non-null. A live validator can still reject its null value.
+		view := *b
+		view.required = slices.DeleteFunc(slices.Clone(b.required), func(name string) bool {
+			v := attrs[name]
+			return !b.fields[name].isBlock && v != cty.NilVal && v.IsNull()
+		})
+		b = &view
+	}
 	var ds diagnostics
 	var unknown map[string]bool
 	if b.rpc != nil && len(blocks) > 0 {
 		unknown = make(map[string]bool)
 	}
 	config := b.normalizeBlocks("", attrs, blocks, &ds, b.rpc != nil, unknown)
-	if b.rpc != nil && !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
+	if slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
+		return ds
+	}
+	if b.rpc == nil && resource == configName {
+		return append(ds, Diagnostic{Code: "TFCK_SCOPE", Severity: "deferred", Message: "Provider-specific configuration constraints require live validation."})
+	}
+	if b.rpc != nil {
 		// Normalization adds schema marks but can replace marked nulls and labels.
 		config, marks := config.UnmarkDeep()
 		showDetails := rpcDetailsAllowed(suppliedMarks(attrs, blocks), len(marks) > 0)
 		for _, d := range b.rpc(ctx, resource, config, b.ty, showDetails) {
+			if resource == configName && d.Code == "TFCK-V009" {
+				d.Code, d.Message = "TFCK_SCOPE", "Provider configuration validation RPC did not complete."
+			}
 			_, endsAtAttribute := rpcAttribute(d.rpcPath.LastStep())
 			if d.Severity == "error" && (endsAtAttribute && unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
 				d.Severity = "deferred"

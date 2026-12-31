@@ -25,6 +25,7 @@ import (
 	"github.com/magodo/terraform-client-go/tfclient/tfprotov6/tf6client"
 	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
 	"github.com/zclconf/go-cty/cty/msgpack"
 )
 
@@ -112,6 +113,7 @@ func (r *Registry) attach(ctx context.Context, binaries []providerBinary) []erro
 			}
 			r.plain[binary.typ] = append(r.plain[binary.typ], result.types)
 		default:
+			delete(result.types, configName) // An unidentifiable executable cannot supply an addressed configuration.
 			for name := range result.types {
 				if b := r.types[name]; b != nil && b.rpc != nil {
 					errs[i] = invalidSchema
@@ -193,7 +195,33 @@ func (c *connection) discover() (map[string]*block, error) {
 		}
 		schema, _ = x.GetProviderSchema()
 	}
-	types := make(map[string]*block, len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
+	types := make(map[string]*block, 1+len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
+	config := &block{}
+	if schema.Provider.Block != nil {
+		var err error
+		config, err = compile(schema.Provider.Block)
+		if err != nil {
+			return nil, err
+		}
+		config.rpc = c.validate
+	}
+	config.functions = make(map[string]function.Function, len(schema.Functions))
+	param := func(p typ.FunctionParam) function.Parameter {
+		return function.Parameter{Name: p.Name, Type: p.Type, AllowNull: p.AllowNullValue}
+	}
+	for name, fn := range schema.Functions {
+		var params []function.Parameter
+		for _, p := range fn.Parameters {
+			params = append(params, param(p))
+		}
+		var variadic *function.Parameter
+		if fn.VariadicParameter != nil {
+			v := param(*fn.VariadicParameter)
+			variadic = &v
+		}
+		config.functions[name] = signature(fn.ReturnType, params, variadic)
+	}
+	types[configName] = config
 	for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes} {
 		for name, s := range group {
 			b, err := compile(s.Block)
@@ -201,6 +229,17 @@ func (c *connection) discover() (map[string]*block, error) {
 				return nil, err
 			}
 			b.rpc = c.validate
+			if s.Identity != nil {
+				fields := make(map[string]cty.Type, len(s.Identity.Attributes))
+				var optional []string
+				for name, attr := range s.Identity.Attributes {
+					fields[name] = attr.AttributeType
+					if !attr.Required {
+						optional = append(optional, name)
+					}
+				}
+				b.identity = cty.ObjectWithOptionalAttrs(fields, optional)
+			}
 			types[prefix+name] = b
 		}
 	}
@@ -258,7 +297,13 @@ func rpcFailure() []Diagnostic {
 
 func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, data bool, config *v5.DynamicValue, displayConfig cty.Value) []Diagnostic {
 	var ds []*v5.Diagnostic
-	if data {
+	if name == configName && !data {
+		res, err := p.PrepareProviderConfig(ctx, &v5.PrepareProviderConfigRequest{Config: config})
+		if err != nil || res == nil || ctx.Err() != nil {
+			return rpcFailure()
+		}
+		ds = res.Diagnostics
+	} else if data {
 		res, err := p.ValidateDataSourceConfig(ctx, &v5.ValidateDataSourceConfigRequest{TypeName: name, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
@@ -293,7 +338,13 @@ func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, da
 
 func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, data bool, config *v6.DynamicValue, displayConfig cty.Value) []Diagnostic {
 	var ds []*v6.Diagnostic
-	if data {
+	if name == configName && !data {
+		res, err := p.ValidateProviderConfig(ctx, &v6.ValidateProviderConfigRequest{Config: config})
+		if err != nil || res == nil || ctx.Err() != nil {
+			return rpcFailure()
+		}
+		ds = res.Diagnostics
+	} else if data {
 		res, err := p.ValidateDataResourceConfig(ctx, &v6.ValidateDataResourceConfigRequest{TypeName: name, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()

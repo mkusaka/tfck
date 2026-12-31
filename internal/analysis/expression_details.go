@@ -15,7 +15,7 @@ import (
 
 func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, ds hcl.Diagnostics, vars bindings, representative *hclsyntax.ForExpr) {
 	for _, d := range ds {
-		if d.Severity != hcl.DiagError {
+		if d.Severity != hcl.DiagError || m.providerFunctionDiagnostic(d) {
 			continue
 		}
 		if d.Summary == "Inconsistent conditional result types" {

@@ -34,20 +34,20 @@ A hash verifies package contents against the lockfile, not who supplied either o
 
 In symbolic mode, tfck can also [test witnesses from input validation](../../docs/rules.md#comparing-input-validation-with-provider-constraints) against the same RPC. A probe keeps the same nested blocks as the baseline, including representatives. RPC failures, warnings, deferred findings, possible errors and errors without an exact argument path do not count as witness rejections.
 
-Managed resource validation advertises write-only attribute support in both RPC protocols. tfck does not persist state or expose write-only values in reports.
+Managed resource validation advertises write-only attribute support in both RPC protocols. For nonempty provider configurations, tfck uses `PrepareProviderConfig` in protocol 5 and `ValidateProviderConfig` in protocol 6, and discards any prepared configuration. It uses function signatures from the schema but does not call provider functions. tfck does not persist state or expose write-only values in reports.
 
 The magodo client handles plugin startup, schema and identity discovery. A raw protocol adapter sends MessagePack validation requests for managed resources, data sources, and ephemeral resources. Direct path decoding handles pointer and value attribute steps. List positions and map labels select the source block without entering the reported attribute path. For sets or representatives, a unique candidate can supply a location; otherwise tfck uses the nearest unambiguous block or resource header. A validation response can include the provider summary and detail, limited to 1,024 characters with control characters and absolute paths removed, and the rejected primitive value. Both are omitted when any input is marked or any schema-sensitive or write-only field is supplied with a non-null value, including inside nested structures. Process output is withheld. Multiple identical sanitized findings collapse to one. Validation times out after ten seconds and reports an incomplete check. The integration script checks pinned release archive SHA-256 digests before extraction on Linux amd64, Linux arm64 and macOS arm64 for local 2.1.0 (SDKv2), local 2.5.3 and random 3.7.2 (Framework), all using protocol 5. Separate registries isolate the two releases that export the same resource name. A test executable serves a protocol 6 resource via the official server library and checks end-to-end validation, redaction and deferral after a plugin exits mid-request. An offline subprocess test covers cancellation before startup and invalid handshake output while preserving the preloaded registry.
 
 ## Evidence and scope
 
-- `go test ./internal/provider` includes boundary, property, nested wire shape and enumeration tests.
+- `go test ./internal/provider` includes boundary, property, nested wire shape and enumeration tests. `TestScopeProviderRPC` uses `TFCK_SCOPE_PROVIDER` pointing to the built `./internal/provider/fixture` executable; setting `TFCK_TERRAFORM` also enables its Terraform validation comparison.
 - `go test ./internal/provider -fuzz '^FuzzConstraint$' -fuzztime=20s` exercises numeric conversion.
 - `bash internal/provider/mutate.sh` applies Go overlays to production comparisons and requires each mutant to fail a named test. Build failures are rejected.
 - `bash internal/provider/prove.sh` runs Gobra with overflow checking on the annotated production functions listed below. JSON decoding, cty, count construction and external plugins are outside these proofs.
 - `bash internal/provider/integration.sh` requires network access and plugin sockets. It builds the CLI and invokes `diagnose` against an isolated module with the local provider. The cases require exit 0 for valid permissions, exit 1 and a line-specific `TFCK-V010` for invalid permissions, exit 2 for an unavailable executable and exit 3 under `--require-complete` for a fixture that terminates during validation. The checks reject leaked private fixture values, absolute module or executable paths and extra files in the module directory. The protocol 6 fixture also checks RPC privacy across text, JSON, SARIF and debug output, including dynamic block representatives.
 - `go test ./internal/provider -bench BenchmarkValidate -benchmem` measures repeated offline checks without schema I/O.
 
-Provider configuration validators, nested catalog paths, plan modifiers and cloud-side restrictions require additional work. A single-block RPC field can carry only one instance, so a real block takes precedence over a representative there. RPC paths omit element indices and keys; a finding inside a mixed repeated block can be marked possible even if it came from a real element. The RPC layer does not claim to prove a plan will succeed.
+Nested catalog paths, plan modifiers and cloud-side restrictions require additional work. Offline provider configurations defer provider-specific constraints that are not encoded in the schema. A single-block RPC field can carry only one instance, so a real block takes precedence over a representative there. RPC paths omit element indices and keys; a finding inside a mixed repeated block can be marked possible even if it came from a real element. The RPC layer does not claim to prove a plan will succeed.
 
 ## Generating catalogs
 
@@ -91,7 +91,7 @@ An additional local transport experiment built the HashiCorp local 2.5.3 provide
 | Check | What it exercises | What remains outside its scope |
 | --- | --- | --- |
 | Schema unit tests | Required, computed, nested list, map, set, group and single values, typed nulls and sensitivity | Plugin-side validation and configuration |
-| Adapter tests | Protocol 5 and 6 resource and data requests, independent MessagePack decoding, severity and path filtering | Process startup and transport |
+| Adapter tests | Protocol 5 and 6 resource, data and provider config requests, independent MessagePack decoding, severity and path filtering | Process startup and transport |
 | Wire checks | HashiCorp local 2.1.0 (SDKv2, protocol 5) and 2.5.3 (Framework, protocols 5 and 6) over gRPC in separate processes | Stock binary handshake and other providers |
 | Linux amd64, Linux arm64 and macOS arm64 integration | Pinned local and random executables for protocol 5, a controlled test server for protocol 6, actual plugin startup | Real protocol 6 provider binary, other host platforms and cloud APIs |
 

@@ -67,7 +67,7 @@ func (r *Registry) schema(resource string) *block {
 			}
 		}
 	}
-	if b != nil || address == builtinTerraform {
+	if b != nil || address == builtinTerraform || name == configName {
 		return b
 	}
 	b = r.types[name]
