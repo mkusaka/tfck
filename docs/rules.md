@@ -20,6 +20,12 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 `TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison.
 
+## Comparisons and permitted values
+
+- **TFCK_COMPARE** warns about an equality test whose result never changes. Terraform does not convert the operands of `==` and `!=`: `var.names == []` is always false for a `list(string)`, even when the list is empty, and `var.port == "80"` is always false for a number. Use `length(var.names) == 0` instead. The rule needs a declared type on one side, followed through attributes, local aliases, `each.value` and `for` variables, and a constant on the other. It also warns when a string constant is outside the values that the validation of the input permits.
+- **TFCK_KEY_COVERAGE** warns when a validation permits a value that has no entry in a constant map, as with `local.size[var.env]` where `size` lacks `stg`. An index inside `try`, `can`, a conditional or a short-circuit operator is not reported.
+- **TFCK_DEFAULT_INVALID** warns when a default does not satisfy the validation of its own input, so that every plan that omits the input fails.
+
 ## Dynamic blocks
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. It preserves element types through supported comprehensions, conditionals and collection functions. Expression and schema errors inside the representative have possible certainty. `TFCK_DYNAMIC` remains deferred if no single element type is known.
