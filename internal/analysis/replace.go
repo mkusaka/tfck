@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,39 +20,152 @@ func (m *module) compareReplacements(base string) {
 	if len(m.Replacing) == 0 {
 		return
 	}
-	load := func(root string) map[string]*objectEntry {
-		opt := Options{Root: root, Provider: m.Provider}.withShared()
-		s := &session{Options: opt, rootDir: root, ctx: m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}, budget: m.budget}
-		top := s.newModule(nil, ".", "", nil)
-		out := map[string]*objectEntry{}
-		if top.read() == nil {
-			top.resources(out, "", 0)
-		}
-		return out
+	type finding struct {
+		details provider.Details
+		at      hcl.Range
+		labels  []string
+		// prevent_destroy is set.
+		protected bool
 	}
-	before, after := load(base), load(m.rootDir)
-	for _, address := range sorted(after) {
-		old, now := before[address], after[address]
-		if old == nil || old.kind != now.kind || m.ctx.Err() != nil {
-			continue
-		}
-		was, is := old.owner.attributesOf(old.block.Body), now.owner.attributesOf(now.block.Body)
-		resource := now.owner.resourceSchema(now.block, is)
-		if resource != old.owner.resourceSchema(old.block, was) {
-			continue
-		}
-		for _, name := range m.Replacing[resource] {
-			a := is[name]
-			if a == nil || ignoresChanges(now.owner, now.block, name) {
+	found := map[[2]string]*finding{}
+	var order [][2]string
+	compare := func(label string, before, after map[string]*objectEntry) {
+		for _, address := range sorted(after) {
+			if before[address] == nil || m.ctx.Err() != nil {
 				continue
 			}
-			details, changed := changedArgument(old, now, was[name], a, m.Provider.FieldType(resource, name))
-			if changed {
-				m.addDetails(details, "TFCK_REPLACE", "warning",
-					"Changing "+name+" since the base revision replaces "+address+": the plan destroys the object and creates another", a.Expr.Range())
+			for name, c := range replacedBy(before[address], after[address], m.Replacing, m.Provider) {
+				key := [2]string{address, name}
+				f := found[key]
+				if f == nil {
+					f = &finding{details: c.details, at: c.at, protected: after[address].preventsDestroy()}
+					found[key] = f
+					order = append(order, key)
+				} else if len(f.labels) == 0 {
+					continue // It holds for every input.
+				}
+				if label != "" {
+					f.labels = append(f.labels, label)
+				}
 			}
 		}
 	}
+	old, now := m.revision(base), m.revision(m.rootDir)
+	compare("", old.resources(nil), now.resources(nil))
+	environments := map[string]*assumption{}
+	for _, a := range old.environments() {
+		environments[a.label] = &a
+	}
+	for _, a := range now.environments() {
+		if was := environments[a.label]; was != nil {
+			compare(a.label, old.resources(was), now.resources(&a))
+		}
+	}
+	slices.SortFunc(order, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
+	for _, key := range order {
+		f := found[key]
+		message := "Changing " + key[1] + " since the base revision replaces " + key[0] + ": the plan destroys the object and creates another"
+		if f.protected {
+			message = "Changing " + key[1] + " since the base revision replaces " + key[0] + ", but prevent_destroy makes such a plan fail"
+		}
+		if len(f.labels) > 0 {
+			message += ", when " + strings.Join(f.labels[:min(len(f.labels), 4)], ", or when ")
+			if n := len(f.labels) - 4; n > 0 {
+				message += fmt.Sprintf(" and in %d more cases", n)
+			}
+		}
+		m.addDetails(f.details, "TFCK_REPLACE", "warning", message, f.at)
+	}
+}
+
+type revision struct {
+	m    *module
+	root string
+}
+
+func (m *module) revision(root string) revision { return revision{m, root} }
+
+func (r revision) read(a *assumption) *module {
+	opt := Options{Root: r.root, Provider: r.m.Provider, assume: a}.withShared()
+	s := &session{Options: opt, rootDir: r.root, ctx: r.m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}, budget: r.m.budget}
+	if a != nil {
+		maps.Copy(s.sources, a.sources)
+	}
+	top := s.newModule(nil, ".", "", nil)
+	if top.read() != nil {
+		return nil
+	}
+	return top
+}
+
+func (r revision) resources(a *assumption) map[string]*objectEntry {
+	out := map[string]*objectEntry{}
+	if top := r.read(a); top != nil {
+		top.resources(out, "", 0)
+	}
+	return out
+}
+
+// environments lists the variable files of a revision and, without any, the
+// defaults that callers get by omitting inputs.
+func (r revision) environments() []assumption {
+	top := r.read(nil)
+	if top == nil {
+		return nil
+	}
+	defaults := map[string]input{}
+	for _, key := range sorted(top.items) {
+		name, ok := strings.CutPrefix(key, "var.")
+		if d := top.items[key]; ok && d.block != nil {
+			if a := top.attributesOf(d.block.Body)["default"]; a != nil {
+				if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.IsWhollyKnown() {
+					defaults[name] = input{v, a.Expr.Range(), a.Expr}
+				}
+			}
+		}
+	}
+	files := top.variableFileAssumptions(defaults)
+	if len(files) == 0 && len(defaults) > 0 {
+		return []assumption{{label: "every input with a default is omitted", values: defaults}}
+	}
+	return files
+}
+
+func (e *objectEntry) preventsDestroy() bool {
+	for _, life := range e.owner.blocksOf(e.block.Body, "lifecycle") {
+		if a := e.owner.attributesOf(life.Body)["prevent_destroy"]; a != nil {
+			v, ds := a.Expr.Value(nil)
+			return !ds.HasErrors() && v.RawEquals(cty.True)
+		}
+	}
+	return false
+}
+
+type replacement struct {
+	details provider.Details
+	at      hcl.Range
+}
+
+func replacedBy(old, now *objectEntry, replacing map[string][]string, schemas *provider.Registry) map[string]replacement {
+	if old.kind != now.kind {
+		return nil
+	}
+	was, is := old.owner.attributesOf(old.block.Body), now.owner.attributesOf(now.block.Body)
+	resource := now.owner.resourceSchema(now.block, is)
+	if resource != old.owner.resourceSchema(old.block, was) {
+		return nil
+	}
+	out := map[string]replacement{}
+	for _, name := range replacing[resource] {
+		a := is[name]
+		if a == nil || ignoresChanges(now.owner, now.block, name) {
+			continue
+		}
+		if details, changed := changedArgument(old, now, was[name], a, schemas.FieldType(resource, name)); changed {
+			out[name] = replacement{details, a.Expr.Range()}
+		}
+	}
+	return out
 }
 
 // resources lists managed resources with the module that can evaluate them.

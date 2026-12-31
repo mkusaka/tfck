@@ -87,7 +87,7 @@ removed { from = terraform_data.a }`, "", "Removed resource still exists", "TFCK
 	{"import sensitive values", scopeEach + importing("terraform_data.a[each.key]", "id = each.value\n for_each = sensitive({k = \"example\"})"), "", "", ""},
 	{"import child target", scopeModule + importing("module.child.terraform_data.a", `id = "example"`), scopeResource, "", ""},
 	{"import missing child target", scopeModule + importing("module.child.terraform_data.old", `id = "example"`), scopeResource, "Configuration for import target does not exist", "TFCK_IMPORT"},
-	{"import declared in child", scopeModule, scopeResource + importing("terraform_data.old", `id = "example"`), "", ""},
+	{"import declared in child", scopeModule, scopeResource + importing("terraform_data.a", `id = "example"`), "", ""},
 	{"check typo", checkData("backend = \"local\"\n workspce = \"example\""), "", "Unsupported argument", "TFCK-V001"},
 	{"check forbids count", checkData("backend = \"local\"\n count = 1"), "", `Invalid "count" attribute`, "TFCK_CHECK_DATA"},
 	{"check missing argument", checkData(`workspace = "example"`), "", "Missing required argument", "TFCK-V002"},

@@ -129,6 +129,13 @@ func (m *module) actionTriggerSyntax(b *hcl.Block) {
 	if a := attrs["condition"]; a != nil {
 		m.checkReferenceExpr(a.Expr, nil)
 	}
+	if a := attrs["on_failure"]; a != nil { // Terraform 1.16.
+		switch hcl.ExprAsKeyword(a.Expr) {
+		case "halt", "taint", "continue":
+		default:
+			m.addDetails(provider.Details{Expected: "halt, taint or continue"}, "TFCK_META", "error", "Invalid on_failure keyword", a.Expr.Range())
+		}
+	}
 }
 
 func (m *module) checkActionReference(expr hcl.Expression) {

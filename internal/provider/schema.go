@@ -216,6 +216,22 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 			r.types[key], _ = compile(&tfjson.SchemaBlock{Attributes: attrs})
 		}
 	}
+	if data := r.types[ResourceKey(builtinTerraform, "terraform_data")]; schemaPath == "" {
+		// The store block is new in Terraform 1.16.
+		store := field{isBlock: true}
+		_ = store.nest(&tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+			"input":            {AttributeType: cty.DynamicPseudoType, Optional: true, WriteOnly: true},
+			"output":           {AttributeType: cty.DynamicPseudoType, Computed: true},
+			"replace":          {AttributeType: cty.Bool, Optional: true},
+			"sensitive":        {AttributeType: cty.Bool, Optional: true},
+			"sensitive_output": {AttributeType: cty.DynamicPseudoType, Computed: true, Sensitive: true},
+			"version":          {AttributeType: cty.DynamicPseudoType, Optional: true},
+		}}, tfjson.SchemaNestingModeSingle, 0, 1)
+		data.fields["store"] = store
+		attrs := maps.Clone(data.ty.AttributeTypes())
+		attrs["store"] = store.ty
+		data.ty = cty.Object(attrs)
+	}
 	r.types[ResourceKey(builtinTerraform, "terraform_data")].identity = cty.Object(map[string]cty.Type{"id": cty.String})
 	if catalogPath != "" {
 		if err := r.loadCatalog(catalogPath); err != nil {

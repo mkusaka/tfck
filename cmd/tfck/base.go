@@ -77,7 +77,7 @@ func extractConfiguration(r io.Reader, dir string) error {
 			return err
 		}
 		name := filepath.FromSlash(h.Name)
-		if h.Typeflag != tar.TypeReg || !configFile(filepath.Base(name)) || !filepath.IsLocal(name) {
+		if h.Typeflag != tar.TypeReg || !configFile(filepath.Base(name)) && !variableFile(name) || !filepath.IsLocal(name) {
 			continue
 		}
 		if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
@@ -92,4 +92,8 @@ func extractConfiguration(r io.Reader, dir string) error {
 			return err
 		}
 	}
+}
+
+func variableFile(name string) bool {
+	return strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tfvars.json")
 }

@@ -74,10 +74,23 @@ func (m *module) requirementValue(expr hcl.Expression) cty.Value {
 	}
 	for _, ref := range refs {
 		key := referenceKey(ref)
+		d := m.items[key]
+		if d != nil && d.expr != nil && ref.RootName() == "local" {
+			// Terraform 1.17 also accepts locals that are known at init.
+			if d.active {
+				return cty.NilVal
+			}
+			d.active = true
+			v := m.requirementValue(d.expr)
+			d.active = false
+			if v == cty.NilVal || attrPath(expr) == key {
+				return v
+			}
+			continue
+		}
 		if ref.RootName() != "var" || key == "" {
 			return cty.NilVal
 		}
-		d := m.items[key]
 		if d == nil || d.block == nil {
 			return cty.NilVal
 		}

@@ -24,9 +24,21 @@ func (m *module) checkImport(b *hcl.Block) {
 		m.stateAddress(b, nil, "to", "TFCK_IMPORT", nil)
 		return
 	}
-	// Terraform parses import blocks in child modules but does not execute
-	// them. A root import can target a resource in any loaded child module.
+	// A root import can target a resource in any loaded child module. Import
+	// blocks inside modules do nothing before Terraform 1.16, so a missing
+	// target there is only a warning.
 	if m.parent != nil {
+		if a["for_each"] != nil {
+			return
+		}
+		to := m.stateAddress(b, a["to"], "to", "TFCK_IMPORT", nil)
+		if to == nil || to.moduleOnly() {
+			return
+		}
+		if _, d, uncertain := m.lookupAddress(to, true, true); d == nil && !uncertain {
+			m.addDetails(provider.Details{Expected: "declared managed resource", Actual: "no declaration"}, "TFCK_IMPORT", "warning",
+				"Configuration for import target does not exist, which Terraform 1.16 and later reject", a["to"].Expr.Range())
+		}
 		return
 	}
 	if each := a["for_each"]; each != nil {
