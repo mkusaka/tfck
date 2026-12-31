@@ -159,7 +159,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	var pins map[string]string
 	if data, err := s.readCatalogLock(); err == nil && data != nil {
 		pins = s.catalogPins(data)
-		if opt.Cases {
+		if opt.Cases && !opt.FixSources {
 			m.checkLockPlatforms(data)
 		}
 	}

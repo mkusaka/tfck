@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/graph"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -214,18 +215,18 @@ func affectedDirs(dirs map[string]*configDir, dirty map[string]bool) map[string]
 		}
 		return i
 	}
-	var calls []callEdge
+	var calls []graph.Edge
 	for dir, d := range dirs {
 		from := number(dir)
 		for _, target := range d.calls {
-			calls = append(calls, callEdge{from, number(target)})
+			calls = append(calls, graph.Edge{From: from, To: number(target)})
 		}
 	}
 	marks := make([]bool, len(names))
 	for i, name := range names {
 		marks[i] = dirty[name]
 	}
-	spreadAffected(marks, calls)
+	graph.Spread(marks, calls)
 	out := map[string]bool{}
 	for i, name := range names {
 		out[name] = marks[i]

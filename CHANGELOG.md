@@ -21,6 +21,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
 - Compare with a base revision (`diagnose --base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.
 - Check roots against each other with `tfck repository`: shared state and missing remote state outputs. Warn about lockfiles for a single platform.
+- Show cases in the editor and complete the arguments of resources, nested blocks and module calls. Rewrite `var.names == []` to a length test with `tfck fix --unsafe`.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.
