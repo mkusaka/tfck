@@ -171,6 +171,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	ctx := m.context(e, vars)
 	m.fallback(e, ctx, vars)
 	m.checkNullUse(e, ctx)
+	m.checkFlow(e, ctx)
 	m.checkObjectKeys(e, ctx)
 	v, ds := e.Value(ctx)
 	if ds.HasErrors() {
@@ -395,6 +396,9 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	d.val = v
 	d.done = true
+	if d.origin == "symbolic_input" && def != nil && !sensitive && !ephemeral {
+		m.checkDefault(b, name, fallback, def.Expr.Range())
+	}
 	before := m.report.Errors
 	m.checkConditions(b.Body, "validation", nil, b.Labels[0])
 	if before == m.report.Errors {
