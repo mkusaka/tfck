@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -460,13 +462,92 @@ func command(ctx context.Context, root string) (*project, string, error) {
 	return projects{}.project(ctx, []string{root}), root, nil
 }
 
-// A Query selects code by a pattern or by a selector.
+// A Query selects code by a pattern, by a selector, or by a position in a file
+// such as a diagnostic or an editor reports.
 type Query struct {
-	Pattern  *pattern.Pattern
-	Selector selector.Selector
+	Pattern      *pattern.Pattern
+	Selector     selector.Selector
+	File         string
+	Line, Column int
+}
+
+var filePosition = regexp.MustCompile(`^(.+\.(?:tf|tfvars|tftest\.hcl|tf\.json|tfvars\.json)):([0-9]+)(?::([0-9]+))?$`)
+
+// ParsePosition reads FILE:LINE[:COLUMN].
+func ParsePosition(text string) (Query, bool) {
+	m := filePosition.FindStringSubmatch(text)
+	if m == nil {
+		return Query{}, false
+	}
+	q := Query{File: m[1], Column: 1}
+	q.Line, _ = strconv.Atoi(m[2])
+	if m[3] != "" {
+		q.Column, _ = strconv.Atoi(m[3])
+	}
+	return q, q.Line > 0 && q.Column > 0
+}
+
+// at follows the name at a position to its declaration. Elsewhere it returns
+// the innermost block.
+func (p *project) at(root string, q Query) *blockNode {
+	path, err := filepath.Abs(q.File)
+	if err != nil {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	for range 3 { // Variable files and tests belong to a module above them.
+		m := p.module(dir)
+		name, err := filepath.Rel(dir, path)
+		idx := m.files[name]
+		if err != nil || idx == nil || !slices.ContainsFunc(m.names, isConfig) {
+			dir = filepath.Dir(dir)
+			continue
+		}
+		lines := strings.SplitAfter(idx.text, "\n")
+		if q.Line > len(lines) {
+			return nil
+		}
+		offset := len(strings.Join(lines[:q.Line-1], ""))
+		line := strings.TrimRight(lines[q.Line-1], "\r\n")
+		if q.Column == 1 {
+			offset += len(line) - len(strings.TrimLeft(line, " \t"))
+		} else {
+			for range q.Column - 1 {
+				_, size := utf8.DecodeRuneInString(idx.text[offset:])
+				offset += size
+			}
+		}
+		offset = min(offset, len(idx.text))
+		if t := p.target(dir, name, idx.towardsName(offset)); t.name != "" {
+			for _, n := range p.nodes(root, t.dir) {
+				if n.key == t.name {
+					return n
+				}
+			}
+			return nil
+		}
+		var best *blockNode
+		for _, n := range p.nodes(root, dir) {
+			start := n.at
+			if n.local == nil {
+				start = n.block.DefRange.Start.Byte
+			}
+			if n.file == name && start <= offset && offset <= n.end {
+				best = n // Inner blocks come later.
+			}
+		}
+		return best
+	}
+	return nil
 }
 
 func (p *project) find(root string, query Query) (out []*blockNode) {
+	if query.File != "" {
+		if n := p.at(root, query); n != nil {
+			return []*blockNode{n}
+		}
+		return nil
+	}
 	for _, dir := range p.directories() {
 		for _, n := range p.nodes(root, dir) {
 			if p.ctx.Err() == nil && query.Selector.Match(n) {
