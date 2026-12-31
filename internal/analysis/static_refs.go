@@ -128,3 +128,42 @@ func (m *module) checkNestedBody(body hcl.Body, scope bindings) {
 	}
 	m.checkNestedReferences(body, scope)
 }
+
+// resource.TYPE.NAME is the long form of TYPE.NAME. Rewriting it once after
+// parsing gives every check the same address. An iterator named resource
+// hides the long form, so its body stays as written.
+func shortenResourceReferences(body *hclsyntax.Body) {
+	_ = hclsyntax.Walk(body, &resourceShortener{})
+}
+
+type resourceShortener struct{ hidden int }
+
+func (w *resourceShortener) hides(n hclsyntax.Node) bool {
+	switch x := n.(type) {
+	case *hclsyntax.ForExpr:
+		return x.KeyVar == "resource" || x.ValVar == "resource"
+	case *hclsyntax.Block:
+		return x.Type == "dynamic" && len(x.Labels) == 1 && dynamicIterator(x.Labels[0], attributes(x.Body)) == "resource"
+	}
+	return false
+}
+
+func (w *resourceShortener) Enter(n hclsyntax.Node) hcl.Diagnostics {
+	if w.hides(n) {
+		w.hidden++
+	}
+	if x, ok := n.(*hclsyntax.ScopeTraversalExpr); ok && w.hidden == 0 && len(x.Traversal) > 2 && x.Traversal.RootName() == "resource" {
+		a, isType := x.Traversal[1].(hcl.TraverseAttr)
+		if _, isName := x.Traversal[2].(hcl.TraverseAttr); isType && isName {
+			x.Traversal = append(hcl.Traversal{hcl.TraverseRoot{Name: a.Name, SrcRange: a.SrcRange}}, x.Traversal[2:]...)
+		}
+	}
+	return nil
+}
+
+func (w *resourceShortener) Exit(n hclsyntax.Node) hcl.Diagnostics {
+	if w.hides(n) {
+		w.hidden--
+	}
+	return nil
+}

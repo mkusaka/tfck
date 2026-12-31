@@ -214,6 +214,18 @@ func (m *module) ignoreChanges(e hcl.Expression, ty cty.Type) {
 		}
 		path := append(hcl.Traversal{hcl.TraverseAttr{Name: tr.RootName(), SrcRange: tr[0].SourceRange()}}, tr[1:]...)
 		if _, ds := path.TraverseRel(cty.UnknownVal(ty)); ds.HasErrors() {
+			// Terraform accepts any index on a list of blocks.
+			indexed := append(hcl.Traversal{}, path...)
+			for i, step := range indexed {
+				if x, ok := step.(hcl.TraverseIndex); ok && x.Key.Type() == cty.String {
+					x.Key = cty.Zero
+					indexed[i] = x
+				}
+			}
+			if _, ds := indexed.TraverseRel(cty.UnknownVal(ty)); !ds.HasErrors() {
+				m.add("TFCK_LIFECYCLE_PATH", "warning", "ignore_changes uses a text index on a list, so this path never matches", item.Range())
+				continue
+			}
 			m.add("TFCK_LIFECYCLE_PATH", "error", "ignore_changes path does not exist in the resource schema", item.Range())
 		}
 	}

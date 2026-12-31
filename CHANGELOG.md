@@ -16,6 +16,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
 - Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
+- Accept the long form `resource.TYPE.NAME`, and evaluate `lookup` on objects as Terraform does: a default can have any type, and only the selected value passes on its sensitive mark.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

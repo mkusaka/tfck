@@ -108,13 +108,12 @@ func affectedRoots(ctx context.Context, top, base string) ([]string, error) {
 			called[target] = called[target] || target != dir
 		}
 	}
+	affected := affectedDirs(dirs, dirty)
 	var roots []string
 	for dir := range dirs {
-		rel, err := filepath.Rel(top, dir)
-		if err != nil || !filepath.IsLocal(rel) || called[dir] || !reaches(dirs, dir, dirty, map[string]bool{}) {
-			continue
+		if rel, err := filepath.Rel(top, dir); err == nil && filepath.IsLocal(rel) && !called[dir] && affected[dir] {
+			roots = append(roots, filepath.ToSlash(rel))
 		}
-		roots = append(roots, filepath.ToSlash(rel))
 	}
 	slices.Sort(roots)
 	return roots, nil
@@ -152,15 +151,35 @@ func markDirty(dirs map[string]*configDir, dirty map[string]bool, repo, file str
 	}
 }
 
-func reaches(dirs map[string]*configDir, dir string, dirty, seen map[string]bool) bool {
-	if dirty[dir] {
-		return true
+// affectedDirs numbers the directories, including called ones that are missing.
+func affectedDirs(dirs map[string]*configDir, dirty map[string]bool) map[string]bool {
+	index := map[string]int{}
+	var names []string
+	number := func(dir string) int {
+		i, ok := index[dir]
+		if !ok {
+			i = len(names)
+			index[dir], names = i, append(names, dir)
+		}
+		return i
 	}
-	if seen[dir] || dirs[dir] == nil {
-		return false
+	var calls []callEdge
+	for dir, d := range dirs {
+		from := number(dir)
+		for _, target := range d.calls {
+			calls = append(calls, callEdge{from, number(target)})
+		}
 	}
-	seen[dir] = true
-	return slices.ContainsFunc(dirs[dir].calls, func(target string) bool { return reaches(dirs, target, dirty, seen) })
+	marks := make([]bool, len(names))
+	for i, name := range names {
+		marks[i] = dirty[name]
+	}
+	spreadAffected(marks, calls)
+	out := map[string]bool{}
+	for i, name := range names {
+		out[name] = marks[i]
+	}
+	return out
 }
 
 func configFile(name string) bool {

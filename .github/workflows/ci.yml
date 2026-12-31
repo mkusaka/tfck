@@ -30,6 +30,7 @@ jobs:
       - run: go test ./internal/builtin -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
       - run: go test ./internal/provider -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
       - run: go test ./internal/lsp -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
+      - run: go test ./cmd/tfck -run '^$' -fuzz '^Fuzz' -fuzztime=10s -parallel=2
       - run: bash internal/provider/mutate.sh
       - run: bash internal/provider/wire-ci.sh
   compatibility:

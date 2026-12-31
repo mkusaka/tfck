@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -174,7 +175,11 @@ func (s *session) parse(name string, b []byte) parsed {
 		if strings.HasSuffix(name, ".json") {
 			return hjson.Parse(b, name)
 		}
-		return hclsyntax.ParseConfig(b, name, hcl.InitialPos)
+		f, ds := hclsyntax.ParseConfig(b, name, hcl.InitialPos)
+		if f != nil && bytes.Contains(b, []byte("resource.")) {
+			shortenResourceReferences(f.Body.(*hclsyntax.Body))
+		}
+		return f, ds
 	})
 	s.syntaxDiags(entry.diagnostics)
 	return entry

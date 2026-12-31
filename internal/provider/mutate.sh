@@ -70,6 +70,12 @@ mutate finding_policy FindingCertainty \
 mutate finding_policy ExpansionSlot \
     's/remaining == 0/remaining == 1/' 's/return 0, false/return 0, true/' \
     's/remaining - 1/remaining/' 's/return 0, false/return 1, false/'
+mutate bounds_policy AddLengths \
+    's/return limit/return a/' 's/return a + b/return a/' 's/b > limit-a/b < limit-a/'
+mutate bounds_policy BoundsOperations \
+    's/bLower < lower/bLower > lower/' 's/bUpper > upper/bUpper < upper/' 's/bLower > lower/bLower < lower/' 's/if lower > upper/if lower < upper/'
+mutate bounds_policy DistinctLower \
+    's/lower > 0/lower > 1/' 's/result = 1/result = 0/'
 mutate case_policy CaseFinding \
     's/if !supplied \&\& inputError/if inputError/' 's/if !supplied \&\& inputError/if !supplied/' \
     's/(supplied || !condition)/!condition/' 's/(supplied || !condition) \&\& //' 's/ \&\& definite//' 's/ \&\& !known, false/, false/'
@@ -98,6 +104,8 @@ mutate text_policy ConsumeColumn \
     's/return 0, false/return 1, false/'
 
 cd ../../cmd/tfck
+mutate affected_policy SpreadAffected \
+    's/for changed {/if changed {/' 's/^\t*changed = true$/changed = false/' 's/calls\[i\].to\] \&\&/calls[i].from] \&\&/'
 mutate exit_policy ReportExit \
     's/return 2/return 0/' 's/return 1/return 3/' 's/return 3/return 1/' \
     's/return 0/return 4/' 's/errors ||/!errors ||/' \

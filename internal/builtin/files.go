@@ -101,7 +101,7 @@ func files(m map[string]fn, root, dir string, aliases bool) {
 					return cty.UnknownVal(rt), nil
 				}
 				defer d.Close()
-				paths, e := doublestar.Glob(d.FS(), a[1].AsString(), doublestar.WithFilesOnly(), doublestar.WithNoFollow())
+				paths, e := doublestar.Glob(d.FS(), strings.TrimLeft(a[1].AsString(), "/"), doublestar.WithFilesOnly(), doublestar.WithNoFollow())
 				if e != nil {
 					return cty.NilVal, invalid
 				}

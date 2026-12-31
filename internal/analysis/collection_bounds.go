@@ -33,16 +33,15 @@ func valueBounds(v cty.Value) collectionBounds {
 	return collectionBounds{0, math.MaxInt}
 }
 
-func addLengths(a, b int) int {
-	return a + min(b, math.MaxInt-a)
-}
+func sumLengths(a, b int) int { return int(addLengths(int64(a), int64(b), math.MaxInt)) }
 
 func (b collectionBounds) either(other collectionBounds) collectionBounds {
-	return collectionBounds{min(b.lower, other.lower), max(b.upper, other.upper)}
+	lower, upper := eitherBounds(b.lower, b.upper, other.lower, other.upper)
+	return collectionBounds{lower, upper}
 }
 
 func (b collectionBounds) deduplicated() collectionBounds {
-	return collectionBounds{min(1, b.lower), b.upper}
+	return collectionBounds{distinctLower(b.lower), b.upper}
 }
 
 func (m *module) collectionBounds(e hcl.Expression, scope bindings, v cty.Value) collectionBounds {
@@ -126,7 +125,7 @@ func (w *expansionWalk) length(m *module, e hcl.Expression, ctx *hcl.EvalContext
 		case "concat":
 			for _, a := range x.Args {
 				part := sub(a)
-				b = collectionBounds{addLengths(b.lower, part.lower), addLengths(b.upper, part.upper)}
+				b = collectionBounds{sumLengths(b.lower, part.lower), sumLengths(b.upper, part.upper)}
 			}
 		case "tolist", "toset", "tomap", "values", "keys", "sensitive", "nonsensitive":
 			if len(x.Args) != 1 {
@@ -199,8 +198,6 @@ func (w *expansionWalk) length(m *module, e hcl.Expression, ctx *hcl.EvalContext
 	default:
 		return best
 	}
-	if merged := (collectionBounds{max(best.lower, b.lower), min(best.upper, b.upper)}); merged.lower <= merged.upper {
-		return merged
-	}
-	return best
+	lower, upper := meetBounds(best.lower, best.upper, b.lower, b.upper)
+	return collectionBounds{lower, upper}
 }
