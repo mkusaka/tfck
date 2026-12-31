@@ -87,34 +87,6 @@ func TestDuplicateImports(t *testing.T) {
 	}
 }
 
-func TestImportIDs(t *testing.T) {
-	bin := os.Getenv("TFCK_TEST_FIXTURE")
-	if bin == "" {
-		t.Skip("TFCK_TEST_FIXTURE is not set")
-	}
-	reg, err := provider.Load("", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reg.Close()
-	if err := reg.Attach(t.Context(), bin); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ id, severity string }{
-		{"group/name", ""}, {"crash", "deferred"}, {"name", "error"}, {"unconfigured", "deferred"}, {"group/other", ""},
-	} {
-		opt := snapshot(t, "resource \"fixture_item\" \"a\" { label = \"ok\" }\nimport {\nto = fixture_item.a\nid = \""+tc.id+"\"\n}\n")
-		opt.Provider = reg
-		got, message := "", ""
-		for _, d := range check(t, opt).Diagnostics {
-			got, message = d.Severity, d.ProviderMessage
-		}
-		if got != tc.severity || tc.severity == "error" && message != "Unexpected import ID expected GROUP/NAME, got name" {
-			t.Errorf("%s: got %q %q, want %q", tc.id, got, message, tc.severity)
-		}
-	}
-}
-
 func TestConventions(t *testing.T) {
 	const source = `variable "a" {}
 module "git" { source = "git::https://example.com/x.git" }

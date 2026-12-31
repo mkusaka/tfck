@@ -54,9 +54,9 @@ Provisioners other than the built-in ones stay deferred: whether their plugin is
 
 Checks should follow from the language, a schema or the provider itself. Rules that need a maintained list for one cloud are out of scope, such as which names must be unique. A schema records no uniqueness.
 
-Import IDs: AWS and Google importers mostly crash without a configured client, so their IDs are rarely checked. Passing made-up credentials would be specific to each provider.
+No check may touch a real resource or need a sandbox. A provider is asked only for its schema and to validate configuration, as in `terraform validate`; tfck never configures it. That rules out importing, planning and reading through a provider, although some providers answer such requests without a configuration.
 
-Forced replacement cannot be read from a schema. The provider reports it only while planning against a prior object.
+Forced replacement cannot be read from a schema. A provider reports it only when planning.
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 

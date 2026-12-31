@@ -147,28 +147,25 @@ func (m *module) importInstance(b *hcl.Block, attrs hcl.Attributes, scope bindin
 	m.add("TFCK_SCOPE", "deferred", "Import identity schema is unavailable", identity.Expr.Range())
 }
 
-// checkImportID looks for an ID used twice and asks an attached provider to
-// parse it. Reading the object would need credentials, so its existence is
-// not checked.
+// checkImportID looks for an ID used twice. Its format and the existence of the
+// object are not checked: a provider may call its service to answer.
 func (m *module) checkImportID(owner *module, d *decl, a stateAddress, id string, r hcl.Range) {
 	typ := d.block.Labels[0]
 	attrs := attributes(d.block.Body)
 	resource := provider.ResourceKey(owner.resourceProvider(typ, attrs["provider"]), typ)
 	// One ID can name different objects in two provider configurations.
-	if attrs["provider"] == nil && len(a) == 1 {
-		if m.importIDs == nil {
-			m.importIDs = map[[2]string]importedObject{}
-		}
-		key := [2]string{resource, id}
-		prev, ok := m.importIDs[key]
-		if ok && prev.address != a.identity() {
-			m.add("TFCK_IMPORT", "warning", "Another import gives the same object to a second resource", r, prev.at)
-		} else if !ok {
-			m.importIDs[key] = importedObject{a.identity(), r}
-		}
+	if attrs["provider"] != nil || len(a) != 1 {
+		return
 	}
-	if found := m.Provider.CheckImportID(m.ctx, resource, id); found != nil {
-		m.addDetails(found.Details, found.Code, found.Severity, found.Message, r)
+	if m.importIDs == nil {
+		m.importIDs = map[[2]string]importedObject{}
+	}
+	key := [2]string{resource, id}
+	prev, ok := m.importIDs[key]
+	if ok && prev.address != a.identity() {
+		m.add("TFCK_IMPORT", "warning", "Another import gives the same object to a second resource", r, prev.at)
+	} else if !ok {
+		m.importIDs[key] = importedObject{a.identity(), r}
 	}
 }
 
