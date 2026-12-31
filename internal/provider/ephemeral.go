@@ -1,6 +1,9 @@
 package provider
 
-import "github.com/zclconf/go-cty/cty"
+import (
+	"github.com/mkusaka/tfck/internal/marks"
+	"github.com/zclconf/go-cty/cty"
+)
 
 // EphemeralDiagnostics checks Terraform's lifetime constraint, independently
 // of type and provider validation. No schema means no write-only information.
@@ -15,11 +18,21 @@ func (r *Registry) EphemeralDiagnostics(resource string, attrs map[string]cty.Va
 func (b *block) checkEphemeral(prefix string, attrs map[string]cty.Value, blocks NestedBlocks, ds *diagnostics) {
 	for name, v := range attrs {
 		f, ok := b.fields[name]
-		if _, isBlock := blocks[name]; !ok || isBlock || f.writeOnly || v == cty.NilVal || !v.HasMarkDeep("ephemeral") {
+		if _, isBlock := blocks[name]; !ok || isBlock || f.writeOnly || v == cty.NilVal {
 			continue
 		}
-		if !f.allEphemeralWriteOnly(v) {
-			ds.fail("TFCK_EPHEMERAL", fieldPath(prefix, name), "Ephemeral values require a write-only resource argument.", Details{})
+		severity := marks.Status(v, "ephemeral")
+		if severity == "error" && f.allEphemeralWriteOnly(v) {
+			// A representative payload has no cty path into a write-only field.
+			if !marks.HasPayload(v) || v.HasMarkDeep("ephemeral") {
+				continue
+			}
+			if f.nested != nil {
+				severity = "deferred"
+			}
+		}
+		if severity != "" {
+			*ds = append(*ds, Diagnostic{Code: "TFCK_EPHEMERAL", Severity: severity, Attribute: fieldPath(prefix, name), Message: "Ephemeral values require a write-only resource argument."})
 		}
 	}
 	// Walk individual blocks, including representatives whose marks cannot

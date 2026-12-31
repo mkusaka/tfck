@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/builtin"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -173,7 +174,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	m.checkNullUse(e, ctx)
 	m.checkFlow(e, ctx)
 	m.checkObjectKeys(e, ctx)
-	v, ds := e.Value(ctx)
+	v, ds := m.value(e, ctx, vars, 0, true)
 	if ds.HasErrors() {
 		m.evalDiags(e, ctx, v, ds, vars, nil)
 		return cty.DynamicVal
@@ -195,7 +196,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "try" && !call.ExpandFinal && len(call.Args) > 0 {
 			f := m.fact(call.Args[0], ctx)
 			if f.Safe && f.Type != cty.DynamicPseudoType {
-				u, ds := call.Args[0].Value(ctx)
+				u, ds := m.value(call.Args[0], ctx, vars, 0, false)
 				if !ds.HasErrors() {
 					if f.NonNull && !u.IsKnown() && u.Type() != cty.DynamicPseudoType {
 						raw, marks := u.Unmark()
@@ -210,10 +211,14 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 					// when both alternatives agree and the second is a safe literal.
 					other := m.fact(call.Args[1], ctx)
 					if other.Safe && other.Type.IsPrimitiveType() && len(call.Args[1].Variables()) == 0 {
-						possible, ds := first.Value(ctx)
+						possible, ds := m.value(first, ctx, vars, 0, false)
 						if !ds.HasErrors() && possible.Type().Equals(other.Type) && !possible.IsKnown() {
-							_, marks := possible.Unmark()
-							return cty.UnknownVal(other.Type).WithMarks(marks, v.Marks())
+							// The unknown lookup can select the fallback. Its projected
+							// marks are evidence for redaction, not a definite error.
+							if marks.HasPayload(v) {
+								return cty.UnknownVal(other.Type).WithSameMarks(v)
+							}
+							return cty.UnknownVal(other.Type).WithMarks(possible.Marks(), v.Marks())
 						}
 					}
 				}
@@ -228,7 +233,8 @@ func (m *module) valueForMarks(e hcl.Expression, vars bindings) (value cty.Value
 			value = cty.DynamicVal
 		}
 	}()
-	if v, ds := e.Value(m.context(e, vars)); !ds.HasErrors() {
+	ctx := m.context(e, vars)
+	if v, ds := m.value(e, ctx, vars, 0, false); !ds.HasErrors() {
 		return v
 	}
 	return cty.DynamicVal
@@ -302,8 +308,8 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	d.nonNull = !nullable
 	coerce := func(in input, env string) cty.Value {
 		v := in.v
-		if !ephemeral && v.HasMarkDeep("ephemeral") {
-			m.add("TFCK_EPHEMERAL", "error", "An input receiving an ephemeral value requires ephemeral = true", in.r)
+		if severity := marks.Status(v, "ephemeral"); !ephemeral && severity != "" {
+			m.add("TFCK_EPHEMERAL", severity, "An input receiving an ephemeral value requires ephemeral = true", in.r)
 		}
 		if v.IsNull() && !nullable {
 			msg := "Variable cannot be null"
@@ -438,15 +444,15 @@ func (m *module) outputValue(b *hcl.Block, d *decl) cty.Value {
 			}
 			d.exact = typ.WithoutOptionalAttributesDeep()
 		}
-		if !ephemeral && v.HasMarkDeep("ephemeral") {
+		if severity := marks.Status(v, "ephemeral"); !ephemeral && severity != "" {
 			message := "An output with an ephemeral value requires ephemeral = true"
 			if m.parent == nil {
 				message = "Root outputs cannot return ephemeral values"
 			}
-			m.add("TFCK_EPHEMERAL", "error", message, x.Expr.Range())
+			m.add("TFCK_EPHEMERAL", severity, message, x.Expr.Range())
 		}
-		if m.parent == nil && !sensitive && v.HasMarkDeep("sensitive") {
-			m.add("TFCK_SENSITIVE", "error", "A root output with a sensitive value requires sensitive = true", x.Expr.Range())
+		if severity := marks.Status(v, "sensitive"); m.parent == nil && !sensitive && severity != "" {
+			m.add("TFCK_SENSITIVE", severity, "A root output with a sensitive value requires sensitive = true", x.Expr.Range())
 		}
 	}
 	if sensitive {

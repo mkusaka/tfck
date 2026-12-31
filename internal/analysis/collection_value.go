@@ -5,6 +5,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -16,7 +17,7 @@ func (m *module) collectionValue(e hcl.Expression, ctx *hcl.EvalContext, v cty.V
 		return v
 	}
 	read := func(expr hcl.Expression, ctx *hcl.EvalContext, diagnose bool) (cty.Value, hcl.Diagnostics) {
-		u, ds := expr.Value(ctx)
+		u, ds := m.value(expr, ctx, vars, depth+1, diagnose)
 		if !ds.HasErrors() {
 			u = m.collectionValue(expr, ctx, u, vars, depth+1, diagnose)
 		}
@@ -28,16 +29,28 @@ func (m *module) collectionValue(e hcl.Expression, ctx *hcl.EvalContext, v cty.V
 	switch x := unparen(e).(type) {
 	case *hclsyntax.ForExpr:
 		coll, ds := part(x.CollExpr, ctx)
-		u, marks := coll.Unmark()
+		outer, payload := marks.Split(coll)
+		u, outerMarks := outer.Unmark()
 		key, item := dynamicElement(u.Type())
+		if payload != cty.NilVal {
+			item = payload
+		} else if u.IsKnown() && !u.IsNull() && u.CanIterateElements() && u.ContainsMarked() {
+			if u.LengthInt() == 1 {
+				it := u.ElementIterator()
+				it.Next()
+				key, item = it.Element()
+			} else {
+				item = marks.WithPossible(item, u)
+			}
+		}
 		t := u.Type()
 		if ds.HasErrors() || u.IsNull() || !(t.IsCollectionType() || t.IsObjectType() || t.IsTupleType()) {
-			return v
+			return marks.Uncertain(v)
 		}
 		inner := ctx.NewChild()
-		inner.Variables = bindings{x.ValVar: item.WithMarks(marks)}
+		inner.Variables = bindings{x.ValVar: item.WithMarks(outerMarks)}
 		if x.KeyVar != "" && x.KeyVar != x.ValVar {
-			inner.Variables[x.KeyVar] = key.WithMarks(marks)
+			inner.Variables[x.KeyVar] = key.WithMarks(outerMarks)
 		}
 		m.possible++
 		defer func() { m.possible-- }()
@@ -53,13 +66,13 @@ func (m *module) collectionValue(e hcl.Expression, ctx *hcl.EvalContext, v cty.V
 			cond, ok := check(x.CondExpr)
 			cond, filterMarks = cond.Unmark()
 			if !ok || cond.IsNull() {
-				return v.WithMarks(marks, filterMarks)
+				return marks.Uncertain(v).WithMarks(outerMarks, filterMarks)
 			}
 			if include, err := convert.Convert(cond, cty.Bool); err == nil && include.IsKnown() && include.False() {
 				if x.KeyExpr != nil {
-					return cty.EmptyObjectVal.WithMarks(marks, v.Marks(), filterMarks)
+					return cty.EmptyObjectVal.WithMarks(outerMarks, filterMarks)
 				}
-				return cty.EmptyTupleVal.WithMarks(marks, v.Marks(), filterMarks)
+				return cty.EmptyTupleVal.WithMarks(outerMarks, filterMarks)
 			}
 		}
 		keyOK := true
@@ -68,24 +81,19 @@ func (m *module) collectionValue(e hcl.Expression, ctx *hcl.EvalContext, v cty.V
 			keyMarks, keyOK = key.Marks(), ok
 		}
 		sample, ok := check(x.ValExpr)
-		// An unknown map cannot hold separate marks on its payloads. Do not
-		// turn a marked payload into marked instance keys in new inference paths.
-		if x.KeyExpr != nil && sample.ContainsMarked() && (!diagnose || !t.IsCollectionType()) {
-			return v.WithMarks(marks, filterMarks, keyMarks)
-		}
 		if !keyOK || !ok {
-			return v.WithMarks(marks, filterMarks, keyMarks, sample.Marks())
+			return marks.WithPossible(marks.Uncertain(v).WithMarks(outerMarks, filterMarks, keyMarks), sample)
+		}
+		if x.Group {
+			sample = marks.WithElement(cty.UnknownVal(cty.List(sample.Type())), sample)
 		}
 		vt := sample.Type()
-		if x.Group {
-			vt = cty.List(vt)
-		}
 		if x.KeyExpr != nil {
 			vt = cty.Map(vt)
 		} else {
 			vt = cty.List(vt)
 		}
-		return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), filterMarks, keyMarks, sample.Marks())
+		return marks.WithElement(cty.UnknownVal(vt).WithMarks(outerMarks, filterMarks, keyMarks), sample)
 	case *hclsyntax.ConditionalExpr:
 		a, da := part(x.TrueResult, ctx)
 		b, db := part(x.FalseResult, ctx)
@@ -119,7 +127,7 @@ func (m *module) collectionValue(e hcl.Expression, ctx *hcl.EvalContext, v cty.V
 				t = cty.Set(cty.DynamicPseudoType)
 			}
 			if out, err := convert.Convert(u, t); err == nil && !out.IsKnown() {
-				return out.WithMarks(v.Marks())
+				return marks.SetConversion(out, u).WithMarks(v.Marks())
 			}
 		case "concat", "merge":
 			et, out := cty.NilType, v

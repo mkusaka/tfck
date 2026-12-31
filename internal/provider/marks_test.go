@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -36,7 +37,7 @@ func TestMarkSensitive(t *testing.T) {
 	if !got.GetAttr("token").HasMark("sensitive") || got.GetAttr("key").HasMark("sensitive") {
 		t.Fatal("wrong nested marks")
 	}
-	if !r.MarkSensitive("example", "item", cty.DynamicVal).HasMark("sensitive") {
-		t.Fatal("unknown container unmarked")
+	if got := r.MarkSensitive("example", "item", cty.DynamicVal); !got.ContainsMarked() || marks.Status(got, "sensitive") != "deferred" {
+		t.Fatal("unknown container must be redacted without a definite mark")
 	}
 }
