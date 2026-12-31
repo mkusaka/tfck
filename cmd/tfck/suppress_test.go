@@ -57,6 +57,34 @@ locals { noop = try(null) } /* tfck:ignore TFCK_TRY */
 	}
 }
 
+func TestInlineScopeSuppression(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{"main.tf": `resource "terraform_data" "item" {
+  provisioner "local-exec" {
+    command = [] # tfck:ignore TFCK_PROVISIONER
+    connection { host = [] } # tfck:ignore TFCK_CONNECTION
+  }
+}
+moved {
+  from = terraform_data.item # tfck:ignore TFCK_MOVED
+  to = terraform_data.new
+}
+removed { from = terraform_data.item } # tfck:ignore TFCK_REMOVED
+import {
+  to = terraform_data.absent # tfck:ignore TFCK_IMPORT
+  id = "example"
+}
+locals { stale = 1 } # tfck:ignore TFCK_MOVED,TFCK_REMOVED,TFCK_IMPORT,TFCK_PROVISIONER,TFCK_CONNECTION
+`})
+	var out, stderr bytes.Buffer
+	code := run([]string{"diagnose", root, "--format", "json"}, &out, &stderr)
+	var r analysis.Report
+	if code != 0 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &r) != nil || len(r.Suppressed) != 5 || len(r.Diagnostics) != 1 ||
+		r.Diagnostics[0].Code != "TFCK_IGNORE" || !strings.Contains(r.Diagnostics[0].Message, "did not suppress") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
 func TestInlineSuppressionFixVerification(t *testing.T) {
 	root := t.TempDir()
 	fixFixture(t, root, map[string]string{"main.tf": `locals { item = { name = 1 } }

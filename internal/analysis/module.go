@@ -62,7 +62,9 @@ type module struct {
 	pending           []string
 	requiredProviders map[string]string
 	providerRemaps    map[string]string
-	providerConfigs   []string
+	providerConfigs   hcl.Blocks
+	stateBlocks       hcl.Blocks
+	instancePath      stateAddress
 	settings          map[string]hcl.Range
 }
 
@@ -123,6 +125,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	}
 	m.readEnvironment()
 	m.run()
+	m.checkMoves()
 	if opt.Query != "" {
 		e, ds := hclsyntax.ParseExpression([]byte(opt.Query), "<query>", hcl.InitialPos)
 		s.syntaxDiags(ds)
@@ -295,12 +298,10 @@ func (m *module) read() error {
 			m.readProviderRequirements(b.Body)
 			continue
 		case "provider":
-			if m.Provider.NeedsProviderSources() {
-				m.providerConfigs = append(m.providerConfigs, b.Labels[0])
-			}
-			fallthrough
-		default:
-			m.add("TFCK_SCOPE", "deferred", "Block validation unavailable", b.DefRange)
+			m.providerConfigs = append(m.providerConfigs, b)
+			continue
+		case "moved", "removed", "import":
+			m.stateBlocks = append(m.stateBlocks, b)
 			continue
 		}
 		insert(key, decl{block: b, pos: b.DefRange})
@@ -370,20 +371,7 @@ func (m *module) run() {
 			m.add("TFCK_INPUT", level, "Undeclared module input", m.inputs[k].r)
 		}
 	}
-	for _, b := range m.checks {
-		body, _, ds := b.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "data", LabelNames: []string{"type", "name"}}}})
-		m.diags(ds)
-		scope := bindings{}
-		if body != nil {
-			for _, data := range body.Blocks {
-				m.checkStaticReferences(attributes(data.Body), nil)
-				m.checkNestedReferences(data.Body, nil)
-				m.add("TFCK_SCOPE", "deferred", "Check data source validation unavailable", data.DefRange)
-				scope["data."+strings.Join(data.Labels, ".")] = cty.DynamicVal
-			}
-		}
-		m.conditions(b.Body, "assert", scope)
-	}
+	m.checkScopedBlocks()
 	for _, child := range m.children {
 		child.run()
 	}

@@ -137,4 +137,35 @@ func TestSchemaCacheCLI(t *testing.T) {
 	snapshot := filepath.Join(root, "schema.json")
 	writeProviderFixture(t, snapshot, `{"format_version":"1.0","provider_schemas":{"`+address+`":{"resource_schemas":{"fixture_item":{"block":{}}}}}}`)
 	invoke(0, append(static, "--schema", snapshot)...)
+
+	const scoped = `terraform {
+ required_providers {
+  fixture = { source = "hashicorp/fixture" }
+ }
+}
+resource "fixture_item" "target" { label = "ok" }
+provider "fixture" { region = [] }
+locals { result = provider::fixture::label("fixture") }
+output "invalid" { value = provider::fixture::label([]) }
+import {
+ to = fixture_item.target
+ identity = {}
+}
+`
+	writeProviderFixture(t, main, scoped)
+	out, _ = invoke(1, static...)
+	for _, want := range []string{"TFCK-V006", "Invalid function argument", "TFCK_IMPORT"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("cached schema check missing %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "TFCK_SCOPE") || strings.Contains(out, "TFCK_SCHEMA") {
+		t.Fatalf("cached schema left a check unavailable: %s", out)
+	}
+	view, close := reg.WithCachedSchemas(t.Context(), root)
+	defer close()
+	r, err := analysis.Analyze(t.Context(), analysis.Options{Root: root, Provider: view, Query: "local.result"})
+	if err != nil || r.Answer == nil || r.Answer.Type != "string" || r.Answer.Known {
+		t.Fatalf("cached provider return type was not inferred: %+v, %v", r.Answer, err)
+	}
 }

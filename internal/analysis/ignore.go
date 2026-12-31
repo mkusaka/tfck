@@ -113,14 +113,14 @@ func (s *session) incompleteIgnoreBody(body hcl.Body) {
 // Keep the public code list independent of which checks happened to report.
 func knownIgnoreCode(code string) bool {
 	switch code {
-	case "TFCK_APPLY_KEYS", "TFCK_CAN", "TFCK_COALESCE", "TFCK_COALESCELIST", "TFCK_COERCE", "TFCK_CONDITION",
+	case "TFCK_APPLY_KEYS", "TFCK_CAN", "TFCK_CHECK_DATA", "TFCK_COALESCE", "TFCK_COALESCELIST", "TFCK_COERCE", "TFCK_CONDITION", "TFCK_CONNECTION",
 		"TFCK_CONVERSION", "TFCK_COUNT", "TFCK_CYCLE", "TFCK_DEFAULT_NON_NULL", "TFCK_DUPLICATE", "TFCK_DUPLICATE_KEY",
 		"TFCK_DYNAMIC", "TFCK_EACH", "TFCK_ENUM", "TFCK_EVAL", "TFCK_EXPRESSION", "TFCK_EXTRA", "TFCK_HIDDEN_ATTRIBUTE",
-		"TFCK_IGNORE", "TFCK_INPUT", "TFCK_INPUT_UNAVAILABLE", "TFCK_KEY", "TFCK_KEYS", "TFCK_LIMIT", "TFCK_LOOKUP",
-		"TFCK_META", "TFCK_MODULE", "TFCK_NAME", "TFCK_NULL", "TFCK_NULL_BRANCH", "TFCK_NULL_CONFLICT", "TFCK_NULL_DEFAULT",
+		"TFCK_FUNCTION", "TFCK_IGNORE", "TFCK_IMPORT", "TFCK_INPUT", "TFCK_INPUT_UNAVAILABLE", "TFCK_KEY", "TFCK_KEYS", "TFCK_LIMIT", "TFCK_LOOKUP",
+		"TFCK_META", "TFCK_MODULE", "TFCK_MOVED", "TFCK_NAME", "TFCK_NULL", "TFCK_NULL_BRANCH", "TFCK_NULL_CONFLICT", "TFCK_NULL_DEFAULT",
 		"TFCK_NULL_META", "TFCK_NULL_USE", "TFCK_NULL_VALIDATION", "TFCK_OPTIONAL_DEFAULT", "TFCK_OVERRIDE_DEFAULT",
-		"TFCK_RANGE", "TFCK_REFERENCE", "TFCK_REQUIRED", "TFCK_SCHEMA", "TFCK_SCOPE", "TFCK_TRY", "TFCK_TYPE",
-		"TFCK_ARGUMENT", "TFCK_BLOCK", "TFCK_EPHEMERAL", "TFCK_LIFECYCLE_PATH", "TFCK_SENSITIVE", "TFCK-V",
+		"TFCK_PROVIDER", "TFCK_PROVISIONER", "TFCK_RANGE", "TFCK_REFERENCE", "TFCK_REMOVED", "TFCK_REQUIRED", "TFCK_SCHEMA", "TFCK_SCOPE", "TFCK_TRY", "TFCK_TYPE",
+		"TFCK_ARGUMENT", "TFCK_BLOCK", "TFCK_EPHEMERAL", "TFCK_LIFECYCLE_PATH", "TFCK_SENSITIVE",
 		"TFCK-V001", "TFCK-V002", "TFCK-V003", "TFCK-V004", "TFCK-V005", "TFCK-V006", "TFCK-V007", "TFCK-V008",
 		"TFCK-V009", "TFCK-V010", "TFCK-V011":
 		return true
@@ -139,7 +139,7 @@ func (s *session) noteIgnoreProvider(resource string, attrs hcl.Attributes, sche
 		catalog = catalog || len(s.Provider.Constraints(resource, k)) > 0
 	}
 	rpc := s.Provider.HasRPC(resource) && !slices.ContainsFunc(ds, func(d provider.Diagnostic) bool {
-		return d.Code == "TFCK-V009" || d.Severity == "error" && d.Code != "TFCK-V007" && d.Code != "TFCK-V010"
+		return d.Code == "TFCK-V009" || d.Code == "TFCK_SCOPE" || d.Severity == "error" && d.Code != "TFCK-V007" && d.Code != "TFCK-V010"
 	})
 	if p := s.ignoreProvider; p != nil {
 		p.schema, p.catalog, p.rpc = p.schema && schema, p.catalog && catalog, p.rpc && rpc
@@ -181,7 +181,9 @@ func (s *session) ignoreCheckAvailable(code string, deferred map[string]bool) bo
 	case "TFCK-V011":
 		return s.Provider.HasVersionedCatalog()
 	}
-	return true
+	// Configuration-only checks, including migration and provisioner checks,
+	// need no additional capability once the file is known to be complete.
+	return knownIgnoreCode(code)
 }
 
 func (s *session) applyIgnores() {

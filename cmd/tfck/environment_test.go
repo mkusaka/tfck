@@ -152,6 +152,28 @@ output "missing" { value = local.copy.absent }
 	}
 }
 
+func TestProviderConfigEnvironmentPrivacyAndSuppressionCoverage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TF_VAR_config", `{ private_input_field = "private_input_value" }`)
+	fixFixture(t, root, map[string]string{
+		"main.tf": `variable "config" { type = any }
+provider "fixture" {
+  settings = var.config
+}
+locals { stale = 1 } # tfck:ignore TFCK-V006
+`,
+		"schema.json": `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"provider":{"block":{"attributes":{"settings":{"nested_type":{"nesting_mode":"single","attributes":{"name":{"type":"string","optional":true}}},"optional":true}}}}}}}`,
+	})
+	var out, stderr bytes.Buffer
+	args := []string{"diagnose", root, "--mode", "concrete", "--format", "json", "--schema", filepath.Join(root, "schema.json")}
+	code := run(args, &out, &stderr)
+	var r analysis.Report
+	if code != 1 || stderr.Len() != 0 || strings.Contains(out.String(), "private_input_") || json.Unmarshal(out.Bytes(), &r) != nil ||
+		len(r.Diagnostics) != 2 || r.Diagnostics[0].Code != "TFCK-V001" || r.Diagnostics[0].Address != "provider.fixture" || r.Diagnostics[1].Code != "TFCK_IGNORE" {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
 func TestEditorEnvironmentInputPreviews(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TF_VAR_enable", "1")

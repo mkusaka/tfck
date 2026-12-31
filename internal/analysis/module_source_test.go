@@ -6,6 +6,26 @@ import (
 	"testing"
 )
 
+func TestInstalledModuleMigrationHistory(t *testing.T) {
+	root := t.TempDir()
+	writeScopeFile(t, root, "main.tf", `module "label" { source = "example/label/null" }`)
+	writeScopeFile(t, root, installedModules+"modules.json", `{"Modules":[{"Key":"label","Source":"registry.terraform.io/example/label/null","Dir":".terraform/modules/label"}]}`)
+	const history = `resource "terraform_data" "item" { for_each = { first = 1, second = 2 } }
+removed { from = terraform_data.retired }
+`
+	const file = installedModules + "label/main.tf"
+	src := history + move(`terraform_data.item["old-first"]`, `terraform_data.item["first"]`) +
+		move(`terraform_data.item["old-second"]`, `terraform_data.item["second"]`)
+	writeScopeFile(t, root, file, src)
+	if r := check(t, Options{Root: root}); r.Errors != 0 || r.Deferred != 0 {
+		t.Fatal(r.Diagnostics)
+	}
+	writeScopeFile(t, root, file, src+`removed { from = terraform_data.item }`)
+	if r := check(t, Options{Root: root}); r.Errors != 1 || r.Diagnostics[0].Code != "TFCK_REMOVED" || r.Diagnostics[0].Range.File != file {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
 func TestInstalledModule(t *testing.T) {
 	const git = "git::https://github.com/example/label.git"
 	for _, test := range []struct {

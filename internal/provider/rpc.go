@@ -117,6 +117,7 @@ func (r *Registry) attach(ctx context.Context, binaries []providerBinary) (cache
 			}
 			r.plain[binary.typ] = append(r.plain[binary.typ], result.types)
 		default:
+			delete(result.types, configName) // An unidentifiable executable cannot supply an addressed configuration.
 			for name := range result.types {
 				if b := r.types[name]; b != nil && b.rpc != nil {
 					errs[i] = invalidSchema
@@ -186,13 +187,15 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 	if err != nil || schema == nil {
 		return nil, nil, nil, errAttach
 	}
-	types = make(map[string]*block, len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
-	for name, raw := range schemaBlocks(schema) {
-		b, err := compile(raw)
+	types = make(map[string]*block, 1+len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
+	for name, entry := range schemaEntries(schema) {
+		b, err := entry.compile(name)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		b.rpc = c.validate
+		if b.ty != cty.NilType {
+			b.rpc = c.validate
+		}
 		types[name] = b
 	}
 	if !deadline.Stop() || lifetime.Err() != nil {
@@ -269,7 +272,13 @@ func rpcFailure() []Diagnostic {
 
 func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, data bool, config *v5.DynamicValue, displayConfig cty.Value) []Diagnostic {
 	var ds []*v5.Diagnostic
-	if data {
+	if name == configName && !data {
+		res, err := p.PrepareProviderConfig(ctx, &v5.PrepareProviderConfigRequest{Config: config})
+		if err != nil || res == nil || ctx.Err() != nil {
+			return rpcFailure()
+		}
+		ds = res.Diagnostics
+	} else if data {
 		res, err := p.ValidateDataSourceConfig(ctx, &v5.ValidateDataSourceConfigRequest{TypeName: name, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
@@ -304,7 +313,13 @@ func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, da
 
 func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, data bool, config *v6.DynamicValue, displayConfig cty.Value) []Diagnostic {
 	var ds []*v6.Diagnostic
-	if data {
+	if name == configName && !data {
+		res, err := p.ValidateProviderConfig(ctx, &v6.ValidateProviderConfigRequest{Config: config})
+		if err != nil || res == nil || ctx.Err() != nil {
+			return rpcFailure()
+		}
+		ds = res.Diagnostics
+	} else if data {
 		res, err := p.ValidateDataResourceConfig(ctx, &v6.ValidateDataResourceConfigRequest{TypeName: name, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()

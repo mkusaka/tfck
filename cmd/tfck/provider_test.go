@@ -302,8 +302,14 @@ resource "fixture_probe" "next" {
 }
 `)
 		ds := analyze(t.Context(), root, files)
-		if len(ds) != 1 || ds[0].Code != "TFCK-V010" || ds[0].Actual != "" || ds[0].ProviderMessage != "" {
-			t.Fatal("ephemeral result did not stay redacted")
+		// The label is not write-only, so tfck and the provider both reject it.
+		if len(ds) != 2 {
+			t.Fatalf("got %d diagnostics, want 2", len(ds))
+		}
+		for _, d := range ds {
+			if d.Code != "TFCK-V010" && d.Code != "TFCK_EPHEMERAL" || d.Actual != "" || d.ProviderMessage != "" {
+				t.Fatal("ephemeral result did not stay redacted")
+			}
 		}
 	})
 	t.Run("ambiguous filename uses resource type", func(t *testing.T) {

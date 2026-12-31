@@ -54,16 +54,73 @@ func schemaCacheDir() string {
 	return filepath.Join(dir, "tfck", "schemas")
 }
 
-func schemaBlocks(schema *typ.GetProviderSchemaResponse) iter.Seq2[string, *tfjson.SchemaBlock] {
-	return func(yield func(string, *tfjson.SchemaBlock) bool) {
+type schemaEntry struct {
+	Block     *tfjson.SchemaBlock                  `json:"block,omitempty"`
+	Identity  *tfjson.SchemaNestedAttributeType    `json:"identity,omitempty"`
+	Functions map[string]*tfjson.FunctionSignature `json:"functions,omitempty"`
+}
+
+// Live and cached schemas compile from the same entries. Only the live
+// registry attaches a validator to the resulting block.
+func schemaEntries(schema *typ.GetProviderSchemaResponse) iter.Seq2[string, schemaEntry] {
+	return func(yield func(string, schemaEntry) bool) {
+		config := schemaEntry{Block: schema.Provider.Block, Functions: make(map[string]*tfjson.FunctionSignature, len(schema.Functions))}
+		param := func(p typ.FunctionParam) *tfjson.FunctionParameter {
+			return &tfjson.FunctionParameter{Name: p.Name, Type: p.Type, IsNullable: p.AllowNullValue}
+		}
+		for name, fn := range schema.Functions {
+			sig := &tfjson.FunctionSignature{ReturnType: fn.ReturnType}
+			for _, p := range fn.Parameters {
+				sig.Parameters = append(sig.Parameters, param(p))
+			}
+			if fn.VariadicParameter != nil {
+				sig.VariadicParameter = param(*fn.VariadicParameter)
+			}
+			config.Functions[name] = sig
+		}
+		if !yield(configName, config) {
+			return
+		}
 		for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes} {
 			for name, s := range group {
-				if !yield(prefix+name, s.Block) {
+				if !yield(prefix+name, schemaEntry{Block: s.Block, Identity: s.Identity}) {
 					return
 				}
 			}
 		}
 	}
+}
+
+func (e *schemaEntry) compile(name string) (*block, error) {
+	if e == nil {
+		return nil, invalidSchema
+	}
+	if name == configName {
+		if e.Identity != nil {
+			return nil, invalidSchema
+		}
+		return compileConfig(e.Block, e.Functions)
+	}
+	if e.Functions != nil || e.Identity != nil && strings.Contains(name, ".") {
+		return nil, invalidSchema
+	}
+	b, err := compile(e.Block)
+	if err != nil || e.Identity == nil {
+		return b, err
+	}
+	fields := make(map[string]cty.Type, len(e.Identity.Attributes))
+	var optional []string
+	for name, attr := range e.Identity.Attributes {
+		if attr == nil || attr.AttributeType == cty.NilType || !hclsyntax.ValidIdentifier(name) {
+			return nil, invalidSchema
+		}
+		fields[name] = attr.AttributeType
+		if !attr.Required {
+			optional = append(optional, name)
+		}
+	}
+	b.identity = cty.ObjectWithOptionalAttrs(fields, optional)
+	return b, nil
 }
 
 func writeSchemaCache(ctx context.Context, id cacheIdentity, schema *typ.GetProviderSchemaResponse) error {
@@ -87,12 +144,12 @@ func writeSchemaCache(ctx context.Context, id cacheIdentity, schema *typ.GetProv
 		return errSchemaCacheWrite
 	}
 	n := 0
-	for name, block := range schemaBlocks(schema) {
+	for name, entry := range schemaEntries(schema) {
 		n++
-		if ctx.Err() != nil || n > maxCachedTypes || !validCachedResource(name) {
+		if ctx.Err() != nil || n > maxCachedTypes || !validCachedEntry(name) {
 			return errSchemaCacheWrite
 		}
-		data, err := json.Marshal(block)
+		data, err := json.Marshal(entry)
 		if err != nil || len(data) > maxCachedBlock {
 			return errSchemaCacheWrite
 		}
@@ -173,7 +230,7 @@ func decodeSchemaArchive(r io.ReaderAt, size int64, want cacheIdentity) *provide
 	}
 	archive := &providerSchemaCache{types: make(map[string]*zip.File, len(z.File))}
 	for _, f := range z.File {
-		if !validCachedResource(f.Name) || archive.types[f.Name] != nil || !f.Mode().IsRegular() ||
+		if !validCachedEntry(f.Name) || archive.types[f.Name] != nil || !f.Mode().IsRegular() ||
 			f.UncompressedSize64 > maxCachedBlock || f.CompressedSize64 > uint64(size) {
 			return nil
 		}
@@ -183,7 +240,10 @@ func decodeSchemaArchive(r io.ReaderAt, size int64, want cacheIdentity) *provide
 	return archive
 }
 
-func validCachedResource(name string) bool {
+func validCachedEntry(name string) bool {
+	if name == configName {
+		return true
+	}
 	if mode, kind, ok := strings.Cut(name, "."); ok {
 		return (mode == "data" || mode == "ephemeral") && hclsyntax.ValidIdentifier(kind)
 	}
@@ -204,10 +264,10 @@ func (a *providerSchemaCache) block(name string) *block {
 	if err != nil {
 		return nil
 	}
-	return decodeCachedBlock(data)
+	return decodeCachedEntry(name, data)
 }
 
-func decodeCachedBlock(data []byte) (b *block) {
+func decodeCachedEntry(name string, data []byte) (b *block) {
 	if len(data) > maxCachedBlock {
 		return nil
 	}
@@ -227,7 +287,7 @@ func decodeCachedBlock(data []byte) (b *block) {
 			return nil
 		}
 	}
-	var raw *tfjson.SchemaBlock
+	var raw *schemaEntry
 	ty := jsonv2.UnmarshalFunc(func(data []byte, t *cty.Type) error {
 		if t.UnmarshalJSON(data) != nil || !validCachedType(*t) {
 			return invalidSchema
@@ -237,7 +297,7 @@ func decodeCachedBlock(data []byte) (b *block) {
 	if jsonv2.Unmarshal(data, &raw, jsonv2.WithUnmarshalers(ty), jsonv2.RejectUnknownMembers(true)) != nil {
 		return nil
 	}
-	b, _ = compile(raw)
+	b, _ = raw.compile(name)
 	return b
 }
 

@@ -3,6 +3,7 @@ package analysis
 import (
 	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -54,6 +55,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 				return cty.DynamicVal
 			}
 			index := len(call.instances)
+			child.instancePath = append(slices.Clone(m.instancePath), addressStep{key, instanceKey(scope)})
 			call.instances = append(call.instances, child)
 			m.children = append(m.children, child)
 			return cty.NumberIntVal(int64(index))
@@ -120,6 +122,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.incompleteIgnoreBody(b.Body)
 			m.checkStaticReferences(a, nil)
 			m.checkNestedReferences(b.Body, nil)
+			if b.Type == "resource" {
+				m.checkProvisioners(b.Body, nil)
+			}
 			m.emptyEphemeral(b, a, bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
 		}
 		out := make([]cty.Value, 0, size)
@@ -161,7 +166,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		"key": cty.String, "value": iteratedType(m.exactType(x.Expr, nil, 0)),
 	})
 	at := func(k, item cty.Value) cty.Value {
-		return one(bindings{"each": cty.ObjectVal(bindings{"key": k, "value": item})})
+		return one(eachBindings(k, item))
 	}
 	if !v.IsKnown() && t.IsObjectType() {
 		vals := bindings{}
@@ -207,6 +212,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		m.incompleteIgnoreBody(b.Body)
 		m.checkStaticReferences(a, nil)
 		m.checkNestedReferences(b.Body, nil)
+		if b.Type == "resource" {
+			m.checkProvisioners(b.Body, nil)
+		}
 		m.emptyEphemeral(b, a, bindings{"each": cty.ObjectVal(bindings{"key": cty.UnknownVal(cty.String), "value": cty.DynamicVal})})
 	}
 	out := bindings{}
@@ -303,9 +311,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		if (block.Type == "connection" || block.Type == "provisioner") && m.current != nil && m.current.block != nil && m.current.block.Type == "resource" && m.current.block.Body == body {
-			m.checkNestedBody(block.Body, scope)
-			m.add("TFCK_SCOPE", "deferred", "Provisioner or connection validation unavailable", block.DefRange())
-			continue
+			continue // Resource-level provisioners are checked separately from the provider body.
 		}
 		add := func(name string, b hcl.Body, header hcl.Range, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
@@ -541,6 +547,10 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		switch k {
 		case "count", "for_each", "depends_on", "provider", "lifecycle":
 			continue
+		case "connection", "provisioner":
+			if _, native := b.Body.(*hclsyntax.Body); !native && b.Type == "resource" {
+				continue
+			}
 		}
 		a := attrs[k]
 		if !identifier(k) {
@@ -564,6 +574,9 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		track = &sources
 	}
 	nested := m.nested(b.Body, scope, vals, track, 1)
+	if b.Type == "resource" {
+		m.checkProvisioners(b.Body, scope)
+	}
 	for _, l := range blocks(b.Body, "lifecycle") {
 		m.conditions(l.Body, "precondition", scope)
 		post := maps.Clone(scope)
@@ -573,36 +586,15 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	var diagnostics []provider.Diagnostic
 	if address != "" {
 		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
+		if m.current.virtual {
+			m.confirmRejections(resource, vals, nested, diagnostics)
+		}
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
 		if b.Type != "ephemeral" {
 			diagnostics = append(diagnostics, m.Provider.EphemeralDiagnostics(resource, vals, nested)...)
 		}
 	}
-	m.noteIgnoreProvider(resource, attrs, t.IsObjectType(), diagnostics)
-	for _, d := range diagnostics {
-		source := providerSource{b.DefRange, b.Body, attrs, scope, 0}
-		if d.Source != 0 {
-			source = sources[d.Source-1]
-		}
-		r, rel := m.providerLocation(source, &d)
-		if m.environment != nil && d.Attribute != "" {
-			// A nested argument path can contain an evaluated object key.
-			if d.Code == "TFCK-V001" {
-				d.Message = "Unsupported provider argument or block."
-			} else if msg, ok := strings.CutSuffix(d.Message, " ("+d.Attribute+")."); ok {
-				d.Message = msg + "."
-			}
-		}
-		m.ruleSource = resource
-		if d.Possible {
-			m.possible++
-		}
-		m.addDetails(d.Details, d.Code, d.Severity, d.Message, r, rel...)
-		if d.Possible {
-			m.possible--
-		}
-		m.ruleSource = ""
-	}
+	m.addProviderDiagnostics(resource, providerSource{b.DefRange, b.Body, attrs, scope, 0}, t.IsObjectType(), sources, diagnostics)
 	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
@@ -625,6 +617,63 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		result = result.Mark("ephemeral")
 	}
 	return result
+}
+
+// confirmRejections defers a rejection that depends on treating an argument of a
+// representative as set. A provider counts an unknown value as set, while the
+// same argument can be null in every real instance.
+func (m *module) confirmRejections(resource string, vals bindings, nested provider.NestedBlocks, ds []provider.Diagnostic) {
+	rejected := func(d provider.Diagnostic) bool { return d.Code == "TFCK-V010" && d.Severity == "error" }
+	if !slices.ContainsFunc(ds, rejected) {
+		return
+	}
+	null := maps.Clone(vals)
+	changed := false
+	for k, v := range vals {
+		raw, marks := v.Unmark()
+		if !raw.IsKnown() && !raw.Range().DefinitelyNotNull() {
+			null[k], changed = cty.NullVal(raw.Type()).WithMarks(marks), true
+		}
+	}
+	if !changed {
+		return
+	}
+	again := m.Provider.ValidateBlocks(m.ctx, resource, null, nested)
+	for i, d := range ds {
+		if rejected(d) && !slices.ContainsFunc(again, func(x provider.Diagnostic) bool {
+			return rejected(x) && x.Attribute == d.Attribute && x.Source == d.Source && x.ProviderMessage == d.ProviderMessage
+		}) {
+			ds[i] = provider.Diagnostic{Code: "TFCK-V008", Severity: "deferred", Attribute: d.Attribute, Source: d.Source, Message: "A provider constraint depends on an unknown value."}
+		}
+	}
+}
+
+func (m *module) addProviderDiagnostics(resource string, root providerSource, schema bool, sources []providerSource, diagnostics []provider.Diagnostic) {
+	m.noteIgnoreProvider(resource, root.attrs, schema, diagnostics)
+	for _, d := range diagnostics {
+		source := root
+		if d.Source != 0 {
+			source = sources[d.Source-1]
+		}
+		r, rel := m.providerLocation(source, &d)
+		if m.environment != nil && d.Attribute != "" {
+			// A nested argument path can contain an evaluated object key.
+			if d.Code == "TFCK-V001" {
+				d.Message = "Unsupported provider argument or block."
+			} else if msg, ok := strings.CutSuffix(d.Message, " ("+d.Attribute+")."); ok {
+				d.Message = msg + "."
+			}
+		}
+		m.ruleSource = resource
+		if d.Possible {
+			m.possible++
+		}
+		m.addDetails(d.Details, d.Code, d.Severity, d.Message, r, rel...)
+		if d.Possible {
+			m.possible--
+		}
+		m.ruleSource = ""
+	}
 }
 
 func (m *module) providerLocation(src providerSource, d *provider.Diagnostic) (hcl.Range, []hcl.Range) {
