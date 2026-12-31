@@ -26,7 +26,8 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check the body of a resource, data source or action without instances, and the instance keys in `action_trigger`.
 - Report resource types that the provider does not have, and values outside the ranges and lists in its schema descriptions.
 - Report duplicate import blocks and one ID imported into two resources. Warn about misspelled types in `moved` and `removed` blocks, which Terraform ignores.
-- List untyped variables, unpinned modules and providers, and legacy syntax when `TFCK_UNTYPED`, `TFCK_UNPINNED` or `TFCK_LEGACY` is enabled.
+- Warn about variables without a type, quoted numbers and booleans, numbers such as `1.10` that lose digits as strings, and inputs whose default cannot work.
+- List unpinned modules and providers, and legacy syntax when `TFCK_UNPINNED` or `TFCK_LEGACY` is enabled.
 - Read and search the documentation offline with `tfck docs` and `tfck docs search`.
 - Follow values through conditionals, maps, locals, input defaults and module arguments, and warn when one that can arrive is outside the provider's limits (`TFCK_VALUE`).
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.

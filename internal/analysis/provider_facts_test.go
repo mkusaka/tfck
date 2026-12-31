@@ -116,8 +116,11 @@ locals {
 		slices.Sort(got)
 		return strings.Join(got, ",")
 	}
-	if got := run(""); got != "" {
+	if got := run(""); got != "UNTYPED 1" {
 		t.Error("enabled by default:", got)
+	}
+	if got := run("off"); got != "" {
+		t.Error("not disabled:", got)
 	}
 	if got, want := run("warning"), "LEGACY 7,LEGACY 8,LEGACY 9,UNPINNED 2,UNPINNED 4,UNPINNED 5,UNTYPED 1"; got != want {
 		t.Errorf("got %s, want %s", got, want)

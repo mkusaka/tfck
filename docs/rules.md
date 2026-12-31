@@ -38,7 +38,7 @@ Symbolic analysis keeps inputs unknown, so it misses errors that need one partic
 - each boolean input set to true and to false,
 - each string that the validation of an input permits,
 - each `*.tfvars` and `*.tfvars.json` file in the root, or up to two directories below it if they hold no configuration (such as `envs/prod.tfvars`), combined with the defaults and the files that Terraform loads by itself. One run then covers every environment that has a file,
-- in the strict profile and without such files, every input with a default omitted at once.
+- without such files, every input with a default omitted at once. A failure means that a caller has to set an input that looks optional; remove its default to say so.
 
 A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
 
@@ -93,10 +93,11 @@ The nearest file applies as a whole; files are not merged. The search ends at th
 
 `off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
 
-Four rules run only when this file sets them to `warn` or `error`. They look at the root module and report valid configuration:
+`TFCK_UNTYPED` lists root variables without a type. Without one, a wrong value is found only where it is used, if at all. Write `type = any` if that is intended.
+
+Three rules run only when this file sets them to `warn` or `error`. They look at the root module and report valid configuration:
 
 - `TFCK_UNUSED` lists variables, locals and data sources that nothing refers to. A reference from a variable's own validation does not count. Roots with JSON configuration are skipped.
-- `TFCK_UNTYPED` lists variables without a type.
 - `TFCK_UNPINNED` lists registry modules without a version, Git sources without a `ref` and providers without a version constraint.
 - `TFCK_LEGACY` lists `list.0` indexes, templates such as `"${var.a}"` that contain only an expression, and `lookup` without a default.
 
@@ -129,7 +130,7 @@ Suppressed findings do not block `diagnose`, appear in editor diagnostics or get
 | `TFCK_NULL_BRANCH` | Unsafe | Constant null test and constant result arms of the same type |
 | `TFCK_CONVERSION` | Unsafe | Identity conversion of a primitive literal or of a local initialized by a conversion of a literal collection |
 | `TFCK_DUPLICATE_KEY` | Unsafe | Removes earlier copies of a literal key only when their discarded values are constant and all keys are static |
-| `TFCK_COERCE` | Unsafe | Makes a strict-mode primitive conversion explicit on a constant expression; conditional arms must be non-null constants whose types unify to string |
+| `TFCK_COERCE` | Unsafe | Makes a primitive conversion explicit on a constant expression; conditional arms must be non-null constants whose types unify to string |
 
 `--unsafe` is required for these rewrites. The constant checks exclude references and function calls and require a known, unmarked result without errors. Thus a literal winner in `try` is independent of inputs and any earlier attempts are unchanged. Replacing `lookup` keeps the same object entry, including a typed null, without dropping any marks or errors from the eager arguments. For a null branch, the condition is constant and equal arm types avoid changing unification. An identity conversion keeps an already-known value and has no element marks to lift. A deleted duplicate entry cannot contribute a key, value, mark, error, or dependency to the surviving entry. An explicit conversion uses the same primitive conversion as the receiving context; in a conditional, two non-null constant arms must unify to string. This avoids relying on a type observed for one input or changing numeric bounds on an unknown result.
 
@@ -177,7 +178,7 @@ Strict symbolic mode additionally reports **TFCK_NULL_USE** when an operation ma
 
 **TFCK_HIDDEN_ATTRIBUTE** is a warning in both profiles. It points to the missing attribute or literal key and suggests the closest declared name when one is close. An object type constraint is exact because conversion drops extra attributes. Local values, unexpanded module outputs, `each.value`, and comprehension bindings can also carry a proven shape. The rule skips `any`, maps, decoded JSON, conditionals with different object shapes, and heterogeneous iteration bindings rather than assuming a shape from one instance.
 
-**TFCK_COERCE** warns only in strict mode. It reports implicit primitive conversions on `count`, input assignments (including module arguments), top-level provider arguments with a known schema, and conditional arms with different primitive types. For example, `count = "1"` converts a string to a number, and `var.enabled ? 123 : "x"` converts `123` to a string. The diagnostic lists the source and destination types. It skips null, unknown dynamic types, explicit `tostring`/`tonumber`/`tobool`, and number-to-string template interpolation.
+**TFCK_COERCE** reports a quoted number or boolean, as in `timeout = "300"`, and a number that loses digits when it becomes a string: `engine_version = 1.10` sets "1.1". The strict profile adds other implicit primitive conversions on `count`, input assignments (including module arguments), top-level provider arguments with a known schema, and conditional arms with different primitive types. For example, `count = "1"` converts a string to a number, and `var.enabled ? 123 : "x"` converts `123` to a string. The diagnostic lists the source and destination types. It skips null, unknown dynamic types, explicit `tostring`/`tonumber`/`tobool`, and number-to-string template interpolation.
 
 **TFCK_DUPLICATE_KEY** and **TFCK_EXTRA** are warnings in compatible mode and errors in strict mode. Terraform keeps the last duplicate literal key and discards extra keys when converting to a declared object type. `TFCK_EXTRA` points to the discarded key, including in nested object literals, and suggests a close declared name when available.
 

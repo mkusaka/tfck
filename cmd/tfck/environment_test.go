@@ -30,8 +30,14 @@ output "result" { value = var.child_input }
 		{"second.tfvars", "explicit two"}, {"first.tfvars", "explicit"}, {"z.auto.tfvars.json", "late"}, {"a.auto.tfvars", "early"},
 		{"terraform.tfvars.json", "json"}, {"terraform.tfvars", "native"}, {"", "environment"},
 	} {
-		fixFixture(t, root, map[string]string{"main.tf": `variable "item" { default = "default" }
-variable "case_only" { default = "case default" }
+		fixFixture(t, root, map[string]string{"main.tf": `variable "item" {
+  type    = string
+  default = "default"
+}
+variable "case_only" {
+  type    = string
+  default = "case default"
+}
 module "child" { source = "./child" }
 check "inputs" {
   assert {
@@ -88,7 +94,7 @@ check "result" {
   }
 }`
 			}
-			fixFixture(t, root, map[string]string{"main.tf": src})
+			fixFixture(t, root, map[string]string{"main.tf": src, ".tfck.hcl": "rules {\n  TFCK_UNTYPED = \"off\"\n}\n"})
 			var out, stderr bytes.Buffer
 			exit := run([]string{"diagnose", root, "--mode", "concrete", "--fail-on", "warning", "--format", "json"}, &out, &stderr)
 			var r analysis.Report
