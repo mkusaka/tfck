@@ -466,7 +466,11 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		switch msg.Method {
 		case "workspace/didChangeWatchedFiles", "workspace/didCreateFiles", "workspace/didDeleteFiles", "workspace/didRenameFiles":
 			dirs := workspaces.fileChanges(s, msg.Method, p)
-			for dir, w := range workspaces.affected(dirs) {
+			affected := workspaces.affected(dirs)
+			if p.changesRules() {
+				affected = workspaces
+			}
+			for dir, w := range affected {
 				if _, changed := dirs[dir]; changed {
 					w.refresh(dir)
 				}

@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -491,31 +490,14 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 				}
 			} else {
 				installed = true
-				var manifest struct {
-					Modules []struct{ Key, Dir, Source, Version string }
-				}
-				var data []byte
-				if root, err := os.OpenRoot(m.Root); err == nil {
-					data, _ = root.ReadFile(installedModules + "modules.json")
-					root.Close()
-				}
-				if json.Unmarshal(data, &manifest) == nil {
-					for _, entry := range manifest.Modules {
-						if entry.Key == strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0] &&
-							installedSource(entry.Source) == installedSource(path) && installedVersion(attrs["version"], entry.Version) {
-							if filepath.IsLocal(entry.Dir) && safeFile(filepath.ToSlash(entry.Dir)) {
-								dir = filepath.FromSlash(entry.Dir)
-							}
-						}
-					}
-				}
+				dir = m.installedDir(strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0], path, attrs["version"])
 			}
 		}
 	}
 	// A parent directory like ../.. becomes a valid filename once a leaf is added.
 	outside := !filepath.IsLocal(dir)
 	if dir == "" || (outside && installed) || !safeFile(filepath.ToSlash(filepath.Join(dir, "main.tf"))) || strings.Count(m.prefix, ".") > 64 {
-		m.add("TFCK_MODULE", "deferred", "Module source is unavailable. Run terraform init to install it.", b.DefRange)
+		m.add("TFCK_MODULE", "deferred", "Module source is unavailable. Run tfck init to install it.", b.DefRange)
 		return nil
 	}
 	for p := m; p != nil; p = p.parent {
@@ -534,7 +516,7 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 		return nil
 	}
 	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
-	child.installed = installed || strings.HasPrefix(filepath.ToSlash(dir)+"/", installedModules)
+	child.installed = installed || inInstalledModule(filepath.ToSlash(dir)+"/")
 	child.rootCall = m.rootCall
 	if m.parent == nil {
 		child.rootCall = m.loc(b.DefRange)

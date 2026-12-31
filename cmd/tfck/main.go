@@ -36,7 +36,8 @@ Usage
   tfck explain EXPR [options]      Include dependencies and diagnostics
   tfck constraints TYPE.FIELD --catalog FILE
   tfck catalog MANIFEST...
-  tfck schema DIR                  Run verified providers to fill the schema cache
+  tfck init [DIR]                  Install modules and providers without reading state, then cache schemas
+  tfck schema [DIR]                Run verified providers to fill the schema cache
   tfck lsp [options]               Start the language server on stdio
   tfck version                     Print the version
 
@@ -83,8 +84,8 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail("Invalid constraint manifest")
 		}
 		return 0
-	case "schema":
-		if len(args) != 2 || args[1] == "" || strings.HasPrefix(args[1], "-") {
+	case "schema", "init":
+		if len(args) > 2 || len(args) == 2 && (args[1] == "" || strings.HasPrefix(args[1], "-")) {
 			return fail(usage)
 		}
 	case "diagnose", "check", "fix", "debug", "type", "explain", "constraints", "lsp":
@@ -137,7 +138,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug" || command == "schema") {
+	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug" || command == "schema" || command == "init") {
 		*root = target
 	}
 	signals := []os.Signal{os.Interrupt}
@@ -146,6 +147,12 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), signals...)
 	defer cancel()
+	if command == "init" {
+		if err := installDependencies(ctx, *root, errOut); err != nil {
+			return fail(err.Error())
+		}
+		command = "schema"
+	}
 	reg, err := provider.Load(*schema, *catalog)
 	if err != nil {
 		return fail("Cannot load schema or catalog")
@@ -180,6 +187,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		reg = view
 	}
 	opt := analysis.Options{Trace: command == "debug" || command == "explain" || command == "type", Root: *root, Provider: reg, Vars: vars, Strict: *profile == "strict", Concrete: *mode == "concrete" || len(vars) > 0}
+	if command != "lsp" && command != "constraints" {
+		if opt.Rules, err = analysis.ReadRules(*root); err != nil {
+			return fail(err.Error())
+		}
+	}
 	enc := json.NewEncoder(out)
 	switch command {
 	case "fix":

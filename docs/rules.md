@@ -20,6 +20,12 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 `TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison.
 
+## Comparisons and permitted values
+
+- **TFCK_COMPARE** warns about an equality test whose result never changes. Terraform does not convert the operands of `==` and `!=`: `var.names == []` is always false for a `list(string)`, even when the list is empty, and `var.port == "80"` is always false for a number. Use `length(var.names) == 0` instead. The rule needs a declared type on one side, followed through attributes, local aliases, `each.value` and `for` variables, and a constant on the other. It also warns when a string constant is outside the values that the validation of the input permits.
+- **TFCK_KEY_COVERAGE** warns when a validation permits a value that has no entry in a constant map, as with `local.size[var.env]` where `size` lacks `stg`. An index inside `try`, `can`, a conditional or a short-circuit operator is not reported.
+- **TFCK_DEFAULT_INVALID** warns when a default does not satisfy the validation of its own input, so that every plan that omits the input fails.
+
 ## Dynamic blocks
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. It preserves element types through supported comprehensions, conditionals and collection functions. Expression and schema errors inside the representative have possible certainty. `TFCK_DYNAMIC` remains deferred if no single element type is known.
@@ -35,6 +41,26 @@ Provider diagnostics name identifier-only paths such as `ingress.from_portt`, wi
 A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated (`TFCK-V004`) or conversion (`TFCK-V006`) finding offline. The live provider can still reject the configuration. An unsupported argument name (`TFCK-V001`) is an error even when its value is null.
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
+
+## Rule levels
+
+Put a `.tfck.hcl` in the root module or any parent directory to change the level of a rule:
+
+```hcl
+rules {
+  TFCK_DEFAULT_NON_NULL = "off"
+  TFCK_TRY              = "error"
+  TFCK-V004             = "warn"
+}
+```
+
+The nearest file applies as a whole; files are not merged. The search ends at the directory that contains `.git`. Rules that are not listed keep their default level, and the file takes precedence over `--profile`, which still decides which checks run.
+
+`off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
+
+An unknown rule, level or block is an error with exit status 2. The editor shows it as `TFCK_CONFIG`, uses the default levels, and reanalyzes when the file changes on disk.
+
+To hide a single finding, use an inline suppression instead.
 
 ## Inline suppressions
 
@@ -150,7 +176,7 @@ Output existence and value precision are independent. For unknown input objects,
 
 ## Installed modules
 
-After `terraform init`, tfck reads registry and Git modules through `.terraform/modules/modules.json`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
+After `tfck init` or `terraform init`, tfck reads registry and Git modules through `modules.json` in `.terraform/tfck/modules` or `.terraform/modules`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
 
 ## State migration and import blocks
 

@@ -22,7 +22,11 @@ import (
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
-const initProvider = "; run terraform init or pass --provider-bin"
+const initProvider = "; run tfck init or pass --provider-bin"
+
+// OwnDataDir holds what tfck init installs, relative to the root. It is inside
+// .terraform so that existing ignore rules cover it.
+const OwnDataDir = ".terraform/tfck"
 
 type discoveryReason string
 
@@ -151,8 +155,18 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (cached []
 		if err != nil {
 			return nil, nil, invalidLock
 		}
-		dir := filepath.Join(dataDir, "providers", addressPath, p.version, runtime.GOOS+"_"+runtime.GOARCH)
-		binary, hash, err := verifiedProvider(ctx, dir, filepath.Base(addressPath), p.hashes)
+		var binary, hash string
+		for _, data := range []string{dataDir, filepath.Join(root, filepath.FromSlash(OwnDataDir))} {
+			dir := filepath.Join(data, "providers", addressPath, p.version, runtime.GOOS+"_"+runtime.GOARCH)
+			if data != dataDir {
+				if _, missing := os.Stat(dir); missing != nil {
+					break // Keep the reason from the main directory.
+				}
+			}
+			if binary, hash, err = verifiedProvider(ctx, dir, filepath.Base(addressPath), p.hashes); err == nil {
+				break
+			}
+		}
 		if canceled := ctx.Err(); canceled != nil {
 			return nil, nil, canceled
 		}

@@ -236,9 +236,9 @@ def lock_parity(binary):
         with session(binary, *options, watch=True) as (send, receive):
             shown = set()
 
-            def expect(code):
+            def expect(*codes):
                 # Unchanged diagnostics are not sent again.
-                while shown != {code}:
+                while shown != set(codes):
                     report = receive()["params"]
                     if report["uri"] == config:
                         shown.clear()
@@ -284,6 +284,10 @@ def lock_parity(binary):
             lock.unlink()
             watched(3)
             expect("TFCK-V007")
+            rules = root / ".tfck.hcl"
+            rules.write_text('rules { TFCK-V007 = "off" }', encoding="utf-8")
+            send("workspace/didChangeWatchedFiles", {"changes": [{"uri": rules.as_uri(), "type": 1}]})
+            expect()
 
 
 def main(binary):
