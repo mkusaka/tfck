@@ -12,19 +12,24 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+// CacheTestSchema caches the schema of one resource type, and returns the hash
+// that a lockfile needs.
+func CacheTestSchema(t *testing.T, address, version, resource, attribute string) string {
+	hash := "h1:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat(version+address, 32)[:32]))
+	schema := &typ.GetProviderSchemaResponse{Provider: tfjson.Schema{Block: &tfjson.SchemaBlock{}},
+		ResourceTypes: map[string]tfjson.Schema{resource: {Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+			attribute: {AttributeType: cty.String, Optional: true}}}}}}
+	if err := writeSchemaCache(t.Context(), cacheIdentity{address, version, hash, schemaCacheFormat}, schema); err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
 func TestAssumeVersions(t *testing.T) {
 	t.Setenv("TFCK_CACHE_DIR", t.TempDir())
 	const address = "registry.terraform.io/hashicorp/sample"
-	attribute := func(name string) *tfjson.SchemaBlock {
-		return &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{name: {AttributeType: cty.String, Optional: true}}}
-	}
-	for i, version := range []string{"1.9.0", "1.10.0", "2.0.0", "3.0.0-beta1"} {
-		hash := "h1:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat(string(rune('a'+i)), 32)))
-		schema := &typ.GetProviderSchemaResponse{Provider: tfjson.Schema{Block: &tfjson.SchemaBlock{}},
-			ResourceTypes: map[string]tfjson.Schema{"sample_item": {Block: attribute("v" + strings.ReplaceAll(version, ".", "_"))}}}
-		if err := writeSchemaCache(t.Context(), cacheIdentity{address, version, hash, schemaCacheFormat}, schema); err != nil {
-			t.Fatal(err)
-		}
+	for _, version := range []string{"1.9.0", "1.10.0", "2.0.0", "3.0.0-beta1"} {
+		CacheTestSchema(t, address, version, "sample_item", "v"+strings.ReplaceAll(version, ".", "_"))
 	}
 	for _, tc := range []struct {
 		permits func(string) bool

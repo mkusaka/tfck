@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -250,11 +249,26 @@ func (m *module) assumeProviderVersions() {
 }
 
 // softenAssumed turns errors that rest on an assumed schema into warnings:
-// another version of the provider can have the argument.
+// another version of the provider can have the argument. Every error that a
+// second analysis finds without these schemas holds for all versions.
 func (s *session) softenAssumed() {
 	assumed := s.Provider.AssumedVersions()
-	if len(assumed) == 0 {
+	if len(assumed) == 0 || s.report.Errors == 0 {
 		return
+	}
+	type finding struct {
+		code, message string
+		at            Location
+	}
+	certain := map[finding]bool{}
+	opt := s.Options
+	opt.Provider, opt.settled, opt.Rules = s.Provider.WithoutAssumed(), true, nil
+	if report, err := Analyze(s.ctx, opt); err == nil {
+		for _, d := range report.Diagnostics {
+			if d.Severity == "error" {
+				certain[finding{d.Code, d.Message, d.Range}] = true
+			}
+		}
 	}
 	var names []string
 	for _, address := range sorted(assumed) {
@@ -262,7 +276,7 @@ func (s *session) softenAssumed() {
 	}
 	for i := range s.report.Diagnostics {
 		d := &s.report.Diagnostics[i]
-		if d.Severity == "error" && (strings.HasPrefix(d.Code, "TFCK-V") || strings.HasPrefix(d.Message, "Unsupported attribute") && s.schemaRefs[fmt.Sprint(d.Range.File, ":", d.Range.Line)]) {
+		if d.Severity == "error" && !certain[finding{d.Code, d.Message, d.Range}] {
 			d.Severity, d.Certainty = "warning", "possible"
 			d.Message = strings.TrimSuffix(d.Message, ".") + ", going by " + strings.Join(names, " and ") + " (no lockfile selects a version)"
 			s.report.Errors--

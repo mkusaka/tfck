@@ -504,6 +504,18 @@ func (r *Registry) AssumedVersions() map[string]string {
 	return maps.Clone(r.cached.assumed)
 }
 
+// WithoutAssumed returns a view that knows only the providers in the lockfile.
+func (r *Registry) WithoutAssumed() *Registry {
+	r.cached.mu.Lock()
+	defer r.cached.mu.Unlock()
+	view, known := *r, maps.Clone(r.cached.providers)
+	for address := range r.cached.assumed {
+		delete(known, address)
+	}
+	view.cached = &schemaCache{dir: r.cached.dir, ctx: r.cached.ctx, providers: known, blocks: map[string]*block{}}
+	return &view
+}
+
 func validH1(hash string) bool {
 	const prefix = "h1:"
 	if len(hash) != len(prefix)+base64.StdEncoding.EncodedLen(sha256.Size) || !strings.HasPrefix(hash, prefix) {
