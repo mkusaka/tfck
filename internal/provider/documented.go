@@ -79,18 +79,59 @@ func (f field) checkDocumented(path string, v cty.Value, ds *diagnostics) {
 		return
 	}
 	raw, _ := v.Unmark()
-	valid := true
-	switch {
-	case c.Kind == "enum" && raw.Type() == cty.String:
-		valid = raw.AsString() == ""
-		for _, value := range c.Values {
-			valid = valid || strings.EqualFold(value, raw.AsString())
-		}
-	case c.Kind == "integer_range" && raw.Type() == cty.Number:
-		// Fractions between the endpoints are not this check's concern.
-		valid = raw.GreaterThanOrEqualTo(cty.NumberIntVal(c.Min)).True() && raw.LessThanOrEqualTo(cty.NumberIntVal(c.Max)).True()
-	}
-	if !valid {
+	if !c.Permits(raw) {
 		*ds = append(*ds, Diagnostic{Code: "TFCK-V012", Severity: "warning", Attribute: path, Message: "The provider's description does not list this value.", Details: Details{Expected: c.Expectation(path), Actual: Display(v)}})
 	}
+}
+
+// Permits decides ranges and lists for a known value. It ignores case and an
+// empty string, which often stands for an omitted value.
+func (c Constraint) Permits(v cty.Value) bool {
+	switch {
+	case c.Kind == "enum" && v.Type() == cty.String:
+		valid := v.AsString() == ""
+		for _, value := range c.Values {
+			valid = valid || strings.EqualFold(value, v.AsString())
+		}
+		return valid
+	case c.Kind == "integer_range" && v.Type() == cty.Number:
+		// Fractions between the endpoints are not this check's concern.
+		return v.GreaterThanOrEqualTo(cty.NumberIntVal(c.Min)).True() && v.LessThanOrEqualTo(cty.NumberIntVal(c.Max)).True()
+	}
+	return true
+}
+
+func (r *Registry) field(resource, path string) (f field, ok bool) {
+	b := r.schema(resource)
+	for name := range strings.SplitSeq(path, ".") {
+		if b == nil {
+			return field{}, false
+		}
+		if f, ok = b.fields[name]; !ok {
+			return field{}, false
+		}
+		b = f.nested
+	}
+	return f, ok
+}
+
+// FieldType returns the type of an argument at a path of block names.
+func (r *Registry) FieldType(resource, path string) cty.Type {
+	if f, ok := r.field(resource, path); ok {
+		return f.ty
+	}
+	return cty.DynamicPseudoType
+}
+
+// Limits returns the reviewed or documented limits of an argument.
+func (r *Registry) Limits(resource, path string) []Constraint {
+	if !strings.Contains(path, ".") {
+		if rules := r.Constraints(resource, path); len(rules) > 0 {
+			return rules
+		}
+	}
+	if f, ok := r.field(resource, path); ok && f.documented != nil && !f.sensitive {
+		return []Constraint{*f.documented}
+	}
+	return nil
 }
