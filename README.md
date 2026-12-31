@@ -2,11 +2,11 @@
 
 Inspect Terraform before planning. tfck reads configuration and optional input files. Normal analysis needs no state, backend, cloud credentials, network, Terraform executable or installed providers.
 
-**Status**: early releases; flags and diagnostic codes can still change. The compatibility target is Terraform 1.15.0. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
+**Status**: pre-release; flags and diagnostic codes can still change. The compatibility target is Terraform 1.15.0. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
 
 ## Start
 
-Download an archive for your platform from [Releases](https://github.com/mkusaka/tfck/releases), compare it with `SHA256SUMS`, and put `tfck` on your PATH. In a Terraform root:
+There is no release yet; [build from source](#build) and put `tfck` on your PATH. In a Terraform root:
 
 ```sh
 tfck init .       # once per provider or module version; needs terraform on PATH
@@ -14,7 +14,9 @@ tfck diagnose .   # static, starts no provider
 tfck diagnose . --provider-validation rpc   # also asks the installed providers
 ```
 
-To build from source, install the Go version recorded in go.mod. From the repository root:
+### Build
+
+Install the Go version recorded in go.mod. From the repository root:
 
 ```sh
 go build -trimpath -o tfck ./cmd/tfck
@@ -71,7 +73,7 @@ jobs:
         with:
           fetch-depth: 0 # to compare with the base
       - uses: hashicorp/setup-terraform@v4
-      - uses: mkusaka/tfck@v0.1.0
+      - uses: mkusaka/tfck@main # pin a commit
         with:
           directory: envs
 ```

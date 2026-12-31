@@ -1,12 +1,8 @@
 # Changelog
 
-## 0.2.0
-
-- Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
-
 ## 0.1.0
 
-First release. The compatibility target is Terraform 1.15.0.
+Not released yet. The compatibility target is Terraform 1.15.0.
 
 - Analyze modules installed by `terraform init` and local modules outside the root, such as `../../modules/name`.
 - Report language-level errors: sensitive or ephemeral values in outputs and arguments, unsupported or missing arguments in language blocks, unknown `ignore_changes` paths and references where a constant is required.
@@ -18,6 +14,7 @@ First release. The compatibility target is Terraform 1.15.0.
 - Install modules and providers with `tfck init`, which reads no state.
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
+- Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.
