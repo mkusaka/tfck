@@ -81,7 +81,7 @@ func schemaEntries(schema *typ.GetProviderSchemaResponse) iter.Seq2[string, sche
 		if !yield(configName, config) {
 			return
 		}
-		for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes} {
+		for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes, "action.": schema.Actions} {
 			for name, s := range group {
 				if !yield(prefix+name, schemaEntry{Block: s.Block, Identity: s.Identity}) {
 					return
@@ -245,7 +245,7 @@ func validCachedEntry(name string) bool {
 		return true
 	}
 	if mode, kind, ok := strings.Cut(name, "."); ok {
-		return (mode == "data" || mode == "ephemeral") && hclsyntax.ValidIdentifier(kind)
+		return (mode == "data" || mode == "ephemeral" || mode == "action") && hclsyntax.ValidIdentifier(kind)
 	}
 	return hclsyntax.ValidIdentifier(name)
 }

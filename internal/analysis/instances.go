@@ -16,14 +16,40 @@ import (
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	var a hcl.Attributes
+	var config hcl.Body
 	if b.Type == "module" {
 		a = m.moduleAttributes(b)
 		m.calls[b.Labels[0]].attrs = a
+	} else if b.Type == "action" {
+		body, _, _ := b.Body.PartialContent(languageBodies["action"])
+		a = body.Attributes
+		m.providerReference(b, a)
+		if len(body.Blocks) > 0 {
+			config = body.Blocks[0].Body
+			for _, duplicate := range body.Blocks[1:] {
+				m.add("TFCK_DUPLICATE", "error", "Duplicate action config block", duplicate.DefRange, body.Blocks[0].DefRange)
+			}
+		}
 	} else {
-		a = attributes(b.Body)
-		m.resourceMetadata(b, a)
+		var body *hcl.BodyContent
+		body, config = m.resourceMetadata(b)
+		a = body.Attributes
 	}
 	m.dependsOn(a)
+	empty := func(scope bindings) {
+		m.incompleteIgnoreBody(b.Body)
+		m.checkStaticReferences(a, nil)
+		if config != nil {
+			m.checkNestedBody(config, scope)
+		}
+		m.checkNestedReferences(b.Body, scope)
+		if b.Type == "resource" {
+			m.checkProvisioners(b.Body, nil)
+		}
+		if b.Type == "resource" || b.Type == "data" {
+			m.emptyEphemeral(b, a, attributes(config), scope)
+		}
+	}
 	instance := 0
 	one := func(scope bindings) cty.Value {
 		if len(scope) > 0 {
@@ -60,7 +86,11 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.children = append(m.children, child)
 			return cty.NumberIntVal(int64(index))
 		}
-		return m.resource(key, b, a, scope, instance)
+		if b.Type == "action" {
+			m.checkAction(b, a, config, scope)
+			return cty.DynamicVal
+		}
+		return m.resource(key, b, a, config, scope, instance)
 	}
 	if x := a["count"]; x != nil {
 		if a["for_each"] != nil {
@@ -119,13 +149,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		if size == 0 {
-			m.incompleteIgnoreBody(b.Body)
-			m.checkStaticReferences(a, nil)
-			m.checkNestedReferences(b.Body, nil)
-			if b.Type == "resource" {
-				m.checkProvisioners(b.Body, nil)
-			}
-			m.emptyEphemeral(b, a, bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
+			empty(bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
 		}
 		out := make([]cty.Value, 0, size)
 		for i := range size {
@@ -209,13 +233,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
 	if v.LengthInt() == 0 {
-		m.incompleteIgnoreBody(b.Body)
-		m.checkStaticReferences(a, nil)
-		m.checkNestedReferences(b.Body, nil)
-		if b.Type == "resource" {
-			m.checkProvisioners(b.Body, nil)
-		}
-		m.emptyEphemeral(b, a, bindings{"each": cty.ObjectVal(bindings{"key": cty.UnknownVal(cty.String), "value": cty.DynamicVal})})
+		empty(eachBindings(cty.UnknownVal(cty.String), cty.DynamicVal))
 	}
 	out := bindings{}
 	for it := v.ElementIterator(); it.Next(); {
@@ -238,11 +256,8 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 
 // Terraform checks argument lifetime even when a managed resource or data
 // source has no instances. Do not invent a provider instance or run its rules.
-func (m *module) emptyEphemeral(b *hcl.Block, attrs hcl.Attributes, scope bindings) {
-	if b.Type != "resource" && b.Type != "data" {
-		return
-	}
-	resource := m.resourceSchema(b, attrs)
+func (m *module) emptyEphemeral(b *hcl.Block, meta, attrs hcl.Attributes, scope bindings) {
+	resource := m.resourceSchema(b, meta)
 	ty := m.Provider.Type(resource)
 	if !ty.IsObjectType() {
 		return
@@ -297,7 +312,7 @@ type providerSource struct {
 	depth  int
 }
 
-func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[]providerSource, depth int) provider.NestedBlocks {
+func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[]providerSource, depth int, schema string) provider.NestedBlocks {
 	native, ok := body.(*hclsyntax.Body)
 	if !ok {
 		return nil
@@ -307,19 +322,13 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		if m.ctx.Err() != nil {
 			break
 		}
-		if block.Type == "lifecycle" && depth == 1 {
-			continue
-		}
-		if (block.Type == "connection" || block.Type == "provisioner") && m.current != nil && m.current.block != nil && m.current.block.Type == "resource" && m.current.block.Body == body {
-			continue // Resource-level provisioners are checked separately from the provider body.
-		}
 		add := func(name string, b hcl.Body, header hcl.Range, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
 			attrs := attributes(b)
 			for _, k := range sorted(attrs) {
 				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
-			children := m.nested(b, scope, obj, sources, depth+1)
+			children := m.nested(b, scope, obj, sources, depth+1, schema)
 			group := grouped[name]
 			item := provider.BlockInstance{Value: cty.ObjectVal(obj), Children: children, Label: label, Sample: sample}
 			if sources != nil {
@@ -443,9 +452,8 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		}
 		if bounds.upper == 0 {
 			m.incompleteIgnoreBody(contents[0].Body)
-			if depth == 1 {
-				resource := m.current.block
-				ty := m.Provider.Type(m.resourceSchema(resource, attributes(resource.Body)))
+			if depth == 1 && schema != "" {
+				ty := m.Provider.Type(schema)
 				if ty.IsObjectType() && !ty.HasAttribute(name) {
 					m.unsupportedName("TFCK_BLOCK", "Unsupported dynamic block target", name, nil, block.LabelRanges[0])
 				}
@@ -534,24 +542,13 @@ func nestedValue(group provider.BlockGroup) cty.Value {
 	return cty.TupleVal(items)
 }
 
-func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope bindings, instance int) cty.Value {
-	name := b.Labels[0]
-	address := m.resourceProvider(name, attrs["provider"])
-	if b.Type != "resource" {
-		name = b.Type + "." + name
-	}
-	resource := provider.ResourceKey(address, name)
+func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config hcl.Body, scope bindings, instance int) cty.Value {
+	address := m.resourceProvider(b.Labels[0], meta["provider"])
+	resource := m.resourceSchema(b, meta)
 	t := m.Provider.Type(resource)
 	vals := bindings{}
+	attrs := attributes(config)
 	for _, k := range sorted(attrs) {
-		switch k {
-		case "count", "for_each", "depends_on", "provider", "lifecycle":
-			continue
-		case "connection", "provisioner":
-			if _, native := b.Body.(*hclsyntax.Body); !native && b.Type == "resource" {
-				continue
-			}
-		}
 		a := attrs[k]
 		if !identifier(k) {
 			m.add("TFCK_NAME", "error", "Invalid resource attribute identifier", a.NameRange)
@@ -573,7 +570,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	if t.IsObjectType() {
 		track = &sources
 	}
-	nested := m.nested(b.Body, scope, vals, track, 1)
+	nested := m.nested(config, scope, vals, track, 1, resource)
 	if b.Type == "resource" {
 		m.checkProvisioners(b.Body, scope)
 	}
@@ -594,7 +591,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			diagnostics = append(diagnostics, m.Provider.EphemeralDiagnostics(resource, vals, nested)...)
 		}
 	}
-	m.addProviderDiagnostics(resource, providerSource{b.DefRange, b.Body, attrs, scope, 0}, t.IsObjectType(), sources, diagnostics)
+	m.addProviderDiagnostics(resource, providerSource{b.DefRange, config, attrs, scope, 0}, t.IsObjectType(), sources, diagnostics)
 	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {

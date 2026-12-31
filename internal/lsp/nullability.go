@@ -19,6 +19,20 @@ type contract struct {
 	marks      cty.ValueMarks
 }
 
+func (s *symbol) contractFromAttrs() {
+	switch {
+	case strings.HasPrefix(s.name, "var."):
+		s.expr, s.typ = nil, cty.NilType
+		variable(s.attrs, s)
+	case strings.HasPrefix(s.name, "output."):
+		s.expr, s.typ = nil, cty.NilType
+		variable(s.attrs, s) // The lifetime flags and type annotation have the same meaning.
+		if a := s.attrs["value"]; a != nil {
+			s.expr = a.Expr
+		}
+	}
+}
+
 func variable(attrs hcl.Attributes, s *symbol) {
 	c := &contract{nullable: true}
 	s.contract = c

@@ -16,11 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-	hjson "github.com/hashicorp/hcl/v2/json"
 	"github.com/mkusaka/tfck/internal/analysis"
-	"github.com/zclconf/go-cty/cty"
 )
 
 type lineIndex struct {
@@ -84,55 +80,6 @@ func configTail(name string) string {
 		name = name[3:]
 	}
 	return name
-}
-
-// Only a source chain of ./ or ../ module calls makes a directory writable.
-// An installed module manifest can point anywhere, not just into .terraform.
-func localDirs(ctx context.Context, sources map[string][]byte, inputs map[string]bool) map[string]bool {
-	files := map[string][]string{}
-	for name := range sources {
-		if configPath(configTail(name)) && !inputs[name] {
-			dir := filepath.Dir(filepath.FromSlash(name))
-			files[dir] = append(files[dir], name)
-		}
-	}
-	local := map[string]bool{".": true}
-	queue := []string{"."}
-	modules := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "module", LabelNames: []string{"name"}}}}
-	for len(queue) != 0 && ctx.Err() == nil {
-		dir := queue[0]
-		queue = queue[1:]
-		for _, name := range files[dir] {
-			var f *hcl.File
-			if strings.HasSuffix(name, ".json") {
-				f, _ = hjson.Parse(sources[name], name)
-			} else {
-				f, _ = hclsyntax.ParseConfig(sources[name], name, hcl.InitialPos)
-			}
-			if f == nil || f.Body == nil {
-				continue
-			}
-			body, _, _ := f.Body.PartialContent(modules)
-			for _, b := range body.Blocks {
-				attrs, _ := b.Body.JustAttributes()
-				if a := attrs["source"]; a != nil {
-					v, ds := a.Expr.Value(nil)
-					if ds.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
-						continue
-					}
-					source := v.AsString()
-					if strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") {
-						child := filepath.Join(dir, source)
-						if !local[child] && len(files[child]) != 0 {
-							local[child] = true
-							queue = append(queue, child)
-						}
-					}
-				}
-			}
-		}
-	}
-	return local
 }
 
 // Write checks all originals before replacing any file. Each replacement is

@@ -36,7 +36,8 @@ func (m *module) checkScopedBlocks() {
 				prev, address := m.current, m.address
 				checkKey := "check." + b.Labels[0] + "." + key
 				m.current, m.address = &decl{block: data, deps: map[string]bool{}}, m.prefix+checkKey
-				attrs := attributes(data.Body)
+				meta, config := m.resourceMetadata(data)
+				attrs := meta.Attributes
 				for _, name := range []string{"count", "for_each"} {
 					if a := attrs[name]; a != nil {
 						m.addDetails(provider.Details{Expected: "a single data source instance"}, "TFCK_CHECK_DATA", "error", "Check data source cannot use "+name, a.NameRange)
@@ -46,7 +47,7 @@ func (m *module) checkScopedBlocks() {
 					m.addDetails(provider.Details{Expected: "data source without a lifecycle block"}, "TFCK_CHECK_DATA", "error", "Check data source cannot use lifecycle", l.DefRange)
 				}
 				m.dependsOn(attrs)
-				scope[key] = m.resource(checkKey, data, attrs, nil, 0)
+				scope[key] = m.resource(checkKey, data, attrs, config, nil, 0)
 				m.current, m.address = prev, address
 			}
 		}
@@ -57,9 +58,10 @@ func (m *module) checkScopedBlocks() {
 func (m *module) checkProviderConfig(b *hcl.Block) {
 	local := b.Labels[0]
 	address := m.localProviderAddress(local)
-	attrs := attributes(b.Body)
+	meta, config := m.configBody(b.Body, providerMeta)
+	attrs := attributes(config)
 	ref := local
-	if alias := attrs["alias"]; alias != nil {
+	if alias := meta.Attributes["alias"]; alias != nil {
 		v, ds := alias.Expr.Value(nil)
 		if ds.HasErrors() || v.IsNull() || !v.IsKnown() || v.Type() != cty.String || !identifier(v.AsString()) {
 			m.addDetails(provider.Details{Expected: "constant provider alias identifier"}, "TFCK_PROVIDER", "error", "Invalid provider configuration alias", alias.Expr.Range())
@@ -73,8 +75,6 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 	key := provider.ConfigurationKey(address)
 	// Terraform validate skips an empty configuration, including alias-only
 	// blocks. The provider can obtain defaults when it is configured later.
-	_, config, ds := b.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "alias"}, {Name: "version"}}})
-	m.diags(ds)
 	if _, ds := config.Content(&hcl.BodySchema{}); !ds.HasErrors() {
 		return
 	}
@@ -90,11 +90,9 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 	}
 	vals := bindings{}
 	for _, name := range sorted(attrs) {
-		if name != "alias" && name != "version" {
-			a := attrs[name]
-			vals[name] = m.eval(a.Expr, nil)
-			m.checkResourceCoercion(t, name, a.Expr, vals[name])
-		}
+		a := attrs[name]
+		vals[name] = m.eval(a.Expr, nil)
+		m.checkResourceCoercion(t, name, a.Expr, vals[name])
 	}
 	if !t.IsObjectType() {
 		message := "Provider configuration schema unavailable"
@@ -105,6 +103,6 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 		return
 	}
 	var sources []providerSource
-	nested := m.nested(b.Body, nil, vals, &sources, 1)
-	m.addProviderDiagnostics(key, providerSource{b.DefRange, b.Body, attrs, nil, 0}, true, sources, m.Provider.ValidateBlocks(m.ctx, key, vals, nested))
+	nested := m.nested(config, nil, vals, &sources, 1, key)
+	m.addProviderDiagnostics(key, providerSource{b.DefRange, config, attrs, nil, 0}, true, sources, m.Provider.ValidateBlocks(m.ctx, key, vals, nested))
 }

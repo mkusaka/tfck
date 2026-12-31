@@ -7,7 +7,8 @@ First release. The compatibility target is Terraform 1.15.0.
 - Analyze modules installed by `terraform init` and local modules outside the root, such as `../../modules/name`.
 - Report language-level errors: sensitive or ephemeral values in outputs and arguments, unsupported or missing arguments in language blocks, unknown `ignore_changes` paths and references where a constant is required.
 - Report conflicts that otherwise appear first in `terraform plan`: a `moved` or `removed` object that is still declared, and an `import` target that is not.
-- Validate provider blocks, provider functions, data sources in checks, provisioners and connections.
+- Validate provider blocks, provider functions, data sources in checks, provisioners, connections and provider action configurations. Check lifecycle action references.
+- Apply Terraform override files before diagnostics and fixes. Accept escaping blocks and newer syntax such as `lifecycle.destroy`, const provider requirements and `state_store` without treating the 1.15 compatibility target as a syntax ceiling.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

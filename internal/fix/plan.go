@@ -167,20 +167,13 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 	if len(byFile) == 0 {
 		return nil, nil
 	}
-	local := map[string]bool{".": true}
-	for file := range byFile {
-		if strings.ContainsRune(file, '/') {
-			local = localDirs(ctx, report.Sources, inputs)
-			break
-		}
-	}
 	var repairs []*repair
 	for _, name := range slices.Sorted(maps.Keys(byFile)) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		outside := strings.HasPrefix(name, "../")
-		if !outside && !local[filepath.Dir(filepath.FromSlash(name))] {
+		if !report.LocalDirs[filepath.Dir(filepath.FromSlash(name))] {
 			continue
 		}
 		src := parse(name, string(report.Sources[name]))

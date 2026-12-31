@@ -21,12 +21,14 @@ type symbol struct {
 	expr       hcl.Expression
 	typ        cty.Type
 	contract   *contract
+	attrs      hcl.Attributes
 }
 type index struct {
 	*document
 	symbols      []symbol
 	scopes       []eachScope
 	input        bool
+	override     bool
 	declarations map[string]*symbol
 }
 type snapshot = query.Snapshot[string, any]
@@ -55,7 +57,9 @@ func newSnapshot() *snapshot {
 				}
 				idx := v.(*index)
 				all.files[name] = idx
-
+				if idx.override {
+					all.overrides = append(all.overrides, idx)
+				}
 			}
 			return all, nil
 		}
@@ -74,7 +78,7 @@ func (idx *index) references(e hcl.Expression) {
 		name := t.RootName()
 		n := 1
 		switch name {
-		case "data", "ephemeral":
+		case "data", "ephemeral", "action":
 			n = 2
 		case "each", "count", "self", "path", "terraform":
 			continue
@@ -101,6 +105,12 @@ func (idx *index) finish() *index {
 	for i := range idx.symbols {
 		decl := &idx.symbols[i]
 		if decl.decl {
+			if prev := idx.declarations[decl.name]; idx.override && prev != nil && decl.attrs != nil {
+				merged := *decl
+				merged.attrs = maps.Clone(prev.attrs)
+				maps.Copy(merged.attrs, decl.attrs)
+				decl = &merged
+			}
 			idx.declarations[decl.name] = decl
 		}
 	}
@@ -108,22 +118,49 @@ func (idx *index) finish() *index {
 }
 
 type symbols struct {
-	files map[string]*index
-	names []string
+	files     map[string]*index
+	names     []string
+	overrides []*index
 }
 
 // Keep declaration maps on file indexes. An edit to a small document
 // should not copy a whole module's declaration table on every keystroke.
 func (s *symbols) lookup(name string) (*symbol, bool) {
 	for _, file := range slices.Backward(s.names) {
-		if decl := s.files[file].declarations[name]; decl != nil {
-			return decl, true
+		idx := s.files[file]
+		if decl := idx.declarations[name]; !idx.override && decl != nil {
+			if len(s.overrides) == 0 {
+				return decl, true
+			}
+			effective := *decl
+			var attrs hcl.Attributes
+			for _, over := range s.overrides {
+				if update := over.declarations[name]; update != nil {
+					if strings.HasPrefix(name, "local.") {
+						effective = *update
+					} else {
+						if attrs == nil {
+							attrs = make(hcl.Attributes)
+							maps.Copy(attrs, decl.attrs)
+						}
+						maps.Copy(attrs, update.attrs)
+					}
+				}
+			}
+			if attrs != nil {
+				effective.attrs = attrs
+				effective.contractFromAttrs()
+			}
+			return &effective, true
 		}
 	}
 	return nil, false
 }
 func (s *symbols) addresses(yield func(string) bool) {
 	for _, file := range s.names {
+		if s.files[file].override {
+			continue
+		}
 		for name := range s.files[file].declarations {
 			if !yield(name) {
 				return
@@ -237,6 +274,14 @@ func (m *module) each(idx *index, pos int) cty.Type {
 		arg := b.arg
 		if pos >= arg.Range.Start.Byte && pos <= arg.Range.End.Byte {
 			continue
+		}
+		if len(m.overrides) != 0 && b.address != "" {
+			if effective, ok := m.lookup(b.address); ok {
+				arg = effective.attrs["for_each"]
+			}
+			if arg == nil {
+				continue
+			}
 		}
 		t := visibleType(m.evaluate(arg.Expr))
 		elem := cty.DynamicPseudoType

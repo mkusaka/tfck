@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -153,6 +154,16 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 				return nil, err
 			}
 			r.types[ConfigurationKey(address)] = config
+			for name, s := range p.ActionSchemas {
+				if s == nil || name == "" {
+					return nil, invalidSchema
+				}
+				typ, err := compile(s.Block)
+				if err != nil {
+					return nil, err
+				}
+				r.types[ResourceKey(address, "action."+name)] = typ
+			}
 			for prefix, group := range map[string]map[string]*tfjson.Schema{"": p.ResourceSchemas, "data.": p.DataSourceSchemas, "ephemeral.": p.EphemeralResourceSchemas} {
 				for name, s := range group {
 					if s == nil || name == "" {
@@ -208,6 +219,30 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 		}
 	}
 	return r, nil
+}
+
+// BlockHeaders gives the JSON parser the block/attribute distinction at a schema path.
+func (r *Registry) BlockHeaders(key string, path []string) *hcl.BodySchema {
+	b := r.schema(key)
+	for _, name := range path {
+		if b == nil {
+			break
+		}
+		b = b.fields[name].nested
+	}
+	schema := &hcl.BodySchema{}
+	if b != nil {
+		for name, f := range b.fields {
+			if f.isBlock {
+				h := hcl.BlockHeaderSchema{Type: name}
+				if f.mode == "map" {
+					h.LabelNames = []string{"key"}
+				}
+				schema.Blocks = append(schema.Blocks, h)
+			}
+		}
+	}
+	return schema
 }
 
 func compile(s *tfjson.SchemaBlock) (*block, error) {

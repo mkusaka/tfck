@@ -162,6 +162,7 @@ func TestStaticLanguageTerraformValidate(t *testing.T) {
 		{"language edition must be a keyword", block("terraform", `language = "TF2021"`), "", true, "TFCK_META", ""},
 		{"JSON lifecycle paths", `{"resource":{"terraform_data":{"example":{},"other":{"lifecycle":{"ignore_changes":["input.deep"],"replace_triggered_by":["terraform_data.example.input"]}}}}}`, "", false, "", ""},
 		{"JSON output name typo", `{"output":{"example":{"valu":1}}}`, "", true, "TFCK_ARGUMENT", "value"},
+		{"action trigger refers to undeclared action", lifecycle(block("action_trigger", "events = [before_create]\nactions = [action.fixture_missing.example]")), "", true, "TFCK_REFERENCE", ""},
 		// Explicit compatibility gaps outside these static checks.
 		{"duplicate provider configs", block(`provider "terraform"`, "") + block(`provider "terraform"`, ""), "", true, "", ""},
 		{"unknown provisioner plugin", r(block(`provisioner "fixture_missing"`, "")), "", true, "", ""},
@@ -172,7 +173,6 @@ func TestStaticLanguageTerraformValidate(t *testing.T) {
 		{"module source referencing a non-const input", block(variable, `default = "./child"`) + block(moduleCall, "source = var.value"), block(output, "value = 1"), true, "", ""},
 		{"unknown language edition", block("terraform", "language = FUTURE"), "", true, "", ""},
 		{"release build does not accept experiments", block("terraform", "experiments = []"), "", true, "", ""},
-		{"action trigger refers to undeclared action", lifecycle(block("action_trigger", "events = [before_create]\nactions = [action.fixture_missing.example]")), "", true, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

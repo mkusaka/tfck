@@ -84,6 +84,7 @@ type Report struct {
 	Nodes       []Node            `json:"-"`
 	Answer      *Node             `json:"-"`
 	Sources     map[string][]byte `json:"-"`
+	LocalDirs   map[string]bool   `json:"-"` // Reached through effective local module calls.
 	InSource    []Diagnostic      `json:"-"` // Suppressed results retained for SARIF.
 }
 type moduleCallSite struct {

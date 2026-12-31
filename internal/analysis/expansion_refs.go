@@ -372,7 +372,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 		}
 		return w.expr(m, d.expr, tail, keys, nil)
 	}
-	if d.block == nil || w.data > 0 && d.block.Type == "resource" {
+	if d.deferred || d.block == nil || w.data > 0 && d.block.Type == "resource" {
 		return expansionUnknown
 	}
 	attrs := attributes(d.block.Body)
@@ -461,7 +461,7 @@ func (w *expansionWalk) dataSource(m *module, tr hcl.Traversal) expansionDepende
 		return expansionUnknown
 	}
 	d := m.items["data."+traversalName(tr[1])+"."+traversalName(tr[2])]
-	if d == nil || d.invalid || d.active || d.block == nil {
+	if d == nil || d.deferred || d.invalid || d.active || d.block == nil {
 		return expansionUnknown
 	}
 	for p := m; p.parent != nil; p = p.parent {

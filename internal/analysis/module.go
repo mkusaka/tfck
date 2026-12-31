@@ -32,6 +32,7 @@ type decl struct {
 	exact        cty.Type // shape from syntax or a type constraint, independent of val
 	eachType     cty.Type // shared by all instances of a for_each expansion
 	invalid      bool
+	deferred     bool
 	virtual      bool // expansion has unknown cardinality
 	block        *hcl.Block
 	expr         hcl.Expression
@@ -42,30 +43,31 @@ type decl struct {
 }
 type module struct {
 	*session
-	dir, prefix       string
-	parent            *module
-	base              *hcl.EvalContext
-	items             map[string]*decl
-	inputs            map[string]input
-	caller            *decl
-	rootCall          Location
-	callScope         bindings
-	virtual           int
-	checking          bool
-	checked           bool
-	installed         bool
-	children          []*module
-	calls             map[string]*moduleCall
-	current           *decl
-	checks            []*hcl.Block
-	outputs           []string
-	pending           []string
-	requiredProviders map[string]string
-	providerRemaps    map[string]string
-	providerConfigs   hcl.Blocks
-	stateBlocks       hcl.Blocks
-	instancePath      stateAddress
-	settings          map[string]hcl.Range
+	dir, prefix         string
+	parent              *module
+	base                *hcl.EvalContext
+	items               map[string]*decl
+	inputs              map[string]input
+	caller              *decl
+	rootCall            Location
+	callScope           bindings
+	virtual             int
+	checking            bool
+	checked             bool
+	installed           bool
+	children            []*module
+	calls               map[string]*moduleCall
+	current             *decl
+	checks              []*hcl.Block
+	outputs             []string
+	pending             []string
+	requiredProviders   map[string]string
+	unknownRequirements bool
+	providerRemaps      map[string]string
+	providerConfigs     hcl.Blocks
+	stateBlocks         hcl.Blocks
+	instancePath        stateAddress
+	settings            map[string]hcl.Range
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -167,7 +169,7 @@ func (s *session) parse(name string, b []byte) parsed {
 var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 	{Type: "variable", LabelNames: []string{"name"}}, {Type: "locals"}, {Type: "output", LabelNames: []string{"name"}},
 	{Type: "resource", LabelNames: []string{"type", "name"}}, {Type: "data", LabelNames: []string{"type", "name"}},
-	{Type: "ephemeral", LabelNames: []string{"type", "name"}},
+	{Type: "ephemeral", LabelNames: []string{"type", "name"}}, {Type: "action", LabelNames: []string{"type", "name"}},
 	{Type: "module", LabelNames: []string{"name"}}, {Type: "terraform"}, {Type: "provider", LabelNames: []string{"type"}},
 	{Type: "check", LabelNames: []string{"name"}}, {Type: "moved"}, {Type: "import"}, {Type: "removed"},
 }}
@@ -198,7 +200,7 @@ func (m *module) read() error {
 	// Pre-size the symbol table after decoding the headers. Keep one
 	// per-module allocation for mutable declarations, independent of the
 	// editor syntax cache shared by snapshots.
-	var declarations hcl.Blocks
+	var declarations, overrides hcl.Blocks
 	var literals map[*hclsyntax.Body][]literalBinding
 	frozen := 0
 	count := 0
@@ -224,6 +226,10 @@ func (m *module) read() error {
 		if body == nil {
 			continue
 		}
+		if IsOverrideFile(name) {
+			overrides = append(overrides, body.Blocks...)
+			continue
+		}
 		if !m.Trace && len(entry.literals) > 0 {
 			if literals == nil {
 				literals = map[*hclsyntax.Body][]literalBinding{}
@@ -240,6 +246,7 @@ func (m *module) read() error {
 			}
 		}
 	}
+	declarations, localOverrides, deferred := m.applyOverrides(declarations, overrides)
 	m.items = make(map[string]*decl, count)
 	m.pending = make([]string, 0, count-frozen)
 	arena := make([]decl, 0, count-frozen)
@@ -248,17 +255,23 @@ func (m *module) read() error {
 		m.insert(key, &arena[len(arena)-1])
 	}
 	seenChecks := map[string]hcl.Range{}
+	var settings hcl.Blocks
 	for _, b := range declarations {
 		if err := m.ctx.Err(); err != nil {
 			return err
 		}
+		if b == nil {
+			continue
+		}
 		key := strings.Join(b.Labels, ".")
-		m.declarationBody(b)
+		if b.Type != "terraform" && !deferred[b] {
+			m.declarationBody(b)
+		}
 		switch b.Type {
 		case "locals":
 			// Native syntax already separates attributes from blocks. Avoid a
 			// map and an hcl.Attribute conversion per entry in a flat body.
-			if native, ok := b.Body.(*hclsyntax.Body); ok && len(native.Blocks) == 0 {
+			if native, ok := b.Body.(*hclsyntax.Body); ok && len(native.Blocks) == 0 && len(localOverrides) == 0 {
 				known := literals[native]
 				for i := range known {
 					binding := &known[i]
@@ -275,13 +288,19 @@ func (m *module) read() error {
 				}
 			} else {
 				for k, a := range m.languageAttributes(b.Body) {
+					if override := localOverrides[k]; override != nil {
+						if len(m.ignores) > 0 {
+							m.incompleteIgnoreRange(a.Range)
+						}
+						a = override
+					}
 					insert("local."+k, decl{expr: a.Expr, pos: a.Expr.Range()})
 				}
 			}
 			continue
 		case "variable":
 			key = "var." + key
-		case "data", "ephemeral", "module", "output":
+		case "data", "ephemeral", "module", "output", "action":
 			key = b.Type + "." + key
 		case "resource":
 		case "check":
@@ -295,16 +314,38 @@ func (m *module) read() error {
 			}
 			continue
 		case "terraform":
-			m.readProviderRequirements(b.Body)
+			if deferred[b] {
+				m.unknownRequirements = true
+			} else {
+				settings = append(settings, b)
+			}
 			continue
 		case "provider":
-			m.providerConfigs = append(m.providerConfigs, b)
+			if !deferred[b] {
+				m.providerConfigs = append(m.providerConfigs, b)
+			}
 			continue
 		case "moved", "removed", "import":
 			m.stateBlocks = append(m.stateBlocks, b)
 			continue
 		}
-		insert(key, decl{block: b, pos: b.DefRange})
+		insert(key, decl{block: b, pos: b.DefRange, deferred: deferred[b]})
+	}
+	for _, b := range settings {
+		m.declarationBody(b)
+		m.readProviderRequirements(b.Body)
+	}
+	if m.FixSources {
+		local := true
+		for p := m; p != nil; p = p.parent {
+			local = local && !p.installed
+		}
+		if local {
+			if m.report.LocalDirs == nil {
+				m.report.LocalDirs = make(map[string]bool)
+			}
+			m.report.LocalDirs[m.dir] = true
+		}
 	}
 	return nil
 }
@@ -402,7 +443,7 @@ func (m *module) run() {
 }
 func (m *module) resolve(k string) cty.Value {
 	d := m.items[k]
-	if d == nil {
+	if d == nil || d.deferred {
 		return cty.DynamicVal
 	}
 	if m.Trace && m.current != nil && m.current != d {
@@ -587,6 +628,9 @@ func moduleArgument(name string) bool {
 }
 
 func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.Expression) cty.Value {
+	if d.deferred {
+		return cty.DynamicVal
+	}
 	if m.Trace && m.current != nil && m.current != d {
 		m.current.deps[m.prefix+k] = true
 	}
@@ -805,7 +849,7 @@ func (m *module) dependsOn(attrs hcl.Attributes) {
 				continue
 			}
 			m.resolve(k)
-			if d.block != nil && d.block.Type == "module" && !d.active {
+			if d.block != nil && d.block.Type == "module" && !d.active && !d.deferred {
 				for _, child := range m.calls[d.block.Labels[0]].instances {
 					if child.checking {
 						m.cycle(k, d)
