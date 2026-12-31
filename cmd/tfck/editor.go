@@ -37,11 +37,36 @@ func editorRPC(opt analysis.Options, schema, catalog string, binaries []string) 
 			}
 		}
 		cfg := opt
-		cfg.Provider = reg
+		cfg.Provider, cfg.Cases = reg, true
 		return func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
 			return editorDiagnostics(ctx, cfg, root, files)
 		}, reg.Close, messages
 	})
+}
+
+// editorCases adds the findings of cases in the background, after the general
+// diagnostics are published.
+func editorCases(opt analysis.Options) lsp.ProviderSession {
+	opt.Cases = true
+	return func(context.Context, func(string)) (lsp.Analyzer, func()) {
+		return func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
+			return editorDiagnostics(ctx, opt, root, files)
+		}, func() {}
+	}
+}
+
+func editorArguments(ctx context.Context, opt analysis.Options) lsp.Completer {
+	return func(root string, files map[string][]byte, kind string, labels, path []string) []lsp.Argument {
+		cfg := opt
+		view, closeCache := opt.Provider.WithCachedSchemas(ctx, root)
+		defer closeCache()
+		cfg.Root, cfg.Files, cfg.Provider = root, files, view
+		var out []lsp.Argument
+		for _, f := range analysis.Arguments(ctx, cfg, kind, labels, path) {
+			out = append(out, lsp.Argument{Name: f.Name, Detail: f.Type, Required: f.Required, Block: f.Block})
+		}
+		return out
+	}
 }
 
 type editorProvider struct {

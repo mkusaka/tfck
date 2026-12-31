@@ -212,7 +212,7 @@ func Serve(in io.Reader, out io.Writer, analyze func(string, map[string][]byte) 
 			return nil
 		}
 		return analyze(root, files)
-	}, nil)
+	}, nil, nil)
 }
 
 // Analyzer reports diagnostics for one complete immutable module overlay.
@@ -252,15 +252,15 @@ func nextFrame(ctx context.Context, r *bufio.Reader) ([]byte, error) {
 // External cancellation closes a closable input to release a pending read.
 // Non-closable inputs may keep that read alive until their next frame or EOF.
 func ServeContext(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer) error {
-	return serve(parent, in, out, false, analyze, nil)
+	return serve(parent, in, out, false, analyze, nil, nil)
 }
 
 // ServeWithProviders publishes static diagnostics before running a provider pass.
-func ServeWithProviders(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer, start ProviderSession) error {
-	return serve(parent, in, out, false, analyze, start)
+func ServeWithProviders(parent context.Context, in io.Reader, out io.Writer, analyze Analyzer, start ProviderSession, arguments Completer) error {
+	return serve(parent, in, out, false, analyze, start, arguments)
 }
 
-func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool, analyze Analyzer, start ProviderSession) error {
+func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool, analyze Analyzer, start ProviderSession, arguments Completer) error {
 	if input, ok := in.(io.Closer); ok {
 		stop := context.AfterFunc(transport, func() { _ = input.Close() })
 		defer stop()
@@ -534,6 +534,11 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		snap, names := w.snap, slices.Sorted(maps.Keys(w.docs))
 		open := maps.Clone(w.open)
 		doc, versioned := w.docs[name], documentChanges
+		var overlay func() map[string][]byte
+		if arguments != nil && msg.Method == "textDocument/completion" {
+			revision := workspaces.overlay(root)
+			overlay = revision.files
+		}
 		ctx, stop := context.WithCancel(parent)
 		mu.Lock()
 		if active[string(id)] != nil {
@@ -550,6 +555,8 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			var code int
 			if msg.Method == "textDocument/codeAction" {
 				result = codeActions(ctx, name, doc, open[name], versioned, p)
+			} else if items := completeArgument(arguments, msg.Method, root, name, doc, p, overlay); items != nil {
+				result = items
 			} else if m, err := loadModule(ctx, snap, names); err == nil {
 				result, code = m.request(msg.Method, root, name, open, p)
 			}
@@ -664,4 +671,24 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 		return object{"changes": edits}, 0
 	}
 	return locations, 0
+}
+
+func completeArgument(arguments Completer, method, root, name string, doc *document, p params, overlay func() map[string][]byte) []object {
+	if overlay == nil || !strings.HasSuffix(name, ".tf") || method != "textDocument/completion" {
+		return nil
+	}
+	pos, ok := doc.offset(p.Position, true)
+	if !ok {
+		return nil
+	}
+	site, ok := argumentAt(doc.text, pos)
+	if !ok {
+		return nil
+	}
+	files := overlay()
+	files[name] = []byte(site.text)
+	if found := arguments(root, files, site.kind, site.labels, site.path); found != nil {
+		return site.items(found)
+	}
+	return nil
 }

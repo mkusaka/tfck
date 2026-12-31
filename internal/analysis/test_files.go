@@ -78,7 +78,7 @@ func (m *module) testAssumptions(automatic map[string]input) []assumption {
 			return
 		}
 		name := filepath.ToSlash(filepath.Join(dir, entry.Name()))
-		src, err := m.disk.readFile(filepath.Join(m.rootDir, dir, entry.Name()))
+		src, err := m.source(name)
 		if err != nil {
 			return
 		}

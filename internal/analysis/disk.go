@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -19,6 +20,17 @@ func (d *diskFiles) readFile(path string) ([]byte, error) {
 
 func (d *diskFiles) readDir(path string) ([]os.DirEntry, error) {
 	return readOnce(d, func() *map[string][]os.DirEntry { return &d.dirs }, path, os.ReadDir)
+}
+
+// source prefers an open editor buffer to the file.
+func (m *module) source(name string) ([]byte, error) {
+	if b, open := m.Files[name]; open {
+		if b == nil {
+			return nil, os.ErrNotExist
+		}
+		return b, nil
+	}
+	return m.disk.readFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
 }
 
 func readOnce[T any](d *diskFiles, files func() *map[string]T, path string, read func(string) (T, error)) (T, error) {

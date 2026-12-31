@@ -21,7 +21,7 @@ func providerTransport(t *testing.T, start ProviderSession) (func(string, int, o
 	go func() {
 		done <- ServeWithProviders(ctx, r, out, func(_ context.Context, _ string, _ map[string][]byte) []Diagnostic {
 			return []Diagnostic{{File: "main.tf", Code: "STATIC", Message: "Static finding"}}
-		}, start)
+		}, start, nil)
 	}()
 	t.Cleanup(func() { cancel(); w.Close(); r.Close() })
 	return func(method string, id int, p object) {

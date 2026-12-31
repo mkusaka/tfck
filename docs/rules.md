@@ -108,6 +108,7 @@ Suppressed findings do not block `diagnose`, appear in editor diagnostics or get
 | `TFCK_ARGUMENT`, `TFCK_BLOCK` | Safe | Close language argument or block name when the range identifies that name in native HCL |
 | `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
 | `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
+| `TFCK_COMPARE` | Unsafe | `x == []` or `x != {}` becomes a test of `length(x)`. This changes the result, which was constant, and fails if `x` can be null |
 | `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |
 | `TFCK_LOOKUP` | Unsafe | Literal object and key with an existing entry, and an unmarked constant fallback; uses indexing to return the entry |
 | `TFCK_NULL_BRANCH` | Unsafe | Constant null test and constant result arms of the same type |

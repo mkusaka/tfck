@@ -105,9 +105,10 @@ mutate text_policy ConsumeColumn \
     's/remaining < width/remaining <= width/' 's/remaining - width/remaining - 1/' \
     's/return 0, false/return 1, false/'
 
+cd ../graph
+mutate spread_policy Spread \
+    's/for changed {/if changed {/' 's/^\t*changed = true$/changed = false/' 's/edges\[i\].To\] \&\&/edges[i].From] \&\&/'
 cd ../../cmd/tfck
-mutate affected_policy SpreadAffected \
-    's/for changed {/if changed {/' 's/^\t*changed = true$/changed = false/' 's/calls\[i\].to\] \&\&/calls[i].from] \&\&/'
 mutate exit_policy ReportExit \
     's/return 2/return 0/' 's/return 1/return 3/' 's/return 3/return 1/' \
     's/return 0/return 4/' 's/errors ||/!errors ||/' \

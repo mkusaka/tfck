@@ -30,6 +30,9 @@ func main() {
 	// One run lives for a moment, so memory is cheaper than collection.
 	if os.Getenv("GOGC") == "" && !slices.Contains(os.Args[1:], "lsp") {
 		debug.SetGCPercent(400)
+		if os.Getenv("GOMEMLIMIT") == "" {
+			debug.SetMemoryLimit(512 << 20) // Collect as usual above this size.
+		}
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -244,10 +247,12 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		var start lsp.ProviderSession
 		if rpc {
 			start = editorRPC(opt, *schema, *catalog, binaries)
+		} else {
+			start = editorCases(opt)
 		}
 		err := lsp.ServeWithProviders(ctx, os.Stdin, out, func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
 			return editorDiagnostics(ctx, opt, root, files)
-		}, start)
+		}, start, editorArguments(ctx, opt))
 		if err != nil {
 			return fail("LSP transport failed")
 		}

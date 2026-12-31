@@ -26,7 +26,7 @@ Two principles decide most trade-offs:
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |
 | Validation of moved, removed and import targets, provider blocks and functions, check data sources, and built-in provisioners and connections | Done for configuration-only checks; unavailable schemas and runtime-only checks are deferred | [Rules](rules.md#state-migration-and-import-blocks) |
-| Editor diagnostics, provider validation, quick fixes, hover, completion, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
+| Editor diagnostics including cases, provider validation, quick fixes, hover, completion of references and arguments, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
 | Affected root modules and a GitHub action with annotations | Done | [README](../README.md#pull-requests) |
 | Provider versions that conflict between modules or with the lockfile | Done | [Rules](rules.md#provider-versions) |
 | Comparisons, lookups and defaults that contradict a type or validation | Done | [Rules](rules.md#comparisons-and-permitted-values) |
@@ -37,7 +37,7 @@ Two principles decide most trade-offs:
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
-| Automatic fixes, verified by analyzing the result again | Done for names, opt-in for value-preserving rewrites | [Rules](rules.md#automatic-fixes) |
+| Automatic fixes, verified by analyzing the result again | Done for names, opt-in for rewrites; range mismatches, null and default combinations and removed resources stay manual | [Rules](rules.md#automatic-fixes) |
 | 119 built-in functions compared with Terraform 1.15.0 | Done, six are runtime-dependent | [Function notes](../internal/builtin/README.md) |
 | Reproducible archives for six targets | Done | [Release process](release.md) |
 
@@ -45,9 +45,7 @@ Two principles decide most trade-offs:
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Editor.** Show cases in the language server, and complete provider arguments from the schema cache.
-2. **More automatic fixes**, where the intent is certain, such as `var.names == []`. Range mismatches, null and default combinations and removed resources stay manual.
-3. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
+1. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
 
 ### Wider checks that need no state
 

@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/graph"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -123,7 +124,7 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 }
 
 func (m *module) withVariableFile(a assumption, name string) (assumption, bool) {
-	src, err := m.disk.readFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
+	src, err := m.source(name)
 	if err != nil {
 		return a, false
 	}
@@ -151,14 +152,19 @@ func (m *module) withVariableFile(a assumption, name string) (assumption, bool) 
 	return a, true
 }
 
-// declarationUsers maps each root declaration to the declarations that refer
-// to it. A nil result means that some references cannot be listed.
-func (m *module) declarationUsers() map[string][]string {
+// declarationGraph numbers the root declarations and links each to those it
+// refers to. A nil index means that some references cannot be listed.
+func (m *module) declarationGraph() (index map[string]int, edges []graph.Edge) {
 	if len(m.stateBlocksOf("import")) > 0 {
-		return nil // Import checks need every module instance.
+		return nil, nil // Import checks need every module instance.
 	}
-	users := map[string][]string{}
-	for key, d := range m.items {
+	keys := sorted(m.items)
+	index = make(map[string]int, len(keys))
+	for i, key := range keys {
+		index[key] = i
+	}
+	for i, key := range keys {
+		d := m.items[key]
 		var refs []hcl.Traversal
 		if d.block == nil {
 			refs = m.syntaxOf(d.expr).variables
@@ -170,41 +176,37 @@ func (m *module) declarationUsers() map[string][]string {
 				return nil
 			})
 		} else {
-			return nil
+			return nil, nil
 		}
 		for _, tr := range refs {
 			target := referenceKey(tr)
 			if root := tr.RootName(); target == "" && (root == "var" || root == "local" || root == "module" || root == "data") {
-				return nil // Such as var["name"].
+				return nil, nil // Such as var["name"].
 			}
-			users[target] = append(users[target], key)
+			if to, ok := index[target]; ok {
+				edges = append(edges, graph.Edge{From: i, To: to})
+			}
 		}
 	}
-	return users
+	return index, edges
 }
 
 // unaffectedBy leaves out inputs, because an assumed value can break the
 // validation of another one.
-func (m *module) unaffectedBy(values map[string]input, users map[string][]string) map[string]bool {
-	if users == nil {
+func unaffectedBy(values map[string]input, index map[string]int, edges []graph.Edge) map[string]bool {
+	if index == nil {
 		return nil
 	}
-	affected := map[string]bool{}
-	var spread func(string)
-	spread = func(key string) {
-		if !affected[key] {
-			affected[key] = true
-			for _, user := range users[key] {
-				spread(user)
-			}
+	affected := make([]bool, len(index))
+	for name := range values {
+		if i, ok := index["var."+name]; ok {
+			affected[i] = true
 		}
 	}
-	for name := range values {
-		spread("var." + name)
-	}
+	graph.Spread(affected, edges)
 	out := map[string]bool{}
-	for key := range m.items {
-		if !affected[key] && !strings.HasPrefix(key, "var.") {
+	for key, i := range index {
+		if !affected[i] && !strings.HasPrefix(key, "var.") {
 			out[key] = true
 		}
 	}
@@ -251,12 +253,13 @@ func (m *module) checkAssumptions() {
 	results := make([][]Diagnostic, len(cases))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var users map[string][]string
+	var index map[string]int
+	var edges []graph.Edge
 	if !m.wholeCases {
-		users = m.declarationUsers()
+		index, edges = m.declarationGraph()
 	}
 	for i, c := range cases {
-		c.unaffected = m.unaffectedBy(c.values, users)
+		c.unaffected = unaffectedBy(c.values, index, edges)
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()

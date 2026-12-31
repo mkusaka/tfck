@@ -56,11 +56,17 @@ func FuzzPosition(f *testing.F) {
 	for _, s := range []string{`{"variable":{"ports":{"type":"map(number)"}}}`, `{"locals":{"a":"😀 ${var.target}","b":"\\n${var.x}"}}`, `{"variable":`, `{"a":1}`, "locals { x=var.y }"} {
 		f.Add(s)
 	}
+	f.Add("module \"m\" {\n  dynamic \"x\" {\n    content {\n      é\n    }\n  }\n}")
 	f.Fuzz(func(t *testing.T, text string) {
 		if !utf8.ValidString(text) || len(text) > 2048 {
 			return
 		}
 		checkSymbolRanges(t, text)
+		for i := 0; i <= len(text); i += 1 + len(text)/8 {
+			if site, ok := argumentAt(text, i); ok && len(site.text) != len(text) {
+				t.Fatal("completion moved source positions")
+			}
+		}
 		d := newDocument(text)
 		for i, c := range text {
 			if c == '\n' && i > 0 && text[i-1] == '\r' {

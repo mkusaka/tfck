@@ -2,6 +2,7 @@ package fix
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -13,7 +14,7 @@ import (
 
 func unsafeCode(code string) bool {
 	switch code {
-	case "TFCK_TRY", "TFCK_LOOKUP", "TFCK_NULL_BRANCH", "TFCK_CONVERSION", "TFCK_DUPLICATE_KEY", "TFCK_COERCE":
+	case "TFCK_COMPARE", "TFCK_TRY", "TFCK_LOOKUP", "TFCK_NULL_BRANCH", "TFCK_CONVERSION", "TFCK_DUPLICATE_KEY", "TFCK_COERCE":
 		return true
 	}
 	return false
@@ -70,6 +71,34 @@ func unwrapRange(whole Span, expr hclsyntax.Expression) []change {
 	return changes
 }
 
+// lengthComparison rewrites x == [] and x != {}, which compare a tuple or an
+// object with a collection, to a test of the length.
+func lengthComparison(x *hclsyntax.BinaryOpExpr) []change {
+	if x.Op != hclsyntax.OpEqual && x.Op != hclsyntax.OpNotEqual {
+		return nil
+	}
+	empty := func(e hclsyntax.Expression) bool {
+		switch e := unparen(e).(type) {
+		case *hclsyntax.TupleConsExpr:
+			return len(e.Exprs) == 0
+		case *hclsyntax.ObjectConsExpr:
+			return len(e.Items) == 0
+		}
+		return false
+	}
+	value, constant := x.LHS, x.RHS
+	if empty(value) {
+		value, constant = constant, value
+	}
+	if !empty(constant) || empty(value) {
+		return nil
+	}
+	at := bounds(value.Range())
+	changes := []change{{Span{at.Start, at.Start}, "length("}, {Span{at.End, at.End}, ")"}, {bounds(constant.Range()), "0"}}
+	slices.SortFunc(changes, func(a, b change) int { return a.Start - b.Start })
+	return changes
+}
+
 func (src syntax) unsafe(ctx context.Context, findings []finding) {
 	if src.body == nil || len(findings) == 0 {
 		return
@@ -106,6 +135,11 @@ func (src syntax) unsafe(ctx context.Context, findings []finding) {
 		}
 		s := bounds(node.Range())
 		if e, ok := node.(hclsyntax.Expression); ok {
+			if x, ok := e.(*hclsyntax.BinaryOpExpr); ok {
+				if changes := lengthComparison(x); changes != nil {
+					mark(s, "TFCK_COMPARE", changes, nil)
+				}
+			}
 			for _, i := range byRange[s] {
 				d := findings[i].diagnostic
 				target, arm := conditionalTargets[s]
