@@ -6,6 +6,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hjson "github.com/hashicorp/hcl/v2/json"
+	"github.com/mkusaka/tfck/internal/analysis"
 )
 
 // IsInput identifies variable assignment documents, kept out of the
@@ -21,6 +22,7 @@ func isConfig(name string) bool {
 type eachScope struct {
 	start, end int
 	arg        *hcl.Attribute
+	address    string
 }
 
 // JSON has no syntactic distinction between blocks and attributes. Decode
@@ -33,13 +35,14 @@ var headers = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 	{Type: "resource", LabelNames: []string{"type", "name"}},
 	{Type: "data", LabelNames: []string{"type", "name"}},
 	{Type: "ephemeral", LabelNames: []string{"type", "name"}},
+	{Type: "action", LabelNames: []string{"type", "name"}},
 	{Type: "provider", LabelNames: []string{"name"}},
 	{Type: "check", LabelNames: []string{"name"}},
 	{Type: "import"}, {Type: "removed"}, {Type: "moved"},
 }}
 
 func parse(name string, d *document) *index {
-	idx := &index{document: d, input: IsInput(name)}
+	idx := &index{document: d, input: IsInput(name), override: analysis.IsOverrideFile(name)}
 	if !idx.input && !isConfig(name) {
 		return idx
 	}
@@ -67,17 +70,6 @@ func parse(name string, d *document) *index {
 					idx.references(a.Expr)
 				}
 			}
-			if a := attrs["for_each"]; a != nil {
-				start, end := a.Range.Start.Byte, a.Range.End.Byte
-				for _, attr := range attrs {
-					start = min(start, attr.Range.Start.Byte)
-					end = max(end, attr.Range.End.Byte)
-				}
-				if body, ok := b.Body.(*hclsyntax.Body); ok {
-					start, end = body.SrcRange.Start.Byte, body.SrcRange.End.Byte
-				}
-				idx.scopes = append(idx.scopes, eachScope{start, end, a})
-			}
 			var prefix string
 			n := 0
 			switch b.Type {
@@ -90,7 +82,7 @@ func parse(name string, d *document) *index {
 				prefix = "var."
 			case "module", "output":
 				prefix = b.Type + "."
-			case "resource", "data", "ephemeral":
+			case "resource", "data", "ephemeral", "action":
 				n = 1
 				if !hclsyntax.ValidIdentifier(b.Labels[0]) {
 					continue
@@ -106,11 +98,18 @@ func parse(name string, d *document) *index {
 			if s == nil {
 				continue
 			}
-			if b.Type == "variable" {
-				variable(attrs, s)
-			}
-			if b.Type == "output" && attrs["value"] != nil {
-				s.expr = attrs["value"].Expr
+			s.attrs = attrs
+			s.contractFromAttrs()
+			if a := attrs["for_each"]; a != nil {
+				start, end := a.Range.Start.Byte, a.Range.End.Byte
+				for _, attr := range attrs {
+					start = min(start, attr.Range.Start.Byte)
+					end = max(end, attr.Range.End.Byte)
+				}
+				if body, ok := b.Body.(*hclsyntax.Body); ok {
+					start, end = body.SrcRange.Start.Byte, body.SrcRange.End.Byte
+				}
+				idx.scopes = append(idx.scopes, eachScope{start, end, a, s.name})
 			}
 		}
 		if body, ok := f.Body.(*hclsyntax.Body); ok {

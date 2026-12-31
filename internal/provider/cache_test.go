@@ -41,7 +41,7 @@ func TestSchemaCacheLookup(t *testing.T) {
 		"id": {AttributeType: cty.String, Required: true}, "region": {AttributeType: cty.String, Optional: true},
 	}}
 	schema := &typ.GetProviderSchemaResponse{
-		ResourceTypes: map[string]tfjson.Schema{resource: s}, DataSources: group, EphemeralResourceTypes: group,
+		ResourceTypes: map[string]tfjson.Schema{resource: s}, DataSources: group, EphemeralResourceTypes: group, Actions: group,
 		Provider: tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"region": {AttributeType: cty.String, Required: true}}}},
 		Functions: map[string]typ.FunctionDecl{"label": {
 			Parameters:        []typ.FunctionParam{{Name: "value", Type: cty.String}},
@@ -78,7 +78,7 @@ func TestSchemaCacheLookup(t *testing.T) {
 		t.Helper()
 		view, close := base.WithCachedSchemas(t.Context(), root)
 		defer close()
-		for _, mode := range []string{"", "data.", "ephemeral."} {
+		for _, mode := range []string{"", "data.", "ephemeral.", "action."} {
 			key := ResourceKey(cacheTestAddress, mode+resource)
 			b := view.schema(key)
 			if (b != nil) != found {

@@ -120,7 +120,7 @@ func (m *module) importInstance(b *hcl.Block, attrs hcl.Attributes, scope bindin
 		m.addDetails(provider.Details{Expected: "non-null identity object", Actual: diagnosticType(v)}, "TFCK_IMPORT", "error", "Invalid import identity argument", identity.Expr.Range())
 		return
 	}
-	if d != nil {
+	if d != nil && !d.deferred {
 		resourceAttrs := attributes(d.block.Body)
 		resource := provider.ResourceKey(owner.resourceProvider(d.block.Labels[0], resourceAttrs["provider"]), d.block.Labels[0])
 		if want := m.Provider.IdentityType(resource); want != cty.NilType {

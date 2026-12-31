@@ -33,21 +33,22 @@ var (
 	languageBodies = map[string]*hcl.BodySchema{
 		"variable":  languageSchema("type default description sensitive ephemeral nullable deprecated const", "validation"),
 		"output":    languageSchema("value! type description sensitive ephemeral depends_on deprecated", "precondition"),
-		"terraform": languageSchema("required_version language experiments", "required_providers backend:type cloud provider_meta:name"),
+		"terraform": languageSchema("required_version language experiments", "required_providers backend:type cloud provider_meta:name state_store:type"),
+		"action":    languageSchema("count for_each provider", "config"),
 		"moved":     languageSchema("from! to!", ""),
 		"removed":   languageSchema("from!", "lifecycle connection provisioner:type"),
 		"import":    languageSchema("to! id identity for_each provider", ""),
 		"check":     {Blocks: []hcl.BlockHeaderSchema{{Type: "data", LabelNames: []string{"type", "name"}}, {Type: "assert"}}},
 	}
 	conditionBody   = languageSchema("condition! error_message!", "")
-	managedLife     = languageSchema("create_before_destroy prevent_destroy ignore_changes replace_triggered_by", "precondition postcondition action_trigger")
+	managedLife     = languageSchema("create_before_destroy prevent_destroy ignore_changes replace_triggered_by destroy", "precondition postcondition action_trigger")
 	dataLife        = languageSchema("", "precondition postcondition")
 	removedLife     = languageSchema("destroy", "")
 	actionTrigger   = languageSchema("events! actions! condition", "")
 	moduleMeta      = languageSchema("source! version providers count for_each depends_on", "_ lifecycle locals provider")
-	providerMeta    = languageSchema("alias version count for_each depends_on source", "lifecycle")
-	resourceMeta    = languageSchema("", "lifecycle connection provisioner:type")
-	readOnlyMeta    = languageSchema("", "lifecycle")
+	providerMeta    = languageSchema("alias version count for_each depends_on source", "lifecycle _")
+	resourceMeta    = languageSchema("count for_each provider depends_on", "lifecycle connection provisioner:type locals _")
+	readOnlyMeta    = languageSchema("count for_each provider depends_on", "lifecycle locals _")
 	requirementKeys = []string{"source", "version", "configuration_aliases"}
 )
 
@@ -230,7 +231,9 @@ func (m *module) providerMetadata(b *hcl.Block) {
 		}
 	}
 	for _, b := range content.Blocks {
-		m.add("TFCK_BLOCK", "error", "Reserved provider lifecycle block", b.TypeRange)
+		if b.Type != "_" {
+			m.add("TFCK_BLOCK", "error", "Reserved provider lifecycle block", b.TypeRange)
+		}
 	}
 }
 
@@ -257,6 +260,11 @@ func (m *module) terraformSetting(b *hcl.Block) {
 			m.add("TFCK_NAME", "error", "Invalid provider local name", b.LabelRanges[0])
 		}
 		key += "." + b.Labels[0]
+		for _, a := range m.languageAttributes(b.Body) {
+			if len(a.Expr.Variables()) != 0 {
+				m.add("TFCK_META", "error", "Provider metadata cannot use variable references", a.Expr.Range())
+			}
+		}
 	}
 	if m.settings == nil {
 		m.settings = map[string]hcl.Range{}
@@ -305,8 +313,11 @@ func (m *module) providerRequirementsSyntax(body hcl.Body) {
 			k := key.AsString()
 			switch k {
 			case "source", "version":
-				v, ds := pair.Value.Value(nil)
-				if ds.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+				v := m.requirementValue(pair.Value)
+				if v == cty.DynamicVal {
+					continue // Init-time input or expression unavailable.
+				}
+				if v == cty.NilVal || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
 					m.add("TFCK_META", "error", k+" requires a constant string", pair.Value.Range())
 				} else if k == "source" && provider.SourceAddress(v.AsString()) == "" {
 					m.add("TFCK_META", "error", "Invalid provider source address", pair.Value.Range())

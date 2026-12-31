@@ -88,6 +88,36 @@ func TestJSONAndInputIndex(t *testing.T) {
 	}
 }
 
+func TestOverrideIndex(t *testing.T) {
+	files := map[string]any{
+		"z-base.tf": newDocument(`variable "settings" {
+ sensitive = true
+ default = { public = 1 }
+}
+locals { value = true }
+output "result" { value = var.settings }
+`),
+		"a_override.tf":    newDocument(`locals { value = 1 }`),
+		"override.tf.json": newDocument(`{"variable":{"settings":{"default":{"hidden_override_key":"hidden_override_value"}}},"locals":{"value":"last","orphan":true}}`),
+	}
+	m, err := loadModule(t.Context(), newSnapshot().With(files), slices.Sorted(maps.Keys(files)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := m.value("local.value"); v.AsString() != "last" {
+		t.Fatal("override order did not take precedence over base filenames")
+	}
+	if _, ok := m.lookup("local.orphan"); ok {
+		t.Fatal("an unmatched override introduced a symbol")
+	}
+	idx := m.files["z-base.tf"]
+	p := params{Position: idx.pos(strings.Index(idx.text, "var.settings") + 6)}
+	got, code := m.request("textDocument/hover", t.TempDir(), "z-base.tf", nil, p)
+	if code != 0 || got == nil || strings.Contains(fmt.Sprint(got), "hidden_override_") || !strings.Contains(fmt.Sprint(got), "dynamic") {
+		t.Fatal("hover must retain lifetime flags from the base declaration")
+	}
+}
+
 func TestFileLifecycle(t *testing.T) {
 	root := t.TempDir()
 	uri := func(name string) string { return fileURI(filepath.Join(root, name)) }

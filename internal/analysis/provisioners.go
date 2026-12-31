@@ -60,17 +60,16 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 			continue
 		}
 		kind := b.Labels[0]
-		meta, rest, ds := b.Body.PartialContent(&provisionerMetaSchema)
-		m.diags(ds)
-		if meta == nil {
+		switch kind {
+		case "chef", "habitat", "puppet", "salt-masterless":
+			m.add("TFCK_PROVISIONER", "error", "This provisioner was removed from Terraform", b.LabelRanges[0])
 			continue
 		}
+		meta, rest := m.configBody(b.Body, &provisionerMetaSchema)
 		var local *hcl.Block
 		for _, block := range meta.Blocks {
 			if block.Type == "connection" {
 				local = block
-			} else {
-				rest = hcl.MergeBodies([]hcl.Body{rest, block.Body})
 			}
 		}
 		if fields := provisionerArgs[kind]; fields != nil {

@@ -18,7 +18,7 @@ func evaluateNested(t *testing.T, source string, scope bindings, budget int) (bi
 	m := s.newModule(nil, ".", "", nil)
 	body := s.parse("main.tf", []byte(source)).file.Body
 	vals := bindings{}
-	m.nested(body, scope, vals, nil, 1)
+	m.nested(body, scope, vals, nil, 1, "")
 	return vals, s.finish()
 }
 

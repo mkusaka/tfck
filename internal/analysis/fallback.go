@@ -446,7 +446,7 @@ func (w *fallbackWalker) declaredKey(e hcl.Expression, key string) (declared, op
 		return false, false
 	}
 	d := w.items[path]
-	if d == nil || d.block == nil {
+	if d == nil || d.deferred || d.block == nil {
 		return false, false
 	}
 	a := attributes(d.block.Body)["type"]

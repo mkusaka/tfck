@@ -87,6 +87,27 @@ func TestFixDiff(t *testing.T) {
 	}
 }
 
+func TestFixEffectiveOverride(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"z-base.tf":             `module "child" { source = "./unused" }`,
+		"a_override.tf":         `module "child" { source = "./effective" }`,
+		"effective/main.tf":     `resource "terraform_data" "example" { input = 1 }`,
+		"effective/override.tf": `resource "terraform_data" "example" { inpt = 2 }`,
+		"unused/main.tf":        `output "unused" { value = var.not_declared }`,
+	}
+	fixFixture(t, root, files)
+	if code, out, stderr := fixOutput(root, "--write"); code != 0 || out != "" || stderr != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+	files["effective/override.tf"] = strings.Replace(files["effective/override.tf"], "inpt", "input", 1)
+	for name, want := range files {
+		if got := fixRead(t, root, name); got != want {
+			t.Fatalf("unexpected edit in %s: %s", name, got)
+		}
+	}
+}
+
 func TestFixLanguageNames(t *testing.T) {
 	root := t.TempDir()
 	const source = `variable "input" {

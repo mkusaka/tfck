@@ -68,7 +68,7 @@ func (m *module) undeclared(key string, r hcl.Range) {
 	switch root {
 	case "var":
 		kind = "variable"
-	case "data", "ephemeral", "module", "local":
+	case "data", "ephemeral", "module", "local", "action":
 		kind = root
 	}
 	var candidates []string

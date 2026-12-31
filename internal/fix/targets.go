@@ -178,7 +178,8 @@ func (src syntax) names(ctx context.Context, requests []NameRequest) []change {
 			}
 		case *hclsyntax.ScopeTraversalExpr:
 			refStep := 1 // TFCK_REFERENCE names the declaration, not its final attribute.
-			if n.Traversal.RootName() == "data" {
+			switch n.Traversal.RootName() {
+			case "data", "ephemeral", "action":
 				refStep = 2
 			}
 			traversal(bounds(n.Range()), n.Traversal, refStep)

@@ -19,13 +19,13 @@ func (m *module) resourceSchema(b *hcl.Block, attrs hcl.Attributes) string {
 	return provider.ResourceKey(address, name)
 }
 
-func (m *module) resourceMetadata(b *hcl.Block, attrs hcl.Attributes) {
+func (m *module) resourceMetadata(b *hcl.Block) (*hcl.BodyContent, hcl.Body) {
 	schema := resourceMeta
 	if b.Type != "resource" {
 		schema = readOnlyMeta
 	}
-	content, _, ds := b.Body.PartialContent(schema)
-	m.diags(ds)
+	content, config := m.configBody(b.Body, schema)
+	attrs := content.Attributes
 	var lives hcl.Blocks
 	var connection *hcl.Block
 	for _, nested := range content.Blocks {
@@ -39,11 +39,22 @@ func (m *module) resourceMetadata(b *hcl.Block, attrs hcl.Attributes) {
 			connection = nested
 		case "provisioner":
 			m.provisionerMetadata(nested)
+		case "locals":
+			m.add("TFCK_BLOCK", "error", "Reserved block type in resource declaration", nested.TypeRange)
 		}
 	}
 	m.lifecycleSyntax(b, attrs, lives)
-	if a := attrs["provider"]; a != nil && providerRef(a.Expr) == "" {
-		m.add("TFCK_META", "error", "Expected a provider configuration reference", a.Expr.Range())
+	m.providerReference(b, attrs)
+	return content, config
+}
+
+func (m *module) providerReference(b *hcl.Block, attrs hcl.Attributes) {
+	if a := attrs["provider"]; a != nil {
+		if ref := providerRef(a.Expr); ref == "" {
+			m.add("TFCK_META", "error", "Expected a provider configuration reference", a.Expr.Range())
+		}
+	} else if local, _, _ := strings.Cut(b.Labels[0], "_"); provider.ImpliedSource(local) == "" {
+		m.add("TFCK_NAME", "error", "Invalid implied provider local name", b.LabelRanges[0])
 	}
 }
 
@@ -74,7 +85,7 @@ func (m *module) lifecycleSyntax(b *hcl.Block, attrs hcl.Attributes, lives hcl.B
 			m.add("TFCK_DUPLICATE", "error", "Duplicate lifecycle block", life.DefRange, lives[0].DefRange)
 		}
 		content := m.languageBody(life.Body, schema)
-		for _, name := range []string{"create_before_destroy", "prevent_destroy"} {
+		for _, name := range []string{"create_before_destroy", "prevent_destroy", "destroy"} {
 			m.constant(content.Attributes[name], cty.Bool, false)
 		}
 		if a := content.Attributes["ignore_changes"]; a != nil && hcl.ExprAsKeyword(a.Expr) != "all" {
@@ -101,17 +112,80 @@ func (m *module) actionTriggerSyntax(b *hcl.Block) {
 			if ds.HasErrors() || len(items) == 0 {
 				m.add("TFCK_META", "error", key+" requires a nonempty static list", a.Expr.Range())
 			}
-			if key == "events" {
-				for _, expr := range items {
+			for _, expr := range items {
+				if key == "events" {
 					switch hcl.ExprAsKeyword(expr) {
-					case "before_create", "after_create", "before_update", "after_update":
+					case "before_create", "after_create", "before_update", "after_update", "before_destroy", "after_destroy":
 					default:
 						m.add("TFCK_META", "error", "Invalid action trigger event keyword", expr.Range())
 					}
+				} else {
+					m.checkActionReference(expr)
 				}
 			}
 		}
 	}
+	if a := attrs["condition"]; a != nil {
+		m.checkReferenceExpr(a.Expr, nil)
+	}
+}
+
+func (m *module) checkActionReference(expr hcl.Expression) {
+	r := expr.Range()
+	if raw, at, ok := jsonExpression(expr); ok {
+		parsed, ds := hclsyntax.ParseExpression([]byte(raw), at.Filename, at.Start)
+		if !ds.HasErrors() {
+			expr = parsed
+		}
+	}
+	found := false
+	for _, tr := range expr.Variables() {
+		if len(tr) == 2 && (tr.RootName() == "each" && traversalName(tr[1]) == "key" || tr.RootName() == "count" && traversalName(tr[1]) == "index") {
+			continue
+		}
+		if key := actionReference(tr); key != "" {
+			found = true
+			if m.items[key] == nil {
+				where := r
+				if !strings.HasSuffix(r.Filename, ".tf.json") {
+					where = tr.SourceRange()
+				}
+				m.undeclared(key, where)
+			}
+		} else {
+			m.add("TFCK_META", "error", "Invalid reference in action trigger", r)
+			return
+		}
+	}
+	if !found {
+		m.add("TFCK_META", "error", "Expected an action reference", r)
+	}
+}
+
+func actionReference(tr hcl.Traversal) string {
+	if len(tr) < 3 || len(tr) > 4 || tr.RootName() != "action" {
+		return ""
+	}
+	if len(tr) == 4 {
+		index, ok := tr[3].(hcl.TraverseIndex)
+		if !ok || index.Key.IsNull() {
+			return ""
+		}
+		switch index.Key.Type() {
+		case cty.String:
+		case cty.Number:
+			if _, accuracy := index.Key.AsBigFloat().Int64(); accuracy != 0 {
+				return ""
+			}
+		default:
+			return ""
+		}
+	}
+	typ, name := traversalName(tr[1]), traversalName(tr[2])
+	if typ == "" || name == "" {
+		return ""
+	}
+	return "action." + typ + "." + name
 }
 
 // Terraform still accepts quoted references in a few legacy positions.
@@ -223,7 +297,7 @@ func (m *module) replaceTriggeredBy(e hcl.Expression) {
 			}
 		}
 		d := m.items[address]
-		if len(path) == 0 || d == nil || d.block == nil {
+		if len(path) == 0 || d == nil || d.deferred || d.block == nil {
 			continue
 		}
 		// Unlike ignore_changes, validate may not walk this trigger until plan.

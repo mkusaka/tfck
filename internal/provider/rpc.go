@@ -193,7 +193,7 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if b.ty != cty.NilType {
+		if b.ty != cty.NilType && !strings.HasPrefix(name, "action.") {
 			b.rpc = c.validate
 		}
 		types[name] = b

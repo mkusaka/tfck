@@ -27,8 +27,8 @@ func (m *module) readProviderRequirements(body hcl.Body) {
 					continue
 				}
 				address = ""
-				v, ds := pair.Value.Value(nil)
-				if !ds.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
+				v := m.requirementValue(pair.Value)
+				if v != cty.NilVal && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
 					address = provider.SourceAddress(v.AsString())
 				}
 			}
@@ -51,6 +51,33 @@ func (m *module) readProviderRequirements(body hcl.Body) {
 			}
 		}
 	}
+}
+
+// A const input can still be supplied at init. Do not use its default to
+// choose a provider or quote the resulting address in diagnostics.
+func (m *module) requirementValue(expr hcl.Expression) cty.Value {
+	refs := expr.Variables()
+	if len(refs) == 0 {
+		// A context enables JSON string templates, but leaves functions disabled.
+		if v, ds := expr.Value(&hcl.EvalContext{}); !ds.HasErrors() {
+			return v
+		}
+		return cty.DynamicVal
+	}
+	for _, ref := range refs {
+		key := referenceKey(ref)
+		if ref.RootName() != "var" || key == "" {
+			return cty.NilVal
+		}
+		d := m.items[key]
+		if d == nil || d.block == nil {
+			return cty.NilVal
+		}
+		if !d.deferred && attributes(d.block.Body)["const"] == nil {
+			return cty.NilVal
+		}
+	}
+	return cty.DynamicVal
 }
 
 func providerRef(expr hcl.Expression) string {
@@ -78,6 +105,9 @@ func (m *module) providerAddress(ref string) string {
 }
 
 func (m *module) localProviderAddress(local string) string {
+	if m.unknownRequirements {
+		return ""
+	}
 	if address, ok := m.requiredProviders[local]; ok {
 		return address
 	}
@@ -103,7 +133,7 @@ func (m *module) resourceProvider(typ string, attr *hcl.Attribute) string {
 		return m.providerAddress(providerRef(attr.Expr))
 	}
 	local, _, _ := strings.Cut(typ, "_")
-	return m.providerAddress(local)
+	return m.providerAddress(strings.ToLower(local))
 }
 
 // Inspect declarations without evaluating instances. Only executable names in
@@ -136,12 +166,13 @@ func (m *module) bindPlainProviders() error {
 			if remaining <= 0 || mod.ctx.Err() != nil {
 				return
 			}
-			b := mod.items[key].block
-			if b == nil {
+			d := mod.items[key]
+			b := d.block
+			if b == nil || d.deferred {
 				continue
 			}
 			switch b.Type {
-			case "resource", "data", "ephemeral":
+			case "resource", "data", "ephemeral", "action":
 				addresses[mod.resourceProvider(b.Labels[0], attributes(b.Body)["provider"])] = true
 			case "module":
 				remaining--
