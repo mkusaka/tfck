@@ -40,7 +40,7 @@ resource "aws_security_group" "sg" {
 		}
 		return out.String() + errOut.String()
 	}
-	if got, want := call(0, "query", "variable#size", root, "--refs"), `modules/app/main.tf:1:11 var.size
+	if got, want := call(0, "query", "-k", "variable#size", root, "--refs"), `modules/app/main.tf:1:11 var.size
   docs: How many.
   type: number
   default: 1
@@ -50,17 +50,21 @@ resource "aws_security_group" "sg" {
 `; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	var found []map[string]any
-	if err := json.Unmarshal([]byte(call(0, "query", "--format", "json", "module", root)), &found); err != nil || len(found) != 1 || found[0]["file"] != "live/main.tf" || found[0]["line"] != 2.0 || found[0]["docs"] != "The application." {
+	var found []struct {
+		File   string
+		Text   string
+		Symbol map[string]any
+	}
+	if err := json.Unmarshal([]byte(call(0, "query", "--json", "-k", "module", root)), &found); err != nil || len(found) != 1 || found[0].File != "live/main.tf" || found[0].Symbol["line"] != 2.0 || found[0].Symbol["docs"] != "The application." {
 		t.Error(found, err)
 	}
-	if got := call(0, "query", "aws_security_group > ingress[from_port=22]", root); !strings.HasPrefix(got, "modules/app/main.tf:13:3 aws_security_group.sg.ingress") {
+	if got := call(0, "query", "-k", "aws_security_group > ingress[from_port=22]", root); !strings.HasPrefix(got, "modules/app/main.tf:13:3 aws_security_group.sg.ingress") {
 		t.Error(got)
 	}
-	if strings.Contains(call(0, "query", "variable", root), "hidden_value") {
+	if strings.Contains(call(0, "query", "-k", "variable", root), "hidden_value") {
 		t.Error("printed a sensitive default")
 	}
-	if got := call(0, "query", "*:unused", root); !strings.Contains(got, "var.secret") || strings.Contains(got, "var.size") {
+	if got := call(0, "query", "-k", "*:unused", root); !strings.Contains(got, "var.secret") || strings.Contains(got, "var.size") {
 		t.Error(got)
 	}
 	for position, want := range map[string]string{
@@ -75,14 +79,14 @@ resource "aws_security_group" "sg" {
 		}
 	}
 	call(1, "query", filepath.Join(root, "live/main.tf:99"), root)
-	call(1, "query", "output", root)
-	call(2, "query", "output[", root)
-	call(2, "rename", "variable", "x", root)
-	call(2, "rename", "#size", "secret", root)
-	call(1, "rename", "#size", "replicas", root)
-	call(0, "rename", "#size", "replicas", root, "--write")
-	call(0, "rename", "aws_security_group", "main", root, "--write")
-	call(0, "move", filepath.Join(root, "modules/app"), filepath.Join(root, "modules/web/site"), root, "--write")
+	call(1, "query", "-k", "output", root)
+	call(2, "query", "-k", "output[", root)
+	call(2, "rename", "-k", "variable", "-r", "x", root)
+	call(2, "rename", "-k", "#size", "-r", "secret", root)
+	call(1, "rename", "-k", "#size", "-r", "replicas", root)
+	call(0, "rename", "-k", "#size", "-r", "replicas", root, "-U")
+	call(0, "rename", "-p", `resource "aws_security_group" $N { $$$ }`, "-r", "main", root, "-U")
+	call(0, "move", filepath.Join(root, "modules/app"), filepath.Join(root, "modules/web/site"), root, "-U")
 	for name, want := range map[string]string{
 		"live/main.tf":             "source = \"../modules/web/site\"\n  replicas   = 1",
 		"modules/web/site/main.tf": "count = var.replicas",
@@ -97,4 +101,106 @@ resource "aws_security_group" "sg" {
 		t.Errorf("%s", b)
 	}
 	call(2, "move", filepath.Join(root, "missing"), filepath.Join(root, "x"), root)
+}
+
+func TestPatternChanges(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{
+		"main.tf": `# A license.
+
+module "app" {
+  source = "./app"
+  old    = 1
+}
+`,
+		"app/main.tf": `variable "old" { type = number }
+
+# Nobody needs it.
+variable "unused" {
+  type = string
+}
+
+variable "a" { default = 1 }
+variable "b" { default = 1 }
+
+locals {
+  x = lookup(var.a, "k")
+  y = lookup(var.b, "k", 1)
+}
+
+resource "aws_instance" "web" {
+  count         = var.old
+  instance_type = "t3.micro" # Small.
+}
+`,
+	})
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	call := func(exit int, args ...string) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if got := run(append(args, root), &out, &errOut); got != exit {
+			t.Fatalf("%v: exit %d, want %d: %s%s", args, got, exit, out.String(), errOut.String())
+		}
+		return out.String() + errOut.String()
+	}
+	if got := call(0, "query", "-p", "instance_type = $T"); got != "app/main.tf:18:3 instance_type = \"t3.micro\"\n  in: aws_instance.web\n" {
+		t.Error(got)
+	}
+	if got := call(0, "query", "-p", `resource "aws_instance" $N $BODY`); !strings.HasPrefix(got, "app/main.tf:16:26 aws_instance.web\n") {
+		t.Error(got)
+	}
+	var found []struct {
+		Range         struct{ Start struct{ Line, Column int } }
+		MetaVariables struct {
+			Single map[string]struct{ Text string }
+		}
+	}
+	if err := json.Unmarshal([]byte(call(0, "query", "--json=compact", "-p", "count = $C")), &found); err != nil || len(found) != 1 || found[0].Range.Start.Line != 16 || found[0].Range.Start.Column != 2 || found[0].MetaVariables.Single["C"].Text != "var.old" {
+		t.Error(found, err)
+	}
+	// The third argument of the other call would be lost.
+	if got := call(0, "query", "-p", "lookup($M, $K)", "-r", "$M[$K]", "-U"); !strings.Contains(got, "1 left alone") || !strings.Contains(got, "app/main.tf:13:7") {
+		t.Error(got)
+	}
+	if got := read("app/main.tf"); !strings.Contains(got, `x = var.a["k"]`) || !strings.Contains(got, `y = lookup(var.b, "k", 1)`) {
+		t.Error(got)
+	}
+	call(2, "query", "-p", "count = $C", "-r", "count = = $C", "-U")
+	call(2, "query", "-k", "variable", "-r", "x")
+	call(2, "query", "variable")
+	call(2, "query", "-p")
+	call(2, "rename", "-p", "variable $N { $$$ }", "-r", "same")
+	call(1, "rename", "-p", "variable $N { default = $_ }", "-r", "app_$N")
+	call(0, "rename", "-p", "variable $N { default = $_ }", "-r", "app_$N", "-U")
+	if got := read("app/main.tf"); !strings.Contains(got, `variable "app_a"`) || !strings.Contains(got, `x = var.app_a["k"]`) || !strings.Contains(got, "lookup(var.app_b,") {
+		t.Error(got)
+	}
+	if got := call(2, "delete", "-p", `variable "old" { $$$ }`, "-U"); !strings.Contains(got, "app/main.tf:17:23 refers to var.old") || !strings.Contains(got, "main.tf:5:3 refers to var.old") {
+		t.Error(got)
+	}
+	call(0, "delete", "-k", "variable#unused", "-U")
+	call(0, "delete", "-p", "instance_type = $_", "-U")
+	call(2, "delete", "-p", "var.old", "-U")
+	if got, want := read("app/main.tf"), `variable "old" { type = number }
+
+variable "app_a" { default = 1 }
+variable "app_b" { default = 1 }
+
+locals {
+  x = var.app_a["k"]
+  y = lookup(var.app_b, "k", 1)
+}
+
+resource "aws_instance" "web" {
+  count         = var.old
+}
+`; got != want {
+		t.Errorf("got\n%s", got)
+	}
 }

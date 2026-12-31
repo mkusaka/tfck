@@ -11,89 +11,161 @@ import (
 	"strings"
 
 	"github.com/mkusaka/tfck/internal/lsp"
+	"github.com/mkusaka/tfck/internal/pattern"
+	"github.com/mkusaka/tfck/internal/selector"
 )
 
 const queryUsage = `Usage
-  tfck query 'SELECTOR' [DIR] [--refs] [--source] [--format text|json]
-      Find declarations and blocks in every module below DIR (default .): position, docs, type, default
-      --refs adds the places that refer to them, --source the text of the block
-  tfck rename 'SELECTOR' NEW_NAME [DIR] [--write] [--format text|json]
-      Rename the one match everywhere: references, callers, variable files and tests. Resources and
+  tfck query  -p PATTERN | -k SELECTOR | FILE:LINE[:COL]  [DIR] [-r TEMPLATE [-U]] [--refs] [--source] [--json]
+      Find code in every module below DIR (default .). Declarations come with position, docs, type and default
+      --refs adds the places that refer to them, --source the text. -r rewrites the matches of a pattern
+  tfck rename -p PATTERN | -k SELECTOR | FILE:LINE[:COL]  -r NEW_NAME [DIR] [-U] [--json]
+      Rename declarations everywhere: references, callers, variable files and tests. Resources and
       module calls get a moved block
-  tfck move OLD_PATH NEW_PATH [DIR] [--write] [--format text|json]
+  tfck delete -p PATTERN | -k SELECTOR | FILE:LINE[:COL]  [DIR] [-U] [--json]
+      Remove blocks and arguments, unless something still refers to them
+  tfck move OLD_PATH NEW_PATH [DIR] [-U] [--json]
       Move a file or directory and update module sources and file paths
+  Changes are printed. -U (--update-all) applies them.
+
+Patterns are those of ast-grep: $X is one node, $$$ any number, $_ is not captured
+  -p 'instance_type = $TYPE'
+  -p 'resource "aws_instance" $NAME { $$$ instance_type = "t3.micro" $$$ }'
+  -p 'variable $N { $$$ }' -r 'app_$N'         with rename
+  -p 'lookup($M, $K)' -r '$M[$K]' -U           with query
+  --strictness relaxed                         match nothing that the pattern leaves out
 
 Selectors follow esquery
-  variable#region                              a kind and a name
-  aws_instance#web                             a resource type also is a kind
-  resource[instance_type="t3.micro"]           = != ^= $= *= > >= < <= and /regex/ on arguments
-  variable:not([description])                  :not() :has() :is() and :unused
-  aws_security_group > ingress[from_port=22]   nested blocks; a space selects any depth
-  [@module="modules/app"]                      also @file, @type, @name and @address
-  modules/app/main.tf:12:9                     instead of a selector: the declaration of the name there
+  -k 'variable#region'                         a kind and a name
+  -k 'aws_instance[instance_type="t3.micro"]'  = != ^= $= *= > >= < <= and /regex/ on arguments
+  -k '*:unused'                                also :not() :has() :is()
+  -k 'aws_security_group > ingress'            nested blocks; a space selects any depth
+  -k '[@module="modules/app"]'                 also @file, @type, @name and @address
 More: tfck docs query
 
-Exit codes: query 0 found, 1 nothing found, 2 failure. rename and move 0 written or nothing to do, 1 previewed, 2 failure.`
+Exit codes: query 0 found, 1 nothing found, 2 failure. Changes 0 written or nothing to do, 1 previewed, 2 failure.`
 
 func query(args []string, out, errOut io.Writer) int {
 	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
 	command := args[0]
-	flags := map[string]bool{}
-	format := "text"
+	flags, values := map[string]bool{}, map[string]string{}
+	long := map[string]string{"--pattern": "-p", "--kind": "-k", "--rewrite": "-r", "--update-all": "-U"}
 	var rest []string
 	for i := 1; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "--help" || a == "-h":
+		name, value, inline := strings.Cut(args[i], "=")
+		if !strings.HasPrefix(name, "--") {
+			name, inline = args[i], false
+		}
+		if short := long[name]; short != "" {
+			name = short
+		}
+		switch {
+		case name == "--help" || name == "-h":
 			fmt.Fprintln(out, queryUsage)
 			return 0
-		case a == "--format" && i+1 < len(args):
-			i++
-			format = args[i]
-		case strings.HasPrefix(a, "--format="):
-			format = strings.TrimPrefix(a, "--format=")
-		case command == "query" && (a == "--refs" || a == "--source"), command != "query" && a == "--write":
-			flags[a] = true
-		case strings.HasPrefix(a, "--"):
+		case name == "--json":
+			values[name] = "pretty"
+			if inline {
+				values[name] = value
+			}
+		case command != "move" && (name == "-p" || name == "-k" || name == "--strictness"), (command == "query" || command == "rename") && name == "-r":
+			if !inline {
+				if i++; i == len(args) {
+					return fail(name + " needs a value\nSee tfck query --help")
+				}
+				value = args[i]
+			}
+			if _, twice := values[name]; twice {
+				return fail(name + " is given twice")
+			}
+			values[name] = value
+		case !inline && (name == "-U" || command == "query" && (name == "--refs" || name == "--source")):
+			flags[name] = true
+		case strings.HasPrefix(name, "-"):
 			return fail(queryUsage)
 		default:
-			rest = append(rest, a)
+			rest = append(rest, args[i])
 		}
 	}
-	required := 2
-	if command == "query" {
-		required = 1
+	style, asJSON := values["--json"]
+	if asJSON && !slices.Contains([]string{"pretty", "compact", "stream"}, style) {
+		return fail("--json accepts pretty, compact or stream")
 	}
-	if len(rest) < required || len(rest) > required+1 || format != "text" && format != "json" {
+	rewrite, rewrites := values["-r"]
+	selected := lsp.Query{}
+	from, to := "", ""
+	if command == "move" {
+		if len(rest) < 2 {
+			return fail(queryUsage)
+		}
+		from, to, rest = rest[0], rest[1], rest[2:]
+	} else {
+		text, hasPattern := values["-p"]
+		selection, hasSelector := values["-k"]
+		var err error
+		switch {
+		case hasPattern && hasSelector:
+			return fail("use either -p or -k")
+		case hasPattern:
+			selected.Pattern, err = pattern.Parse(text)
+		case hasSelector:
+			selected.Selector, err = selector.Parse(selection)
+		default:
+			ok := false
+			if len(rest) > 0 {
+				selected, ok = lsp.ParsePosition(rest[0])
+			}
+			if !ok {
+				return fail("give a pattern with -p, a selector with -k, or FILE:LINE[:COLUMN]\nSee tfck query --help")
+			}
+			rest = rest[1:]
+		}
+		if err != nil {
+			return fail(err.Error() + "\nSee tfck query --help")
+		}
+		if strictness, ok := values["--strictness"]; ok {
+			if !hasPattern || strictness != "smart" && strictness != "relaxed" {
+				return fail("--strictness accepts smart or relaxed, with -p")
+			}
+			selected.Pattern.Exact = strictness == "relaxed"
+		}
+		if command == "query" && rewrites && !hasPattern {
+			return fail("tfck query rewrites the matches of a pattern. Use tfck rename to change names")
+		}
+		if command == "rename" && !rewrites {
+			return fail("give the new name with -r")
+		}
+	}
+	if len(rest) > 1 || command == "query" && !rewrites && flags["-U"] {
 		return fail(queryUsage)
 	}
 	dir := "."
-	if len(rest) > required {
-		dir = rest[required]
+	if len(rest) == 1 {
+		dir = rest[0]
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	encode := func(v any) error {
-		enc := json.NewEncoder(out)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	if style == "pretty" {
+		encoder.SetIndent("", "  ")
 	}
-	var sel lsp.Query
-	if command != "move" {
-		var err error
-		if sel, err = lsp.ParseQuery(rest[0]); err != nil {
-			return fail(err.Error() + "\nSee tfck query --help")
-		}
-	}
-	if command == "query" {
-		found, err := lsp.Find(ctx, dir, sel, flags["--refs"], flags["--source"])
+	if command == "query" && !rewrites {
+		found, err := lsp.Find(ctx, dir, selected, flags["--refs"], flags["--source"])
 		if err != nil {
 			return fail(err.Error())
 		}
-		if format == "json" {
-			err = encode(found)
-		} else {
-			err = printSymbols(out, found)
+		switch {
+		case style == "stream":
+			for _, h := range found {
+				if err == nil {
+					err = encoder.Encode(h)
+				}
+			}
+		case asJSON:
+			err = encoder.Encode(found)
+		default:
+			err = printHits(out, found, flags["--source"])
 		}
 		if err != nil {
 			return fail("Cannot print results")
@@ -105,48 +177,78 @@ func query(args []string, out, errOut io.Writer) int {
 	}
 	var changes lsp.Changes
 	var err error
-	if command == "rename" {
-		changes, err = lsp.RenameSymbol(ctx, dir, sel, rest[1])
-	} else {
-		changes, err = lsp.MovePath(ctx, dir, rest[0], rest[1])
+	switch command {
+	case "query":
+		changes, err = lsp.Rewrite(ctx, dir, selected, rewrite)
+	case "rename":
+		changes, err = lsp.Rename(ctx, dir, selected, rewrite)
+	case "delete":
+		changes, err = lsp.Delete(ctx, dir, selected)
+	default:
+		changes, err = lsp.MovePath(ctx, dir, from, to)
 	}
 	if err != nil {
 		return fail(err.Error())
 	}
-	if flags["--write"] {
+	if flags["-U"] {
 		if err := changes.Write(); err != nil {
 			return fail(err.Error())
 		}
 	}
-	if format == "json" {
-		err = encode(changes)
+	if asJSON {
+		err = encoder.Encode(changes)
 	} else {
-		for _, e := range changes.Edits {
-			if e.Old == "" {
-				_, err = fmt.Fprintf(out, "%s add\n%s\n", e.Place, strings.Trim(e.New, "\n"))
-			} else {
-				_, err = fmt.Fprintf(out, "%s %s -> %s\n", e.Place, e.Old, e.New)
-			}
-			if err != nil {
-				break
-			}
-		}
-		if changes.From != "" && err == nil {
-			_, err = fmt.Fprintf(out, "%s -> %s\n", changes.From, changes.To)
-		}
+		err = printChanges(out, changes)
 	}
 	if err != nil {
 		return fail("Cannot print changes")
 	}
-	if !flags["--write"] && (len(changes.Edits) > 0 || changes.From != "") {
+	if n := len(changes.Skipped); n > 0 {
+		fmt.Fprintf(errOut, "%d left alone, since the pattern does not mention everything in them (add $$$), such as %s\n", n, changes.Skipped[0])
+	}
+	if !flags["-U"] && (len(changes.Edits) > 0 || changes.From != "") {
 		return 1
 	}
 	return 0
 }
 
-func printSymbols(out io.Writer, found []lsp.Symbol) error {
+func printChanges(out io.Writer, changes lsp.Changes) error {
 	var b strings.Builder
-	for _, s := range found {
+	for _, e := range changes.Edits {
+		old, text := strings.Trim(e.Old, "\r\n"), strings.Trim(e.New, "\r\n")
+		switch {
+		case e.Old == "":
+			fmt.Fprintf(&b, "%s add\n%s\n", e.Place, text)
+		case e.New == "":
+			fmt.Fprintf(&b, "%s delete\n%s\n", e.Place, old)
+		case strings.Contains(old+text, "\n"):
+			fmt.Fprintf(&b, "%s\n- %s\n+ %s\n", e.Place, strings.ReplaceAll(old, "\n", "\n- "), strings.ReplaceAll(text, "\n", "\n+ "))
+		default:
+			fmt.Fprintf(&b, "%s %s -> %s\n", e.Place, old, text)
+		}
+	}
+	if changes.From != "" {
+		fmt.Fprintf(&b, "%s -> %s\n", changes.From, changes.To)
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+func printHits(out io.Writer, found []lsp.Hit, source bool) error {
+	var b strings.Builder
+	for _, h := range found {
+		if h.Symbol == nil {
+			text := h.Text
+			if first, _, more := strings.Cut(text, "\n"); more && !source {
+				text = strings.TrimRight(first, "\r") + " ..."
+			}
+			fmt.Fprintf(&b, "%s:%d:%d %s\n", h.File, h.Range.Start.Line+1, h.Range.Start.Column+1, text)
+			if h.In != "" {
+				fmt.Fprintf(&b, "  in: %s\n", h.In)
+			}
+			continue
+		}
+		s := h.Symbol
 		fmt.Fprintf(&b, "%s %s\n", s.Place, s.Address)
 		line := func(name, text string) {
 			if text != "" {
