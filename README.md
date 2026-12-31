@@ -32,7 +32,7 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 
 | Command | Purpose |
 | --- | --- |
-| `diagnose DIR`, `check DIR` | Text, JSON or SARIF diagnostics |
+| `diagnose DIR`, `check DIR` | Text, JSON, SARIF or GitHub annotation diagnostics |
 | `fix DIR` | Preview verified repairs as a unified diff or JSON; apply with `--write` |
 | `debug DIR` | JSON declaration graph, loop bindings, assignment types, source ranges, dependencies and diagnostics |
 | `type EXPR`, `explain EXPR` | Evaluate an expression against a module snapshot, optionally include its graph |
@@ -40,6 +40,7 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `schema [DIR]` | Run verified, installed providers to fill the local schema cache without diagnosing |
 | `catalog MANIFEST...` | Merge reviewed provider manifests, including version and digest |
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
+| `affected [DIR] --base REV` | List the root modules that changes can affect |
 | `lsp` | Start the language server over standard input/output |
 
 Symbolic mode is the default. It keeps variables unknown even with defaults and ignores `TF_VAR_*`, so CI results do not depend on those environment variables. Concrete mode reads defaults, `TF_VAR_name`, `terraform.tfvars`, `terraform.tfvars.json`, auto variable files in filename order, then explicit variable files in argument order (later sources win). An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions. See [input rules](docs/rules.md#input-recovery-and-provider-selection) for parsing and privacy.
@@ -53,6 +54,29 @@ Run `tfck schema DIR` on a trusted root that `terraform init` has prepared to on
 An explicit `--schema FILE` snapshot from `terraform providers schema -json` takes precedence over matching cached resource types. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
 
 `tfck diagnose DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin [ADDRESS=]FILE` to select trusted executables explicitly instead of discovery. Use an address such as `hashicorp/google-beta` to pin the binary to that source. Without an address, tfck tries to match the executable name to a declared provider, then falls back to an unambiguous resource type match. Schemas are selected through each module's `required_providers` and provider aliases and remaps; a missing schema defers validation rather than using another addressed provider's schema. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. The language server is also static by default; `tfck lsp --provider-validation rpc` adds [background validation](internal/lsp/README.md#optional-provider-validation) for trusted workspaces. See [provider limits](internal/provider/README.md).
+
+## Pull requests
+
+`tfck affected DIR --base REV` lists the root modules below a directory that the changes since a revision can affect: their own files, the local modules they call, directly or not, and files next to or named in that configuration. A root module is a directory that no other directory calls. The action checks exactly those and annotates the pull request:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  tfck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # to compare with the base
+      - uses: hashicorp/setup-terraform@v4
+      - uses: mkusaka/tfck@v0.1.0
+        with:
+          directory: envs
+```
+
+It needs no cloud credentials. `tfck init` runs the providers that the pull request selects, so do not use it with `pull_request_target` or with secrets in the job. Set `init: "false"` to run only the checks that need neither modules nor providers. For other systems, run `affected`, `init` and `diagnose --format sarif` yourself.
 
 ## Automatic fixes
 

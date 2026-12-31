@@ -26,6 +26,9 @@ Two principles decide most trade-offs:
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |
 | Validation of moved, removed and import targets, provider blocks and functions, check data sources, and built-in provisioners and connections | Done for configuration-only checks; unavailable schemas and runtime-only checks are deferred | [Rules](rules.md#state-migration-and-import-blocks) |
 | Editor diagnostics, provider validation, quick fixes, hover, completion, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
+| Affected root modules and a GitHub action with annotations | Done | [README](../README.md#pull-requests) |
+| Provider versions that conflict between modules or with the lockfile | Done | [Rules](rules.md#provider-versions) |
+| Comparisons, lookups and defaults that contradict a type or validation | Done | [Rules](rules.md#comparisons-and-permitted-values) |
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
