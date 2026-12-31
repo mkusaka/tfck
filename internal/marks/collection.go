@@ -14,27 +14,20 @@ func MayBeMarked(v cty.Value, kind string) bool { return v.HasMark(possible(kind
 // Status reports whether a kind is definite or only possible, including payloads.
 func Status(v cty.Value, kind string) string {
 	severity := ""
-	found := markedValues(v, func(x cty.Value) bool {
+	markedValues(v, func(x cty.Value) bool {
 		outer, item := Split(x)
+		own := ""
 		if outer.HasMark(kind) {
-			return true
+			own = "error"
+		} else if MayBeMarked(outer, kind) {
+			own = "deferred"
 		}
-		if MayBeMarked(outer, kind) {
-			severity = "deferred"
+		severity = joinStatus(severity, own)
+		if severity != "error" && item != cty.NilVal {
+			severity = joinStatus(severity, Status(item, kind))
 		}
-		if item != cty.NilVal {
-			switch Status(item, kind) {
-			case "error":
-				return true
-			case "deferred":
-				severity = "deferred"
-			}
-		}
-		return false
+		return severity == "error"
 	})
-	if found {
-		return "error"
-	}
 	return severity
 }
 

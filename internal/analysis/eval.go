@@ -156,6 +156,12 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	if literal, ok := e.(*hclsyntax.LiteralValueExpr); ok {
 		return literal.Val
 	}
+	if m.validating {
+		if m.unevaluated > 0 {
+			return cty.DynamicVal // Terraform checks only the shape of such a block.
+		}
+		return m.validationValue(e, vars)
+	}
 	// A bare variable or local alias has no operation to validate.
 	// Resolve it through the normal dependency tracker. Unknown results
 	// still need the full fact refinement below.

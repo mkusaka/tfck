@@ -121,6 +121,7 @@ func (m *module) actionTriggerSyntax(b *hcl.Block) {
 					}
 				} else {
 					m.checkActionReference(expr)
+					m.actionTriggers = append(m.actionTriggers, triggeredAction{m.current, expr})
 				}
 			}
 		}

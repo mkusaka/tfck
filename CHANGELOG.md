@@ -23,6 +23,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check roots against each other with `tfck repository`: shared state and missing remote state outputs. Warn about lockfiles for a single platform.
 - Show cases in the editor and complete the arguments of resources, nested blocks and module calls. Rewrite `var.names == []` to a length test with `tfck fix --unsafe`.
 - Report invalid module source addresses, unknown backends, experiments, duplicate provider blocks, and references to `each`, `count`, `self`, `path` or `terraform` that `try` would hide. List unused declarations when `TFCK_UNUSED` is enabled.
+- Check the body of a resource, data source or action without instances, and the instance keys in `action_trigger`.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.
