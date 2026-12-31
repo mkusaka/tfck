@@ -1,20 +1,47 @@
-# Finding and renaming symbols
+# Finding, rewriting and renaming code
 
-`tfck query` finds declarations and nested blocks in every module below a directory, without a provider, state or Terraform. `tfck rename` and `tfck move` change names and paths together with everything that refers to them. The language server offers the same operations at a cursor. Run the commands at the root of a repository, since only modules below the given directory are searched and changed.
+`tfck query` finds code in every module below a directory, without a provider, state or Terraform, and rewrites it. `tfck rename`, `tfck delete` and `tfck move` change declarations and paths together with everything that refers to them. The language server offers renames at a cursor and when files move. Run the commands at the root of a repository, since only modules below the given directory are searched and changed.
 
 ```sh
-tfck query 'variable#region' --refs           # where it is declared, its docs, and who uses it
-tfck query 'aws_instance:not([metadata_options])'
-tfck query '*:unused' live --format json
-tfck rename 'variable#region' aws_region --write
-tfck move modules/app modules/service --write
+tfck query -p 'instance_type = $TYPE'                     # an ast-grep pattern
+tfck query -k 'variable#region' --refs                    # a selector: position, docs and who uses it
+tfck query modules/app/main.tf:12:9                       # the declaration of the name there
+tfck query -p 'lookup($M, $K)' -r '$M[$K]' -U             # rewrite
+tfck rename -p 'variable $N { $$$ }' -r 'app_$N' -U
+tfck delete -k 'variable:unused' modules/app
+tfck move modules/app modules/service -U
 ```
 
-Text output starts each match with `file:line:column address`. Lines and columns start at 1 and columns count characters. JSON output is a list with `address`, `kind`, `name`, `module`, `file`, `line`, `column`, `end_line`, `docs`, `type`, `default`, `value`, `url`, and with the options `references` and `source`. `docs` is the description, or the comment above the block. `url` leads to the documentation of a resource type or module in the public registry. Defaults and values of sensitive variables and outputs are left out. Exit status 1 means that nothing matched.
+Text output starts each match with `file:line:column`. Lines and columns start at 1 and columns count characters. A declaration or block follows with its address, docs, type and default, anything else with its text and the block around it. `docs` is the description, or the comment above the block. `url` leads to the documentation of a resource type or module in the public registry. Defaults and values of sensitive variables and outputs are left out of these fields, but the text of a match is always source code. Exit status 1 means that nothing matched.
+
+`--json` prints the format of ast-grep, also as `--json=compact` and `--json=stream`: `text`, `range`, `file`, `lines` and `metaVariables`, with lines and columns from 0. It adds `symbol` with `address`, `kind`, `name`, `module`, `file`, `line`, `column`, `end_line` (from 1), `docs`, `type`, `default`, `value`, `url` and the `references` and `source` of `--refs` and `--source`, or `in` with the address of the block around the match.
+
+## Patterns
+
+Patterns have the syntax of [ast-grep](https://ast-grep.github.io/guide/pattern-syntax.html): Terraform code with placeholders. A pattern is one block, one argument or one expression. Quote it with single quotes for the shell.
+
+| Placeholder | Stands for |
+| --- | --- |
+| `$NAME` | One node: a value, a label, an argument name, a function name, or the body of a block. The same name twice requires the same text |
+| `$$$`, `$$$ARGS` | Any number of nodes, also none: arguments, list and object items, or the content of a block |
+| `$_`, `$_NAME` | One node that is not captured, so two of them can differ |
+
+Names consist of capital letters, digits and `_`. Comments and layout play no role, but the order of arguments does. `$NAME` in place of a label captures it with its quotes, `"$NAME"` without.
+
+```sh
+-p 'resource "aws_instance" $NAME'                                # the block, whatever it contains
+-p 'resource $TYPE $NAME { $$$ instance_type = "t3.micro" $$$ }'  # with that argument anywhere
+-p 'ingress { $$$ cidr_blocks = [$$$, "0.0.0.0/0", $$$] $$$ }'
+-p '$COND ? $X : $X'                                              # the same result either way
+```
+
+As in ast-grep, a pattern can leave out what follows in a block, in the arguments of a function or in a reference: `f(1)` also finds `f(1, 2)`, and `f($X)` captures all arguments. `--strictness relaxed` turns this off. A rewrite or deletion skips such matches and says so, because it would lose the rest; add `$$$` to include them.
+
+Patterns that work in ast-grep find the same code here. Beyond that, `$$$` works in the body of a block, `$BODY` captures a whole body, expressions such as `var.size` can stand alone, and conditions and operators match reliably. Rules in YAML are not supported. JSON configuration is not searched by patterns.
 
 ## Selectors
 
-Selectors are a subset of [esquery](https://github.com/estools/esquery), which queries JavaScript syntax with CSS-like selectors. Quote them for the shell.
+Selectors find declarations and blocks by name, by the value of an argument or by use. They follow `-k`, which in ast-grep takes the names of syntax nodes in a similar form. They are a subset of [esquery](https://github.com/estools/esquery), which queries JavaScript syntax with CSS-like selectors. Quote them for the shell.
 
 | Selector | Matches |
 | --- | --- |
@@ -34,22 +61,18 @@ Selectors are a subset of [esquery](https://github.com/estools/esquery), which q
 | `:not(...)`, `:is(...)`, `:has(...)` | Negation, alternatives, and blocks that contain a match |
 | `:unused` | Declarations that nothing refers to, in their module or in a call below the directory. Outputs of a root module are always unused |
 
-Instead of a selector, `query` and `rename` accept a position, `modules/app/main.tf:12:9`. It leads to the declaration of the name there, also into a called module, or to the block around it. Without a column the first text of the line counts.
-
-Selectors find declarations. To search or rewrite syntax, use [ast-grep](https://ast-grep.github.io), which supports HCL, and pass its positions on:
-
-```sh
-ast-grep run -l hcl -p 'instance_type = $TYPE'
-ast-grep run -l hcl -p 'instance_type = "t3.micro"' -r 'instance_type = "t3.small"'
-tfck query modules/app/main.tf:16 --refs      # the resource around a match and who refers to it
-```
-
-ast-grep sees one file at a time and no meaning: it does not know which module a `source` calls, whether a variable is used, or that a renamed resource needs a `moved` block.
+Instead of a pattern or selector, a position such as `modules/app/main.tf:12:9` leads to the declaration of the name there, also into a called module, or to the block around it. Without a column the first text of the line counts.
 
 Unlike esquery, there are no sibling combinators or `:nth-child`. As in esquery, `!=` also matches blocks without the argument. The words in brackets are always arguments: `[type=A]` is the `type` argument of a DNS record, while `[@type^=aws_]` is the resource type. A `dynamic` block answers to the name of the blocks it makes, with the arguments in its `content`. Nested blocks of JSON configuration are not listed.
 
 ## Changes
 
-`tfck rename` needs a selector with exactly one match and prints the edits unless `--write` is given. It covers references, calls of the module and their outputs, variable files and `.tftest.hcl` files. Renaming a resource or a module call adds a `moved` block, because the next plan would otherwise destroy the object and create another. Names inside strings and in configuration outside the directory are not changed. State addresses in scripts are not either.
+All changes are printed first, with exit status 1. `-U` or `--update-all` applies them.
+
+`tfck query -p ... -r ...` replaces each match with the text, in which placeholders stand for what they captured. It changes nothing if a file would no longer be valid HCL. Of nested matches it changes the outer one, so a second run can find more.
+
+`tfck rename` takes one or more declarations. `-r` is the new name, with the placeholders of the pattern, or `$NAME` for the present name with a selector or position. It covers references, calls of the module and their outputs, variable files and `.tftest.hcl` files, and refuses names that are taken. Renaming a resource or a module call adds a `moved` block, because the next plan would otherwise destroy the object and create another. Names inside strings and in configuration outside the directory are not changed. State addresses in scripts are not either.
+
+`tfck delete` removes blocks and arguments with the comment above a block or argument. If anything outside the deleted code still refers to a declaration, it lists those places and changes nothing. After the deletion of a resource the next plan destroys the object, unless a `removed` block says otherwise.
 
 `tfck move` updates local module sources, and paths after `${path.module}/` in functions such as `file` and `templatefile`, before it moves the file or directory.

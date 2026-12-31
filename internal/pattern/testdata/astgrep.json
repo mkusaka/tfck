@@ -1,0 +1,1890 @@
+{
+ "$A = !$B": [],
+ "$A = \"\"": [],
+ "$A = $C ? $X : $Y": [
+  {
+   "text": "short = var.size == null ? 1 : var.size",
+   "range": {
+    "byteOffset": {
+     "start": 258,
+     "end": 297
+    },
+    "start": {
+     "line": 12,
+     "column": 2
+    },
+    "end": {
+     "line": 12,
+     "column": 41
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  short = var.size == null ? 1 : var.size",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "short",
+      "range": {
+       "byteOffset": {
+        "start": 258,
+        "end": 263
+       },
+       "start": {
+        "line": 12,
+        "column": 2
+       },
+       "end": {
+        "line": 12,
+        "column": 7
+       }
+      }
+     },
+     "Y": {
+      "text": "var.size",
+      "range": {
+       "byteOffset": {
+        "start": 289,
+        "end": 297
+       },
+       "start": {
+        "line": 12,
+        "column": 33
+       },
+       "end": {
+        "line": 12,
+        "column": 41
+       }
+      }
+     },
+     "X": {
+      "text": "1",
+      "range": {
+       "byteOffset": {
+        "start": 285,
+        "end": 286
+       },
+       "start": {
+        "line": 12,
+        "column": 29
+       },
+       "end": {
+        "line": 12,
+        "column": 30
+       }
+      }
+     },
+     "C": {
+      "text": "var.size == null",
+      "range": {
+       "byteOffset": {
+        "start": 266,
+        "end": 282
+       },
+       "start": {
+        "line": 12,
+        "column": 10
+       },
+       "end": {
+        "line": 12,
+        "column": 26
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = $F($X)": [
+  {
+   "text": "type        = list(string)",
+   "range": {
+    "byteOffset": {
+     "start": 81,
+     "end": 107
+    },
+    "start": {
+     "line": 4,
+     "column": 2
+    },
+    "end": {
+     "line": 4,
+     "column": 28
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  type        = list(string)",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "X": {
+      "text": "string",
+      "range": {
+       "byteOffset": {
+        "start": 100,
+        "end": 106
+       },
+       "start": {
+        "line": 4,
+        "column": 21
+       },
+       "end": {
+        "line": 4,
+        "column": 27
+       }
+      }
+     },
+     "F": {
+      "text": "list",
+      "range": {
+       "byteOffset": {
+        "start": 95,
+        "end": 99
+       },
+       "start": {
+        "line": 4,
+        "column": 16
+       },
+       "end": {
+        "line": 4,
+        "column": 20
+       }
+      }
+     },
+     "A": {
+      "text": "type",
+      "range": {
+       "byteOffset": {
+        "start": 81,
+        "end": 85
+       },
+       "start": {
+        "line": 4,
+        "column": 2
+       },
+       "end": {
+        "line": 4,
+        "column": 6
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "one   = join(\"-\", [\"a\", var.size])",
+   "range": {
+    "byteOffset": {
+     "start": 141,
+     "end": 175
+    },
+    "start": {
+     "line": 9,
+     "column": 2
+    },
+    "end": {
+     "line": 9,
+     "column": 36
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  one   = join(\"-\", [\"a\", var.size])",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "one",
+      "range": {
+       "byteOffset": {
+        "start": 141,
+        "end": 144
+       },
+       "start": {
+        "line": 9,
+        "column": 2
+       },
+       "end": {
+        "line": 9,
+        "column": 5
+       }
+      }
+     },
+     "X": {
+      "text": "\"-\", [\"a\", var.size]",
+      "range": {
+       "byteOffset": {
+        "start": 154,
+        "end": 174
+       },
+       "start": {
+        "line": 9,
+        "column": 15
+       },
+       "end": {
+        "line": 9,
+        "column": 35
+       }
+      }
+     },
+     "F": {
+      "text": "join",
+      "range": {
+       "byteOffset": {
+        "start": 149,
+        "end": 153
+       },
+       "start": {
+        "line": 9,
+        "column": 10
+       },
+       "end": {
+        "line": 9,
+        "column": 14
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "first = split(\"/\", var.path)[0]",
+   "range": {
+    "byteOffset": {
+     "start": 178,
+     "end": 209
+    },
+    "start": {
+     "line": 10,
+     "column": 2
+    },
+    "end": {
+     "line": 10,
+     "column": 33
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  first = split(\"/\", var.path)[0]",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "F": {
+      "text": "split",
+      "range": {
+       "byteOffset": {
+        "start": 186,
+        "end": 191
+       },
+       "start": {
+        "line": 10,
+        "column": 10
+       },
+       "end": {
+        "line": 10,
+        "column": 15
+       }
+      }
+     },
+     "X": {
+      "text": "\"/\", var.path",
+      "range": {
+       "byteOffset": {
+        "start": 192,
+        "end": 205
+       },
+       "start": {
+        "line": 10,
+        "column": 16
+       },
+       "end": {
+        "line": 10,
+        "column": 29
+       }
+      }
+     },
+     "A": {
+      "text": "first",
+      "range": {
+       "byteOffset": {
+        "start": 178,
+        "end": 183
+       },
+       "start": {
+        "line": 10,
+        "column": 2
+       },
+       "end": {
+        "line": 10,
+        "column": 7
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "tags  = merge(var.tags, { env = \"prod\" }, )",
+   "range": {
+    "byteOffset": {
+     "start": 212,
+     "end": 255
+    },
+    "start": {
+     "line": 11,
+     "column": 2
+    },
+    "end": {
+     "line": 11,
+     "column": 45
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  tags  = merge(var.tags, { env = \"prod\" }, )",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "tags",
+      "range": {
+       "byteOffset": {
+        "start": 212,
+        "end": 216
+       },
+       "start": {
+        "line": 11,
+        "column": 2
+       },
+       "end": {
+        "line": 11,
+        "column": 6
+       }
+      }
+     },
+     "F": {
+      "text": "merge",
+      "range": {
+       "byteOffset": {
+        "start": 220,
+        "end": 225
+       },
+       "start": {
+        "line": 11,
+        "column": 10
+       },
+       "end": {
+        "line": 11,
+        "column": 15
+       }
+      }
+     },
+     "X": {
+      "text": "var.tags, { env = \"prod\" },",
+      "range": {
+       "byteOffset": {
+        "start": 226,
+        "end": 253
+       },
+       "start": {
+        "line": 11,
+        "column": 16
+       },
+       "end": {
+        "line": 11,
+        "column": 43
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "user_data     = base64encode(\"x\")",
+   "range": {
+    "byteOffset": {
+     "start": 465,
+     "end": 498
+    },
+    "start": {
+     "line": 21,
+     "column": 2
+    },
+    "end": {
+     "line": 21,
+     "column": 35
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  user_data     = base64encode(\"x\")",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "F": {
+      "text": "base64encode",
+      "range": {
+       "byteOffset": {
+        "start": 481,
+        "end": 493
+       },
+       "start": {
+        "line": 21,
+        "column": 18
+       },
+       "end": {
+        "line": 21,
+        "column": 30
+       }
+      }
+     },
+     "X": {
+      "text": "\"x\"",
+      "range": {
+       "byteOffset": {
+        "start": 494,
+        "end": 497
+       },
+       "start": {
+        "line": 21,
+        "column": 31
+       },
+       "end": {
+        "line": 21,
+        "column": 34
+       }
+      }
+     },
+     "A": {
+      "text": "user_data",
+      "range": {
+       "byteOffset": {
+        "start": 465,
+        "end": 474
+       },
+       "start": {
+        "line": 21,
+        "column": 2
+       },
+       "end": {
+        "line": 21,
+        "column": 11
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = $F($X, $Y)": [
+  {
+   "text": "one   = join(\"-\", [\"a\", var.size])",
+   "range": {
+    "byteOffset": {
+     "start": 141,
+     "end": 175
+    },
+    "start": {
+     "line": 9,
+     "column": 2
+    },
+    "end": {
+     "line": 9,
+     "column": 36
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  one   = join(\"-\", [\"a\", var.size])",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "X": {
+      "text": "\"-\"",
+      "range": {
+       "byteOffset": {
+        "start": 154,
+        "end": 157
+       },
+       "start": {
+        "line": 9,
+        "column": 15
+       },
+       "end": {
+        "line": 9,
+        "column": 18
+       }
+      }
+     },
+     "Y": {
+      "text": "[\"a\", var.size]",
+      "range": {
+       "byteOffset": {
+        "start": 159,
+        "end": 174
+       },
+       "start": {
+        "line": 9,
+        "column": 20
+       },
+       "end": {
+        "line": 9,
+        "column": 35
+       }
+      }
+     },
+     "A": {
+      "text": "one",
+      "range": {
+       "byteOffset": {
+        "start": 141,
+        "end": 144
+       },
+       "start": {
+        "line": 9,
+        "column": 2
+       },
+       "end": {
+        "line": 9,
+        "column": 5
+       }
+      }
+     },
+     "F": {
+      "text": "join",
+      "range": {
+       "byteOffset": {
+        "start": 149,
+        "end": 153
+       },
+       "start": {
+        "line": 9,
+        "column": 10
+       },
+       "end": {
+        "line": 9,
+        "column": 14
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "first = split(\"/\", var.path)[0]",
+   "range": {
+    "byteOffset": {
+     "start": 178,
+     "end": 209
+    },
+    "start": {
+     "line": 10,
+     "column": 2
+    },
+    "end": {
+     "line": 10,
+     "column": 33
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  first = split(\"/\", var.path)[0]",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "F": {
+      "text": "split",
+      "range": {
+       "byteOffset": {
+        "start": 186,
+        "end": 191
+       },
+       "start": {
+        "line": 10,
+        "column": 10
+       },
+       "end": {
+        "line": 10,
+        "column": 15
+       }
+      }
+     },
+     "Y": {
+      "text": "var.path",
+      "range": {
+       "byteOffset": {
+        "start": 197,
+        "end": 205
+       },
+       "start": {
+        "line": 10,
+        "column": 21
+       },
+       "end": {
+        "line": 10,
+        "column": 29
+       }
+      }
+     },
+     "X": {
+      "text": "\"/\"",
+      "range": {
+       "byteOffset": {
+        "start": 192,
+        "end": 195
+       },
+       "start": {
+        "line": 10,
+        "column": 16
+       },
+       "end": {
+        "line": 10,
+        "column": 19
+       }
+      }
+     },
+     "A": {
+      "text": "first",
+      "range": {
+       "byteOffset": {
+        "start": 178,
+        "end": 183
+       },
+       "start": {
+        "line": 10,
+        "column": 2
+       },
+       "end": {
+        "line": 10,
+        "column": 7
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "tags  = merge(var.tags, { env = \"prod\" }, )",
+   "range": {
+    "byteOffset": {
+     "start": 212,
+     "end": 255
+    },
+    "start": {
+     "line": 11,
+     "column": 2
+    },
+    "end": {
+     "line": 11,
+     "column": 45
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  tags  = merge(var.tags, { env = \"prod\" }, )",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "tags",
+      "range": {
+       "byteOffset": {
+        "start": 212,
+        "end": 216
+       },
+       "start": {
+        "line": 11,
+        "column": 2
+       },
+       "end": {
+        "line": 11,
+        "column": 6
+       }
+      }
+     },
+     "Y": {
+      "text": "{ env = \"prod\" }",
+      "range": {
+       "byteOffset": {
+        "start": 236,
+        "end": 252
+       },
+       "start": {
+        "line": 11,
+        "column": 26
+       },
+       "end": {
+        "line": 11,
+        "column": 42
+       }
+      }
+     },
+     "X": {
+      "text": "var.tags",
+      "range": {
+       "byteOffset": {
+        "start": 226,
+        "end": 234
+       },
+       "start": {
+        "line": 11,
+        "column": 16
+       },
+       "end": {
+        "line": 11,
+        "column": 24
+       }
+      }
+     },
+     "F": {
+      "text": "merge",
+      "range": {
+       "byteOffset": {
+        "start": 220,
+        "end": 225
+       },
+       "start": {
+        "line": 11,
+        "column": 10
+       },
+       "end": {
+        "line": 11,
+        "column": 15
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = $X \u0026\u0026 $Y": [],
+ "$A = $X == null ? $Y : $X": [],
+ "$A = $X.$Y.$Z": [
+  {
+   "text": "deep  = data.aws_region.current.name",
+   "range": {
+    "byteOffset": {
+     "start": 333,
+     "end": 369
+    },
+    "start": {
+     "line": 15,
+     "column": 2
+    },
+    "end": {
+     "line": 15,
+     "column": 38
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  deep  = data.aws_region.current.name",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "X": {
+      "text": "data",
+      "range": {
+       "byteOffset": {
+        "start": 341,
+        "end": 345
+       },
+       "start": {
+        "line": 15,
+        "column": 10
+       },
+       "end": {
+        "line": 15,
+        "column": 14
+       }
+      }
+     },
+     "A": {
+      "text": "deep",
+      "range": {
+       "byteOffset": {
+        "start": 333,
+        "end": 337
+       },
+       "start": {
+        "line": 15,
+        "column": 2
+       },
+       "end": {
+        "line": 15,
+        "column": 6
+       }
+      }
+     },
+     "Y": {
+      "text": "aws_region",
+      "range": {
+       "byteOffset": {
+        "start": 346,
+        "end": 356
+       },
+       "start": {
+        "line": 15,
+        "column": 15
+       },
+       "end": {
+        "line": 15,
+        "column": 25
+       }
+      }
+     },
+     "Z": {
+      "text": "current",
+      "range": {
+       "byteOffset": {
+        "start": 357,
+        "end": 364
+       },
+       "start": {
+        "line": 15,
+        "column": 26
+       },
+       "end": {
+        "line": 15,
+        "column": 33
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = $X.name": [],
+ "$A = 1": [],
+ "$A = [$$$X]": [
+  {
+   "text": "default     = []",
+   "range": {
+    "byteOffset": {
+     "start": 110,
+     "end": 126
+    },
+    "start": {
+     "line": 5,
+     "column": 2
+    },
+    "end": {
+     "line": 5,
+     "column": 18
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  default     = []",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "default",
+      "range": {
+       "byteOffset": {
+        "start": 110,
+        "end": 117
+       },
+       "start": {
+        "line": 5,
+        "column": 2
+       },
+       "end": {
+        "line": 5,
+        "column": 9
+       }
+      }
+     }
+    },
+    "multi": {
+     "X": []
+    },
+    "transformed": {}
+   }
+  },
+  {
+   "text": "many  = [1, 2, 3]",
+   "range": {
+    "byteOffset": {
+     "start": 300,
+     "end": 317
+    },
+    "start": {
+     "line": 13,
+     "column": 2
+    },
+    "end": {
+     "line": 13,
+     "column": 19
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  many  = [1, 2, 3]",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "many",
+      "range": {
+       "byteOffset": {
+        "start": 300,
+        "end": 304
+       },
+       "start": {
+        "line": 13,
+        "column": 2
+       },
+       "end": {
+        "line": 13,
+        "column": 6
+       }
+      }
+     }
+    },
+    "multi": {
+     "X": [
+      {
+       "text": "1",
+       "range": {
+        "byteOffset": {
+         "start": 309,
+         "end": 310
+        },
+        "start": {
+         "line": 13,
+         "column": 11
+        },
+        "end": {
+         "line": 13,
+         "column": 12
+        }
+       }
+      },
+      {
+       "text": ",",
+       "range": {
+        "byteOffset": {
+         "start": 310,
+         "end": 311
+        },
+        "start": {
+         "line": 13,
+         "column": 12
+        },
+        "end": {
+         "line": 13,
+         "column": 13
+        }
+       }
+      },
+      {
+       "text": "2",
+       "range": {
+        "byteOffset": {
+         "start": 312,
+         "end": 313
+        },
+        "start": {
+         "line": 13,
+         "column": 14
+        },
+        "end": {
+         "line": 13,
+         "column": 15
+        }
+       }
+      },
+      {
+       "text": ",",
+       "range": {
+        "byteOffset": {
+         "start": 313,
+         "end": 314
+        },
+        "start": {
+         "line": 13,
+         "column": 15
+        },
+        "end": {
+         "line": 13,
+         "column": 16
+        }
+       }
+      },
+      {
+       "text": "3",
+       "range": {
+        "byteOffset": {
+         "start": 315,
+         "end": 316
+        },
+        "start": {
+         "line": 13,
+         "column": 17
+        },
+        "end": {
+         "line": 13,
+         "column": 18
+        }
+       }
+      }
+     ]
+    },
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = [$X]": [],
+ "$A = []": [
+  {
+   "text": "default     = []",
+   "range": {
+    "byteOffset": {
+     "start": 110,
+     "end": 126
+    },
+    "start": {
+     "line": 5,
+     "column": 2
+    },
+    "end": {
+     "line": 5,
+     "column": 18
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  default     = []",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "default",
+      "range": {
+       "byteOffset": {
+        "start": 110,
+        "end": 117
+       },
+       "start": {
+        "line": 5,
+        "column": 2
+       },
+       "end": {
+        "line": 5,
+        "column": 9
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = each.value.$X": [],
+ "$A = lookup($$$ARGS)": [],
+ "$A = merge($X)": [
+  {
+   "text": "tags  = merge(var.tags, { env = \"prod\" }, )",
+   "range": {
+    "byteOffset": {
+     "start": 212,
+     "end": 255
+    },
+    "start": {
+     "line": 11,
+     "column": 2
+    },
+    "end": {
+     "line": 11,
+     "column": 45
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  tags  = merge(var.tags, { env = \"prod\" }, )",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "X": {
+      "text": "var.tags, { env = \"prod\" },",
+      "range": {
+       "byteOffset": {
+        "start": 226,
+        "end": 253
+       },
+       "start": {
+        "line": 11,
+        "column": 16
+       },
+       "end": {
+        "line": 11,
+        "column": 43
+       }
+      }
+     },
+     "A": {
+      "text": "tags",
+      "range": {
+       "byteOffset": {
+        "start": 212,
+        "end": 216
+       },
+       "start": {
+        "line": 11,
+        "column": 2
+       },
+       "end": {
+        "line": 11,
+        "column": 6
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = null": [],
+ "$A = split(\"/\", $P)": [
+  {
+   "text": "first = split(\"/\", var.path)[0]",
+   "range": {
+    "byteOffset": {
+     "start": 178,
+     "end": 209
+    },
+    "start": {
+     "line": 10,
+     "column": 2
+    },
+    "end": {
+     "line": 10,
+     "column": 33
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  first = split(\"/\", var.path)[0]",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "first",
+      "range": {
+       "byteOffset": {
+        "start": 178,
+        "end": 183
+       },
+       "start": {
+        "line": 10,
+        "column": 2
+       },
+       "end": {
+        "line": 10,
+        "column": 7
+       }
+      }
+     },
+     "P": {
+      "text": "var.path",
+      "range": {
+       "byteOffset": {
+        "start": 197,
+        "end": 205
+       },
+       "start": {
+        "line": 10,
+        "column": 21
+       },
+       "end": {
+        "line": 10,
+        "column": 29
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$A = true": [],
+ "$A = try($X, $Y)": [],
+ "$A = {}": [
+  {
+   "text": "none  = {}",
+   "range": {
+    "byteOffset": {
+     "start": 320,
+     "end": 330
+    },
+    "start": {
+     "line": 14,
+     "column": 2
+    },
+    "end": {
+     "line": 14,
+     "column": 12
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  none  = {}",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "A": {
+      "text": "none",
+      "range": {
+       "byteOffset": {
+        "start": 320,
+        "end": 324
+       },
+       "start": {
+        "line": 14,
+        "column": 2
+       },
+       "end": {
+        "line": 14,
+        "column": 6
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$K = local.$V": [],
+ "$K = var.$V": [
+  {
+   "text": "size   = var.size",
+   "range": {
+    "byteOffset": {
+     "start": 638,
+     "end": 655
+    },
+    "start": {
+     "line": 33,
+     "column": 2
+    },
+    "end": {
+     "line": 33,
+     "column": 19
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  size   = var.size",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "K": {
+      "text": "size",
+      "range": {
+       "byteOffset": {
+        "start": 638,
+        "end": 642
+       },
+       "start": {
+        "line": 33,
+        "column": 2
+       },
+       "end": {
+        "line": 33,
+        "column": 6
+       }
+      }
+     },
+     "V": {
+      "text": "size",
+      "range": {
+       "byteOffset": {
+        "start": 651,
+        "end": 655
+       },
+       "start": {
+        "line": 33,
+        "column": 15
+       },
+       "end": {
+        "line": 33,
+        "column": 19
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "$K = var.name": [],
+ "content { $A = $B }": [],
+ "count = $C": [
+  {
+   "text": "count         = 2",
+   "range": {
+    "byteOffset": {
+     "start": 407,
+     "end": 424
+    },
+    "start": {
+     "line": 19,
+     "column": 2
+    },
+    "end": {
+     "line": 19,
+     "column": 19
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  count         = 2",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "C": {
+      "text": "2",
+      "range": {
+       "byteOffset": {
+        "start": 423,
+        "end": 424
+       },
+       "start": {
+        "line": 19,
+        "column": 18
+       },
+       "end": {
+        "line": 19,
+        "column": 19
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "count = $C ? 1 : 0": [],
+ "description = $D": [
+  {
+   "text": "description = \"Names.\"",
+   "range": {
+    "byteOffset": {
+     "start": 56,
+     "end": 78
+    },
+    "start": {
+     "line": 3,
+     "column": 2
+    },
+    "end": {
+     "line": 3,
+     "column": 24
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  description = \"Names.\"",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "D": {
+      "text": "\"Names.\"",
+      "range": {
+       "byteOffset": {
+        "start": 70,
+        "end": 78
+       },
+       "start": {
+        "line": 3,
+        "column": 16
+       },
+       "end": {
+        "line": 3,
+        "column": 24
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "for_each = $F": [],
+ "name = $N": [],
+ "resource \"aws_instance\" \"web\"": [
+  {
+   "text": "resource \"aws_instance\" \"web\" {\n  count         = 2\n  instance_type = \"t3.micro\" # Small.\n  user_data     = base64encode(\"x\")\n\n  root_block_device {\n    encrypted   = false\n    volume_size = 10\n  }\n}",
+   "range": {
+    "byteOffset": {
+     "start": 373,
+     "end": 572
+    },
+    "start": {
+     "line": 18,
+     "column": 0
+    },
+    "end": {
+     "line": 27,
+     "column": 1
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "resource \"aws_instance\" \"web\" {\n  count         = 2\n  instance_type = \"t3.micro\" # Small.\n  user_data     = base64encode(\"x\")\n\n  root_block_device {\n    encrypted   = false\n    volume_size = 10\n  }\n}",
+   "charCount": {
+    "leading": 0,
+    "trailing": 0
+   },
+   "language": "Hcl"
+  }
+ ],
+ "resource $T $N { count = $C }": [
+  {
+   "text": "resource \"aws_instance\" \"web\" {\n  count         = 2\n  instance_type = \"t3.micro\" # Small.\n  user_data     = base64encode(\"x\")\n\n  root_block_device {\n    encrypted   = false\n    volume_size = 10\n  }\n}",
+   "range": {
+    "byteOffset": {
+     "start": 373,
+     "end": 572
+    },
+    "start": {
+     "line": 18,
+     "column": 0
+    },
+    "end": {
+     "line": 27,
+     "column": 1
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "resource \"aws_instance\" \"web\" {\n  count         = 2\n  instance_type = \"t3.micro\" # Small.\n  user_data     = base64encode(\"x\")\n\n  root_block_device {\n    encrypted   = false\n    volume_size = 10\n  }\n}",
+   "charCount": {
+    "leading": 0,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "N": {
+      "text": "\"web\"",
+      "range": {
+       "byteOffset": {
+        "start": 397,
+        "end": 402
+       },
+       "start": {
+        "line": 18,
+        "column": 24
+       },
+       "end": {
+        "line": 18,
+        "column": 29
+       }
+      }
+     },
+     "T": {
+      "text": "\"aws_instance\"",
+      "range": {
+       "byteOffset": {
+        "start": 382,
+        "end": 396
+       },
+       "start": {
+        "line": 18,
+        "column": 9
+       },
+       "end": {
+        "line": 18,
+        "column": 23
+       }
+      }
+     },
+     "C": {
+      "text": "2",
+      "range": {
+       "byteOffset": {
+        "start": 423,
+        "end": 424
+       },
+       "start": {
+        "line": 19,
+        "column": 18
+       },
+       "end": {
+        "line": 19,
+        "column": 19
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "resource $T $N {}": [
+  {
+   "text": "resource \"aws_eip\" \"ip\" {}",
+   "range": {
+    "byteOffset": {
+     "start": 574,
+     "end": 600
+    },
+    "start": {
+     "line": 29,
+     "column": 0
+    },
+    "end": {
+     "line": 29,
+     "column": 26
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "resource \"aws_eip\" \"ip\" {}",
+   "charCount": {
+    "leading": 0,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "T": {
+      "text": "\"aws_eip\"",
+      "range": {
+       "byteOffset": {
+        "start": 583,
+        "end": 592
+       },
+       "start": {
+        "line": 29,
+        "column": 9
+       },
+       "end": {
+        "line": 29,
+        "column": 18
+       }
+      }
+     },
+     "N": {
+      "text": "\"ip\"",
+      "range": {
+       "byteOffset": {
+        "start": 593,
+        "end": 597
+       },
+       "start": {
+        "line": 29,
+        "column": 19
+       },
+       "end": {
+        "line": 29,
+        "column": 23
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "source = $S": [
+  {
+   "text": "source = \"./app\"",
+   "range": {
+    "byteOffset": {
+     "start": 619,
+     "end": 635
+    },
+    "start": {
+     "line": 32,
+     "column": 2
+    },
+    "end": {
+     "line": 32,
+     "column": 18
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  source = \"./app\"",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "S": {
+      "text": "\"./app\"",
+      "range": {
+       "byteOffset": {
+        "start": 628,
+        "end": 635
+       },
+       "start": {
+        "line": 32,
+        "column": 11
+       },
+       "end": {
+        "line": 32,
+        "column": 18
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "type = $T": [
+  {
+   "text": "type = number",
+   "range": {
+    "byteOffset": {
+     "start": 18,
+     "end": 31
+    },
+    "start": {
+     "line": 0,
+     "column": 18
+    },
+    "end": {
+     "line": 0,
+     "column": 31
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "variable \"size\" { type = number }",
+   "charCount": {
+    "leading": 18,
+    "trailing": 2
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "T": {
+      "text": "number",
+      "range": {
+       "byteOffset": {
+        "start": 25,
+        "end": 31
+       },
+       "start": {
+        "line": 0,
+        "column": 25
+       },
+       "end": {
+        "line": 0,
+        "column": 31
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  },
+  {
+   "text": "type        = list(string)",
+   "range": {
+    "byteOffset": {
+     "start": 81,
+     "end": 107
+    },
+    "start": {
+     "line": 4,
+     "column": 2
+    },
+    "end": {
+     "line": 4,
+     "column": 28
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "  type        = list(string)",
+   "charCount": {
+    "leading": 2,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "T": {
+      "text": "list(string)",
+      "range": {
+       "byteOffset": {
+        "start": 95,
+        "end": 107
+       },
+       "start": {
+        "line": 4,
+        "column": 16
+       },
+       "end": {
+        "line": 4,
+        "column": 28
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ],
+ "type = string": [],
+ "variable $N { type = $T }": [
+  {
+   "text": "variable \"size\" { type = number }",
+   "range": {
+    "byteOffset": {
+     "start": 0,
+     "end": 33
+    },
+    "start": {
+     "line": 0,
+     "column": 0
+    },
+    "end": {
+     "line": 0,
+     "column": 33
+    }
+   },
+   "file": "testdata/sample.tf",
+   "lines": "variable \"size\" { type = number }",
+   "charCount": {
+    "leading": 0,
+    "trailing": 0
+   },
+   "language": "Hcl",
+   "metaVariables": {
+    "single": {
+     "T": {
+      "text": "number",
+      "range": {
+       "byteOffset": {
+        "start": 25,
+        "end": 31
+       },
+       "start": {
+        "line": 0,
+        "column": 25
+       },
+       "end": {
+        "line": 0,
+        "column": 31
+       }
+      }
+     },
+     "N": {
+      "text": "\"size\"",
+      "range": {
+       "byteOffset": {
+        "start": 9,
+        "end": 15
+       },
+       "start": {
+        "line": 0,
+        "column": 9
+       },
+       "end": {
+        "line": 0,
+        "column": 15
+       }
+      }
+     }
+    },
+    "multi": {},
+    "transformed": {}
+   }
+  }
+ ]
+}

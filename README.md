@@ -46,8 +46,8 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
 | `affected [DIR] --base REV` | List the root modules that changes can affect |
 | `repository [DIR]` | Check root modules against each other: shared state and remote state outputs |
-| `query 'SELECTOR' [DIR]` | Find declarations with position, docs and references, using [esquery-like selectors](docs/query.md) |
-| `rename 'SELECTOR' NEW [DIR]`, `move OLD NEW [DIR]` | Rename a symbol or a path everywhere; apply with `--write` |
+| `query -p PATTERN [DIR]` | Find and rewrite code with [ast-grep patterns](docs/query.md), or find declarations with selectors: position, docs and references |
+| `rename`, `delete`, `move OLD NEW` | Change declarations and paths together with everything that refers to them; apply with `-U` |
 | `docs [ID]`, `docs search QUERY` | Browse and search the documentation offline |
 | `lsp` | Start the language server over standard input/output |
 
