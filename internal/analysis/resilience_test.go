@@ -28,7 +28,7 @@ output "independent" { value = var.absent }
 	for _, d := range check(t, o).Diagnostics {
 		found[d.Code] = d.Severity
 	}
-	if found["TFCK_LIMIT"] != "deferred" || found["TFCK_MODULE"] != "deferred" || found["TFCK_REFERENCE"] != "error" {
+	if found["TFCK_LIMIT"] != "deferred" || found["TFCK_MODULE"] != "error" || found["TFCK_REFERENCE"] != "error" {
 		t.Fatal(found)
 	}
 }

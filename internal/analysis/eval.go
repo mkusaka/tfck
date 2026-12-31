@@ -186,6 +186,7 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	}
 	m.checkObjectKeys(e, ctx)
 	v, ds := m.value(e, ctx, vars, 0, true)
+	m.checkObjectReferences(e, vars)
 	if !ds.HasErrors() {
 		m.checkBuiltins(m.syntaxOf(e).variables, vars)
 	}

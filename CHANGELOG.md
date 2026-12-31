@@ -42,6 +42,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Change the selected code with `--fix`, `--rewrite`, `--rename`, `--delete` and `--move`, in all modules at once. `--dry-run` shows the changes instead.
 - Check a module together with the roots that call it.
 - Find failures that an unknown input hides from `terraform validate`: `format` with too few values, invalid patterns in `replace`, validations that are no bool, optional attributes used where null fails, and settings that only some environments have.
+- Check instance keys, attributes and function calls in branches that Terraform does not evaluate, references of destroy-time provisioners, `self`, missing module directories, and variable files with syntax errors or misspelled names.
 - Find unused inputs, outputs and modules across a repository (`TFCK_UNUSED`), also inputs that are only passed on to modules that do not use them.
 - In the editor, follow and rename module arguments and outputs across modules, update sources when files move, add `moved` blocks to renames, and offer formatting, workspace symbols, highlights, links and signature help.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.

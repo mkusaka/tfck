@@ -627,18 +627,31 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 		track = &sources
 	}
 	nested := m.nested(config, scope, vals, track, 1, resource)
-	if b.Type == "resource" {
-		m.checkProvisioners(b.Body, scope)
-	}
 	conditions := m.conditions
 	if m.validating {
 		conditions = m.validateConditions
 	}
 	for _, l := range m.blocksOf(b.Body, "lifecycle") {
 		conditions(l.Body, "precondition", scope)
-		post := maps.Clone(scope)
-		post["self"] = cty.DynamicVal
-		conditions(l.Body, "postcondition", post)
+	}
+	// The object itself is known once its arguments are.
+	result := cty.DynamicVal
+	defer func() {
+		self := iteratorScope(scope, "self", result)
+		if b.Type == "resource" {
+			m.checkProvisioners(b.Body, self)
+		}
+		for _, l := range m.blocksOf(b.Body, "lifecycle") {
+			conditions(l.Body, "postcondition", self)
+		}
+	}()
+	if native, ok := config.(*hclsyntax.Body); ok {
+		for _, inner := range native.Blocks {
+			// Of an argument with a type, the provider's schema says so.
+			if m.Provider.PlainAttribute(resource, inner.Type) && m.Provider.FieldType(resource, inner.Type) == cty.DynamicPseudoType {
+				m.addDetails(provider.Details{Expected: inner.Type + " = {...}"}, "TFCK_BLOCK", "error", inner.Type+" is an argument, not a block", inner.DefRange())
+			}
+		}
 	}
 	var diagnostics []provider.Diagnostic
 	if address != "" {
@@ -656,7 +669,6 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 		}
 	}
 	m.addProviderDiagnostics(resource, providerSource{header: b.DefRange, body: config, attrs: attrs, scope: scope}, t.IsObjectType(), sources, diagnostics)
-	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
@@ -665,6 +677,10 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 				vals[k] = cty.UnknownVal(typ)
 			}
 			vals[k] = m.Provider.MarkSensitive(resource, k, vals[k])
+		}
+		if input, ok := attrs["input"]; ok && input != nil && b.Type == "resource" && b.Labels[0] == "terraform_data" {
+			raw, inputMarks := vals["input"].UnmarkDeep() // The one provider that Terraform contains.
+			vals["output"] = cty.UnknownVal(raw.Type()).WithMarks(inputMarks)
 		}
 		result = cty.ObjectVal(vals)
 	} else {

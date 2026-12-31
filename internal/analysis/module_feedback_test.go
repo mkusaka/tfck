@@ -121,7 +121,7 @@ module "missing" {
 output "result" { value = module.missing }
 `)
 		r := check(t, o)
-		if r.Errors != 0 || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_MODULE" {
+		if r.Errors != 1 || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_MODULE" {
 			t.Fatalf("%s: %+v", meta, r.Diagnostics)
 		}
 	}

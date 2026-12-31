@@ -77,6 +77,19 @@ A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
+## References and calls
+
+These checks need no values, so they also cover branches that are not taken, loops over nothing, and `try` and `can`.
+
+- A reference to a resource or data source with `count` or `for_each` needs an instance key, and one without them has none. Both are **TFCK_REFERENCE** errors, as is a bare word such as `tcp` where a string was meant.
+- An attribute that the schema of a resource lacks is a **TFCK_EXPRESSION** error. Terraform rejects it even inside `try`.
+- A function that does not exist, or with the wrong number of arguments, is a **TFCK_EXPRESSION** warning where Terraform would not evaluate it: `try(uper(var.name), "")` always returns the fallback.
+- A destroy-time provisioner can only refer to `self`, `count.index` and `each.key` (**TFCK_PROVISIONER**).
+- `self` in postconditions and provisioners has the attributes of the resource, and the values of its arguments.
+- A local module whose directory does not exist is a **TFCK_MODULE** error.
+- Every variable file in the root is parsed. A name that is not declared, but resembles a variable that the file does not set, is a **TFCK_REFERENCE** warning, since Terraform ignores it.
+- A type such as `aaws_instance`, whose prefix is one letter away from a provider with that type, is a **TFCK-V013** error.
+
 ## Unused code
 
 **TFCK_UNUSED** has the level `info`, so `tfck --level info` shows it. It looks at every module and caller in the repository:
@@ -258,7 +271,7 @@ Neither fact is in a provider's schema. `tfck init DIR --provider-source --base 
 
 ## Limits from provider source
 
-The same step, `tfck init DIR --provider-source`, records what the source says about values, which the schema leaves out: `StringInSlice`, `IntBetween`, `IntAtLeast`, `IntAtMost`, `IntInSlice`, `StringLenBetween`, `StringMatch` and port numbers, also in nested blocks and through one-line helpers of the provider, and `ConflictsWith`, `ExactlyOneOf`, `AtLeastOneOf` and `RequiredWith` between top-level arguments. From then on every run uses them without starting the provider:
+The same step, `tfck init DIR --provider-source`, records what the source says about values of resources and data sources, which the schema leaves out: `StringInSlice`, `IntBetween`, `IntAtLeast`, `IntAtMost`, `IntInSlice`, `StringLenBetween`, `StringMatch` and port numbers, also in nested blocks and through one-line helpers of the provider, and `ConflictsWith`, `ExactlyOneOf`, `AtLeastOneOf` and `RequiredWith` between top-level arguments. From then on every run uses them without starting the provider:
 
 - a known value or combination that the provider rejects is an error, **TFCK-V007**;
 - a value that some input leads to is a **TFCK_VALUE** warning, and a validation that permits too much a **TFCK_RANGE** or **TFCK_ENUM** warning.

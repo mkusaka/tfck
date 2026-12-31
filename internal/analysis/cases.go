@@ -123,6 +123,45 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 	return out[:min(len(out), maxAssumptions)]
 }
 
+// checkVariableFiles reports files that Terraform cannot read, and names that
+// are probably misspelled. Terraform ignores a name that is not declared, at
+// most with a warning.
+func (m *module) checkVariableFiles() {
+	var declared []string
+	for key := range m.items {
+		if name, ok := strings.CutPrefix(key, "var."); ok {
+			declared = append(declared, name)
+		}
+	}
+	m.ownFiles(func(dir string, _ int, entry os.DirEntry) {
+		name := filepath.ToSlash(filepath.Join(dir, entry.Name()))
+		if !strings.HasSuffix(name, ".tfvars") && !strings.HasSuffix(name, ".tfvars.json") || m.sources[name] != nil {
+			return
+		}
+		src, err := m.source(name)
+		if err != nil {
+			return
+		}
+		f := m.parse(name, src).file
+		if f == nil || f.Body == nil {
+			return
+		}
+		attrs, ds := f.Body.JustAttributes()
+		m.diags(ds)
+		for _, key := range sorted(attrs) {
+			a := attrs[key]
+			_, ds := a.Expr.Value(nil)
+			m.diags(ds)
+			if m.items["var."+key] != nil {
+				continue
+			}
+			if match := closestName(key, declared); match != "" && attrs[match] == nil {
+				m.addDetails(provider.Details{Suggestion: match}, "TFCK_REFERENCE", "warning", "No variable "+key+" is declared, so Terraform ignores this value", a.NameRange)
+			}
+		}
+	})
+}
+
 func (m *module) withVariableFile(a assumption, name string) (assumption, bool) {
 	src, err := m.source(name)
 	if err != nil {
@@ -226,6 +265,7 @@ func (m *module) stateBlocksOf(kind string) hcl.Blocks {
 // checkAssumptions analyzes the module once per assumption and adds the errors
 // that the general analysis cannot decide.
 func (m *module) checkAssumptions() {
+	m.checkVariableFiles()
 	cases := m.assumptions()
 	if len(cases) == 0 {
 		return
@@ -288,6 +328,11 @@ func (m *module) checkAssumptions() {
 				}
 				if d.Severity != "error" || strings.HasPrefix(d.Code, "TFCK-V") && valued[line{d.Range.File, d.Range.Line}] {
 					continue // TFCK_VALUE points to the value itself.
+				}
+				if strings.Contains(d.Message, "unknown function") || strings.HasSuffix(d.Message, "function arguments") {
+					if m.misused[fmt.Sprint(d.Range.File, ":", d.Range.Line)] {
+						continue
+					}
 				}
 				// A failed condition is a message from the author to the caller.
 				// An instance that may not exist can depend on the same assumption.

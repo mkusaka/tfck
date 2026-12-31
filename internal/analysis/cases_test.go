@@ -93,7 +93,11 @@ output "port" { value = local.ports[var.env] }
 					got = append(got, d.Range.File+":"+strings.TrimSpace(strings.Join([]string{itoa(d.Range.Line), d.Message}, " ")))
 				}
 			}
-			if r.Errors != 0 || !slices.Equal(got, tc.want) {
+			broken := 0
+			if tc.files["broken.tfvars"] != "" {
+				broken = 1
+			}
+			if r.Errors != broken || !slices.Equal(got, tc.want) {
 				t.Fatalf("got %q\nwant %q", got, tc.want)
 			}
 		})

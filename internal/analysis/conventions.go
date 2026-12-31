@@ -1,9 +1,11 @@
 package analysis
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 
+	"github.com/agext/levenshtein"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfaddr "github.com/hashicorp/terraform-registry-address"
@@ -18,7 +20,38 @@ func (m *module) missingType(b *hcl.Block, resource string) bool {
 		details.Actual = b.Labels[0]
 		m.addDetails(details, "TFCK-V013", "error", "The provider has no such "+map[string]string{"resource": "resource type", "data": "data source", "ephemeral": "ephemeral resource type", "action": "action type"}[b.Type], b.LabelRanges[0])
 	}
-	return missing
+	return missing || m.misspelledProvider(b)
+}
+
+// misspelledProvider handles a type such as aaws_instance, whose prefix names
+// a provider that nothing else mentions. Terraform would look for it in the
+// registry. The type has to exist in a provider with a name one letter away.
+func (m *module) misspelledProvider(b *hcl.Block) bool {
+	name := b.Labels[0]
+	local, rest, ok := strings.Cut(name, "_")
+	if !ok || m.attributesOf(b.Body)["provider"] != nil {
+		return false
+	}
+	prefix := ""
+	if b.Type != "resource" {
+		prefix = b.Type + "."
+	}
+	known := map[string]string{}
+	for _, config := range m.providerConfigs {
+		known[config.Labels[0]] = m.localProviderAddress(config.Labels[0])
+	}
+	maps.Copy(known, m.requiredProviders)
+	if known[local] != "" {
+		return false
+	}
+	for _, other := range sorted(known) {
+		right := other + "_" + rest
+		if levenshtein.Distance(local, other, nil) == 1 && m.Provider.Type(provider.ResourceKey(known[other], prefix+right)).IsObjectType() {
+			m.addDetails(provider.Details{Actual: name, Suggestion: right}, "TFCK-V013", "error", "There is no provider "+local+" here, and "+other+" has this type", b.LabelRanges[0])
+			return true
+		}
+	}
+	return false
 }
 
 // checkConventions reports valid configuration that makes a plan harder to

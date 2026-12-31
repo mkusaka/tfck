@@ -138,7 +138,7 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 			file.imports[alias] = target
 		}
 		for _, m := range quotedType.FindAllSubmatch(text, -1) {
-			if arguments[string(m[1])] != nil {
+			if arguments[string(m[1])] != nil || arguments["data."+string(m[1])] != nil {
 				file.mentions[string(m[1])] = true
 			}
 		}
@@ -480,6 +480,8 @@ func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit, depth 
 // service often look alike, so a file that names the type comes first, and
 // candidates of equal rank must agree.
 func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
+	typ, data := strings.CutPrefix(typ, "data.")
+	names = slices.Sorted(slices.Values(names)) // The first of a group reports it.
 	arguments := make(map[string]bool, len(names))
 	for _, name := range names {
 		arguments[name] = true
@@ -498,6 +500,11 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 			continue
 		}
 		for _, c := range p.candidates {
+			// The schema of a data source is often derived from a resource, and
+			// then only its own file says so.
+			if file := path.Base(c.file.name); data && !c.file.mentions[typ] && file != "data_source_"+typ+".go" && file != "data_source_"+short+".go" {
+				continue
+			}
 			shared := 0
 			for name := range c.fields {
 				if arguments[name] {
@@ -507,7 +514,7 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 			overlap := float64(shared) / float64(len(arguments)+len(c.fields)-shared)
 			base := path.Base(c.file.name)
 			named := c.file.mentions[typ] || strings.Contains(c.file.name, short)
-			if overlap < 0.5 || unnamed && (overlap < 0.9 || !strings.Contains(base, short)) || !named && overlap < 0.75 || strings.Contains(c.file.name, "migrat") || strings.Contains(base, "data_source") {
+			if overlap < 0.5 || unnamed && (overlap < 0.9 || !strings.Contains(base, short)) || !named && overlap < 0.75 || strings.Contains(c.file.name, "migrat") || strings.Contains(base, "data_source") != data {
 				continue
 			}
 			score := overlap
@@ -570,6 +577,9 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 				out.Limits = nil
 			}
 		}
+	}
+	if data {
+		out.Replace, out.Defaults = nil, nil // Nothing is planned for it.
 	}
 	slices.Sort(out.Replace)
 	return out

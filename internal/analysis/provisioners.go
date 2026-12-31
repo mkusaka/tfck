@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -51,10 +52,7 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 			base = b
 		}
 	}
-	var inner bindings
-	if scope != nil {
-		inner = iteratorScope(scope, "self", cty.DynamicVal)
-	}
+	inner := scope
 	for _, b := range content.Blocks {
 		if b.Type != "provisioner" {
 			continue
@@ -66,6 +64,12 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 			continue
 		}
 		meta, rest := m.configBody(b.Body, &provisionerMetaSchema)
+		if when := meta.Attributes["when"]; when != nil && keywordOf(when.Expr) == "destroy" {
+			m.checkDestroyReferences(b.Body)
+			if base != nil {
+				m.checkDestroyReferences(base.Body)
+			}
+		}
 		var local *hcl.Block
 		for _, block := range meta.Blocks {
 			if block.Type == "connection" {
@@ -113,6 +117,42 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 	if base != nil && inner != nil {
 		m.checkNestedBody(base.Body, inner)
 	}
+}
+
+// keywordOf also accepts the quoted form of older versions.
+func keywordOf(e hcl.Expression) string {
+	if word := hcl.ExprAsKeyword(e); word != "" {
+		return word
+	}
+	if v, ds := e.Value(nil); !ds.HasErrors() && v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
+		return v.AsString()
+	}
+	return ""
+}
+
+// checkDestroyReferences allows what is known without the configuration of
+// other objects, since the resource can already be gone from it.
+func (m *module) checkDestroyReferences(body hcl.Body) {
+	native, ok := body.(*hclsyntax.Body)
+	if !ok {
+		return
+	}
+	_ = hclsyntax.VisitAll(native, func(n hclsyntax.Node) hcl.Diagnostics {
+		a, ok := n.(*hclsyntax.Attribute)
+		if !ok {
+			return nil
+		}
+		for _, tr := range a.Expr.Variables() {
+			switch root := tr.RootName(); {
+			case root == "destroy" || root == "self" || root == "path" || root == "terraform" || root == "count":
+			case root == "each" && len(tr) > 1 && traversalName(tr[1]) == "key":
+			case a.Name == "when" || a.Name == "on_failure":
+			default:
+				m.addDetails(provider.Details{Expected: "self, count.index or each.key"}, "TFCK_PROVISIONER", "error", "A destroy-time provisioner cannot refer to other objects", tr.SourceRange())
+			}
+		}
+		return nil
+	})
 }
 
 func (m *module) checkBlockArgs(attrs hcl.Attributes, fields map[string]cty.Type, required, code string, r hcl.Range, scope bindings) bindings {
