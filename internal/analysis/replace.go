@@ -17,7 +17,7 @@ import (
 // apply by destroying the object and creating another. Both revisions are
 // evaluated in sessions of their own, so nothing found there is reported twice.
 func (m *module) compareReplacements(base string) {
-	if len(m.Replacing) == 0 {
+	if len(m.Source.Types) == 0 {
 		return
 	}
 	type finding struct {
@@ -34,7 +34,7 @@ func (m *module) compareReplacements(base string) {
 			if before[address] == nil || m.ctx.Err() != nil {
 				continue
 			}
-			for name, c := range replacedBy(before[address], after[address], m.Replacing, m.Provider) {
+			for name, c := range replacedBy(before[address], after[address], m.Source, m.Provider) {
 				key := [2]string{address, name}
 				f := found[key]
 				if f == nil {
@@ -51,7 +51,9 @@ func (m *module) compareReplacements(base string) {
 		}
 	}
 	old, now := m.revision(base), m.revision(m.rootDir)
-	compare("", old.resources(nil), now.resources(nil))
+	before, after := old.resources(nil), now.resources(nil)
+	compare("", before, after)
+	m.compareDefaults(before, after)
 	environments := map[string]*assumption{}
 	for _, a := range old.environments() {
 		environments[a.label] = &a
@@ -146,7 +148,7 @@ type replacement struct {
 	at      hcl.Range
 }
 
-func replacedBy(old, now *objectEntry, replacing map[string][]string, schemas *provider.Registry) map[string]replacement {
+func replacedBy(old, now *objectEntry, facts provider.SourceFacts, schemas *provider.Registry) map[string]replacement {
 	if old.kind != now.kind {
 		return nil
 	}
@@ -156,7 +158,7 @@ func replacedBy(old, now *objectEntry, replacing map[string][]string, schemas *p
 		return nil
 	}
 	out := map[string]replacement{}
-	for _, name := range replacing[resource] {
+	for _, name := range facts.Types[resource].Replace {
 		a := is[name]
 		if a == nil || ignoresChanges(now.owner, now.block, name) {
 			continue
@@ -261,4 +263,57 @@ func templateText(m *module, e hcl.Expression) (out templateParts, ok bool) {
 		out.literals += "\x01"
 	}
 	return out, true
+}
+
+// compareDefaults reports arguments that are left out and whose default in the
+// provider changes with its locked version. The configuration stays the same,
+// but the next plan does not.
+func (m *module) compareDefaults(before, after map[string]*objectEntry) {
+	modules := map[string]bool{"": true}
+	for address := range before {
+		modules[moduleOf(address)] = true
+	}
+	for _, address := range sorted(after) {
+		e := after[address]
+		if before[address] == nil && modules[moduleOf(address)] {
+			continue // The resource is new. An unknown module may be installed only now.
+		}
+		attrs := e.owner.attributesOf(e.block.Body)
+		resource := e.owner.resourceSchema(e.block, attrs)
+		source := resource[:strings.LastIndexByte(resource, '/')]
+		was, is := m.BaseSource.Versions[source], m.Source.Versions[source]
+		if was == "" || is == "" || was == is {
+			continue
+		}
+		old, now := m.BaseSource.Types[resource], m.Source.Types[resource]
+		for _, name := range sorted(now.Defaults) {
+			value, known := old.Defaults[name]
+			if !known || value == "" || now.Defaults[name] == "" || value == now.Defaults[name] || ignoresChanges(e.owner, e.block, name) {
+				continue // Without a default the service chooses, in either version.
+			}
+			if a := attrs[name]; a != nil {
+				if v := e.owner.valueForMarks(a.Expr, bindings{"each": cty.DynamicVal, "count": cty.DynamicVal}); !v.IsNull() || v.IsMarked() {
+					continue
+				}
+			}
+			effect := "updates"
+			if slices.Contains(now.Replace, name) {
+				effect = "replaces"
+			}
+			at := e.block.DefRange
+			if call, _, installed := strings.Cut(strings.TrimPrefix(address, "module."), "."); installed && strings.HasPrefix(address, "module.") && inInstalledModule(at.Filename) {
+				if d := m.items["module."+call]; d != nil {
+					at = d.pos // The caller cannot edit installed code.
+				}
+			}
+			m.addDetails(provider.Details{Actual: now.Defaults[name] + ", was " + value}, "TFCK_PROVIDER_DEFAULT", "warning",
+				"The default of "+name+" changes between versions "+was+" and "+is+" of "+strings.TrimPrefix(source, "registry.terraform.io/")+", which "+effect+" "+address+" unless the argument is set", at)
+		}
+	}
+}
+
+// moduleOf returns the module part of a resource address.
+func moduleOf(address string) string {
+	parts := strings.Split(address, ".")
+	return strings.Join(parts[:len(parts)-2], ".")
 }

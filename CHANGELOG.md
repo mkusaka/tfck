@@ -35,6 +35,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Accept syntax of Terraform 1.16 and 1.17: the `store` block of `terraform_data`, `on_failure` in `action_trigger`, and locals in `required_providers`. Warn about import blocks in modules whose target does not exist.
 - Compare replacements for each variable file, and say when `prevent_destroy` makes the plan fail.
 - Read attributes of blocks that can appear only once, such as `timeouts`, without a false error.
+- With `--base`, warn when a provider upgrade changes the default of an argument that a resource leaves out (`TFCK_PROVIDER_DEFAULT`).
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

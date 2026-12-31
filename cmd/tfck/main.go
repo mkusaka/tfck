@@ -49,9 +49,10 @@ Usage
   tfck explain EXPR [options]      Include dependencies and diagnostics
   tfck constraints TYPE.FIELD --catalog FILE
   tfck catalog MANIFEST...
-  tfck init [DIR] [--provider-source]
+  tfck init [DIR] [--provider-source [--base REV]]
                                    Install modules and providers without reading state, then cache schemas.
-                                   The flag also downloads provider sources to learn which changes replace a resource
+                                   The flag also downloads provider sources, including the versions locked at REV,
+                                   to learn which changes replace a resource and which defaults change
   tfck schema [DIR]                Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV   List root modules that changes since REV can affect
   tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
@@ -97,7 +98,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return 0
 	}
 	command := args[0]
-	providerSource := false
+	providerSource, sourceBase := false, ""
 	switch command {
 	case "version", "--version":
 		if _, err := fmt.Fprintln(out, "tfck", version); err != nil {
@@ -118,6 +119,10 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	case "schema", "init":
 		if i := slices.Index(args, "--provider-source"); command == "init" && i > 0 {
 			args, providerSource = slices.Delete(slices.Clone(args), i, i+1), true
+		}
+		if i := slices.Index(args, "--base"); providerSource && i > 0 && i+1 < len(args) {
+			sourceBase = args[i+1]
+			args = slices.Delete(args, i, i+2)
 		}
 		if len(args) > 2 || len(args) == 2 && (args[1] == "" || strings.HasPrefix(args[1], "-")) {
 			return fail(usage)
@@ -212,7 +217,16 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 					}
 				}
 				if providerSource {
-					if err := provider.ReadProviderSources(ctx, *root, errOut); err != nil {
+					dir := ""
+					if sourceBase != "" {
+						base, cleanup, err := baseRoot(ctx, *root, sourceBase)
+						defer cleanup()
+						if err != nil {
+							return fail(err.Error())
+						}
+						dir = base
+					}
+					if err := provider.ReadProviderSources(ctx, *root, dir, errOut); err != nil {
 						return fail(provider.DiscoveryMessage(err))
 					}
 				}
@@ -306,7 +320,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 				return fail(err.Error())
 			}
 			opt.Base = dir
-			opt.Replacing = provider.Replacements(ctx, *root)
+			opt.Source, opt.BaseSource = provider.LockedSourceFacts(ctx, *root), provider.LockedSourceFacts(ctx, dir)
 		}
 	case "debug":
 	default:
