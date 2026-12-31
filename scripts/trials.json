@@ -47,14 +47,10 @@
     "symbolic": {
       "compatible": {
         "TFCK_CONDITION": 1,
-        "TFCK_DYNAMIC": 3,
-        "TFCK_KEYS": 1,
         "TFCK_SCHEMA": 8
       },
       "strict": {
         "TFCK_CONDITION": 1,
-        "TFCK_DYNAMIC": 3,
-        "TFCK_KEYS": 1,
         "TFCK_NULL_USE": 8,
         "TFCK_SCHEMA": 8
       }

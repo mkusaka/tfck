@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
+First release. The compatibility target is Terraform 1.15.0.
+
+- Analyze modules installed by `terraform init` and local modules outside the root, such as `../../modules/name`.
+- Report language-level errors: sensitive or ephemeral values in outputs and arguments, unsupported or missing arguments in language blocks, unknown `ignore_changes` paths and references where a constant is required.
+- Report conflicts that otherwise appear first in `terraform plan`: a `moved` or `removed` object that is still declared, and an `import` target that is not.
+- Validate provider blocks, provider functions, data sources in checks, provisioners and connections.
+- Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
+- Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
+- Read `TF_VAR_` inputs in concrete mode without ever displaying their values.
+- An explicit null for an optional computed argument is unknown until apply, not null.
 - Report as deferred only what was not checked. Unknown counts, keys and dynamic blocks are analyzed through a typed representative, and an error in it is an error with possible certainty.
 - Discover installed providers with `--provider-validation rpc`, verify them against the lockfile, run several at once and select them by source address. The language server supports the same option.
 - Warn when a variable validation permits a value that the live provider rejects, without a catalog.

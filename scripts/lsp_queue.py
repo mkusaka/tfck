@@ -89,7 +89,8 @@ def session(binary, *options, watch=False):
                     "**/.terraform.lock.hcl"} <= patterns
         yield send, receive
         send("shutdown", {}, 9)
-        assert receive()["id"] == 9
+        while (message := receive()).get("id") != 9:
+            assert message["method"] == "textDocument/publishDiagnostics"
         send("exit", {})
         assert server.wait(timeout=5) == 0
         assert not server.stdout.read(), "Unexpected output after shutdown"
@@ -100,6 +101,16 @@ def session(binary, *options, watch=False):
             server.wait()
         server.stdin.close()
         server.stdout.close()
+
+
+def unguarded(diagnostics):
+    """Drop quick-fix tokens, which are bound to one process and buffer."""
+    for d in diagnostics:
+        for key in ("editGuard", "ignoreGuard"):
+            d.get("data", {}).pop(key, None)
+        if d.get("data") == {}:
+            del d["data"]
+    return diagnostics
 
 
 def edit_parity(binary):
@@ -145,7 +156,7 @@ locals {
             update = next(m["params"] for m in messages
                           if m.get("method") == "textDocument/publishDiagnostics")
             assert update["version"] == version and update["uri"] == uri
-            assert update["diagnostics"] == exchange(binary, source, "var.config", expect)
+            assert unguarded(update["diagnostics"]) == unguarded(exchange(binary, source, "var.config", expect))
             codes = {d["code"] for d in update["diagnostics"]}
             assert ("TFCK_TRY" in codes) == (flag == "false")
 
@@ -166,46 +177,48 @@ def overlay_parity(binary):
                 "textDocument": document(name, 2), "contentChanges": [{"text": text}]
             })
 
-        def reports(*names):
-            results = {}
-            for _ in names:
+        shown = {}
+
+        def settle(**want):
+            """Read until each named file has, or lacks, a type error.
+
+            The server does not repeat unchanged diagnostics."""
+            def done():
+                return all(uri in shown and ("TFCK_TYPE" in shown[uri]) == wrong
+                           for uri, wrong in ((document(paths[k])["uri"], v) for k, v in want.items()))
+            while not done():
                 msg = receive()
                 assert msg["method"] == "textDocument/publishDiagnostics"
-                params = msg["params"]
-                results[params["uri"]] = {d["code"] for d in params["diagnostics"]}
-            assert set(results) == {document(name)["uri"] for name in names}
-            return [results[document(name)["uri"]] for name in names]
+                shown[msg["params"]["uri"]] = {d["code"] for d in msg["params"]["diagnostics"]}
 
         config, left, right = "main.tf.json", "dev.tfvars", "prod.tfvars.json"
+        paths = {"config": config, "left": left, "right": right, "call": "call.tf"}
         # Disk contents disagree with the editor in all three files.
         (root / config).write_text('{"variable":{"n":{"type":"string"}}}', encoding="utf-8")
         (root / left).write_text('n = 1', encoding="utf-8")
         (root / right).write_text('{"n":"bad"}', encoding="utf-8")
         opened(config, '{"variable":{"n":{"type":"number"}}}')
-        reports(config)
+        settle(config=False)
         opened(left, 'n = "bad"')
-        assert "TFCK_TYPE" in reports(config, left)[1]
+        settle(left=True)
         opened(right, '{"n":2}')
-        _, dev, prod = reports(config, left, right)
-        assert "TFCK_TYPE" in dev and "TFCK_TYPE" not in prod
+        settle(left=True, right=False)
         changed(left, 'n = 1')
-        assert "TFCK_TYPE" not in reports(config, left, right)[1]
+        settle(left=False, right=False)
         changed(right, '{"n":"bad"}')
-        _, dev, prod = reports(config, left, right)
-        assert "TFCK_TYPE" not in dev and "TFCK_TYPE" in prod
+        settle(left=False, right=True)
         changed(config, '{"variable":{"n":{"type":"string"}}}')
-        assert all("TFCK_TYPE" not in codes for codes in reports(config, left, right))
+        settle(config=False, left=False, right=False)
 
         child = "child/vars.tf.json"
         (root / "child").mkdir()
         (root / child).write_text('{"variable":{"arg":{"type":"string"}}}', encoding="utf-8")
         opened("call.tf", 'module "test" {\n  source = "./child"\n  arg = "bad"\n}')
-        names = (config, left, right, "call.tf")
-        assert "TFCK_TYPE" not in reports(*names)[-1]
+        settle(call=False)
         opened(child, '{"variable":{"arg":{"type":"number"}}}')
-        assert "TFCK_TYPE" in reports(*names, child)[3]
+        settle(call=True)
         send("textDocument/didClose", {"textDocument": document(child)})
-        assert "TFCK_TYPE" not in reports(*names, child)[3]
+        settle(call=False)
 
 
 def lock_parity(binary):
@@ -221,11 +234,17 @@ def lock_parity(binary):
         catalog.write_bytes(subprocess.check_output([binary, "catalog", manifest], timeout=10))
         options = ["--schema", PROVIDER / "aws-schema.json", "--catalog", catalog]
         with session(binary, *options, watch=True) as (send, receive):
-            def expect(code, count=1):
-                reports = [receive()["params"] for _ in range(count)]
-                assert {d["code"] for report in reports if report["uri"] == config
-                        for d in report["diagnostics"]} == {code}
-                assert all(not r["diagnostics"] for r in reports if r["uri"] != config)
+            shown = set()
+
+            def expect(code):
+                # Unchanged diagnostics are not sent again.
+                while shown != {code}:
+                    report = receive()["params"]
+                    if report["uri"] == config:
+                        shown.clear()
+                        shown.update(d["code"] for d in report["diagnostics"])
+                    else:
+                        assert not report["diagnostics"]
 
             def watched(kind):
                 send("workspace/didChangeWatchedFiles",
@@ -240,16 +259,16 @@ def lock_parity(binary):
             expect("TFCK-V011")
             send("textDocument/didOpen", {"textDocument": {
                 "uri": lock.as_uri(), "version": 1, "text": selected}})
-            expect("TFCK-V007", 2)
+            expect("TFCK-V007")
             watched(2)
-            expect("TFCK-V007", 2)
+            expect("TFCK-V007")
             send("textDocument/didChange", {
                 "textDocument": {"uri": lock.as_uri(), "version": 2},
                 "contentChanges": [{"text": drift}]})
-            expect("TFCK-V011", 2)
+            expect("TFCK-V011")
             lock.write_text(selected, encoding="utf-8")
             send("textDocument/didClose", {"textDocument": {"uri": lock.as_uri()}})
-            expect("TFCK-V007", 2)
+            expect("TFCK-V007")
             lock.write_text(drift, encoding="utf-8")
             watched(2)
             expect("TFCK-V011")

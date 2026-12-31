@@ -38,6 +38,7 @@ Usage
   tfck catalog MANIFEST...
   tfck schema DIR                  Run verified providers to fill the schema cache
   tfck lsp [options]               Start the language server on stdio
+  tfck version                     Print the version
 
 Options
   --root DIR                     Module for expression queries
@@ -72,6 +73,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	command := args[0]
 	switch command {
+	case "version", "--version":
+		if _, err := fmt.Fprintln(out, "tfck", version); err != nil {
+			return 2
+		}
+		return 0
 	case "catalog":
 		if provider.GenerateCatalog(out, args[1:]...) != nil {
 			return fail("Invalid constraint manifest")
@@ -303,5 +309,5 @@ func sarif(r analysis.Report) obj {
 	for _, d := range r.InSource {
 		add(d, true)
 	}
-	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck"}}, "columnKind": "unicodeCodePoints", "results": results}}}
+	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck", "version": version}}, "columnKind": "unicodeCodePoints", "results": results}}}
 }

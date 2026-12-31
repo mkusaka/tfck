@@ -17,24 +17,29 @@ Two principles decide most trade-offs:
 | Attribute and reference typos, including those hidden by `try`, `can` and `lookup` | Done | [Rules](rules.md) |
 | Nullability, unreachable fallbacks, implicit conversions, duplicate and extra keys | Done | [Nullability](nullability.md), [rules](rules.md) |
 | Instance keys or counts that are only known after apply | Done | [Rules](rules.md) |
+| Language-level errors: sensitive and ephemeral values, arguments of language blocks, constant-only arguments, `ignore_changes` paths | Done; the remaining gaps are listed below | [Rules](rules.md) |
+| Local modules outside the root and modules installed by `terraform init` | Done | [Rules](rules.md#installed-modules) |
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
 | Cached schemas for static CLI and editor diagnostics | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |
 | Validation of moved, removed and import targets, provider blocks and functions, check data sources, and built-in provisioners and connections | Done for configuration-only checks; unavailable schemas and runtime-only checks are deferred | [Rules](rules.md#state-migration-and-import-blocks) |
 | Editor diagnostics, provider validation, quick fixes, hover, completion, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
+| Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
+| Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
 | Automatic fixes, verified by analyzing the result again | Done for names, opt-in for value-preserving rewrites | [Rules](rules.md#automatic-fixes) |
 | 119 built-in functions compared with Terraform 1.15.0 | Done, six are runtime-dependent | [Function notes](../internal/builtin/README.md) |
-| Reproducible archives for six targets | Done, no release published | [Release process](release.md) |
+| Reproducible archives for six targets | Done | [Release process](release.md) |
 
 ## Next
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
-2. **Release.** Tag a version after the [release gate](release.md) passes on one commit. Exit criteria now include the acceptance table and zero unexplained errors on the public corpus.
+1. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
+2. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
+3. **Fewer deferred checks** in roots that use many modules. The remaining categories are listed in [trials](trials.md).
 
-Open questions: whether remote modules should be read from the Terraform module cache of another root, and whether the compatibility target should move beyond Terraform 1.15.0.
+Open questions: whether the compatibility target should move beyond Terraform 1.15.0.
 
 ## Decisions
 
@@ -43,6 +48,8 @@ Open questions: whether remote modules should be read from the Terraform module 
 - **Reports show ordinary values and hide marked ones.** An earlier version withheld every value, which left a reader unable to repair a finding from the report. If any value of a resource is sensitive, ephemeral or write-only, its provider text and rejected value are withheld as a whole, because the provider sees the unmarked configuration and may quote any part of it. The debug trace still contains no values.
 - **An error in an instance of unknown count is an error.** It has `possible` certainty, since the instance may not exist, but every existing instance would fail.
 - **Ask the provider instead of maintaining constraint lists.** Catalogs remain for offline use. Extracting validators from provider source was considered and dropped, because probing the live validator covers the same cases without a list to maintain.
+- **Findings about installed modules are limited to errors and unchecked parts.** The reader cannot edit that code, so advice about its style or intent is dropped.
+- **A stale installation is not analyzed.** If the recorded source or version no longer matches the call, the module stays deferred until `terraform init` runs again.
 - **Small decisions are pure functions with proven contracts.** Parsing, inference and transport are covered by tests instead.
 
 ## Evidence

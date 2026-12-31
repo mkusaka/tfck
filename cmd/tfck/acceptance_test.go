@@ -35,6 +35,35 @@ resource "fixture_probe" "this" {
   value    = each.value.nmae
 }
 `, exit: 1, want: []acceptanceFinding{{"TFCK_KEYS", "deferred", 3}, {"TFCK_EXPRESSION", "error", 4}}},
+		{name: "sensitive root output", source: `variable "token" {
+  type      = string
+  sensitive = true
+}
+output "token" { value = var.token }
+`, exit: 1, want: []acceptanceFinding{{"TFCK_SENSITIVE", "error", 5}}},
+		{name: "lifecycle typo", source: `resource "terraform_data" "a" {
+  lifecycle { prevent_destory = true }
+}
+`, exit: 1, want: []acceptanceFinding{{"TFCK_ARGUMENT", "error", 2}}},
+		{name: "moved source still declared", source: `resource "terraform_data" "a" {}
+resource "terraform_data" "b" {}
+moved {
+  from = terraform_data.a
+  to   = terraform_data.b
+}
+`, exit: 1, want: []acceptanceFinding{{"TFCK_MOVED", "error", 4}}},
+		{name: "removed resource still declared", source: `resource "terraform_data" "a" {}
+removed {
+  from = terraform_data.a
+}
+`, exit: 1, want: []acceptanceFinding{{"TFCK_REMOVED", "error", 3}}},
+		{name: "import target not declared", source: `import {
+  to = terraform_data.a
+  id = "x"
+}
+`, exit: 1, want: []acceptanceFinding{{"TFCK_IMPORT", "error", 2}}},
+		{name: "ignored finding", source: `output "a" { value = var.missing } # tfck:ignore TFCK_REFERENCE example
+`},
 		{name: "map comprehension typo", source: `variable "items" { type = map(object({name = string})) }
 output "names" { value = { for k, v in var.items : k => v.nmae } }
 `, exit: 1, want: []acceptanceFinding{{"TFCK_EXPRESSION", "error", 2}}},
