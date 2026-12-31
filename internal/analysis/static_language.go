@@ -49,6 +49,8 @@ var (
 	providerMeta    = languageSchema("alias version count for_each depends_on source", "lifecycle _")
 	resourceMeta    = languageSchema("count for_each provider depends_on", "lifecycle connection provisioner:type locals _")
 	readOnlyMeta    = languageSchema("count for_each provider depends_on", "lifecycle locals _")
+	cloudBody       = languageSchema("organization hostname token", "workspaces")
+	workspacesBody  = languageSchema("name tags project", "")
 	requirementKeys = []string{"source", "version", "configuration_aliases"}
 )
 
@@ -178,10 +180,33 @@ func (m *module) declarationBody(b *hcl.Block) {
 			m.constant(life.Attributes["destroy"], cty.Bool, false)
 		case "required_providers", "backend", "cloud", "provider_meta":
 			m.terraformSetting(child)
+			if child.Type == "cloud" {
+				m.cloudSettings(child)
+			}
 		}
 	}
 	if b.Type == "check" && asserts == 0 {
 		m.add("TFCK_REQUIRED", "error", "Check requires at least one assert block", b.DefRange)
+	}
+}
+
+// cloudSettings checks the one kind of backend that the language defines.
+func (m *module) cloudSettings(b *hcl.Block) {
+	constant := func(attrs hcl.Attributes) {
+		for _, name := range sorted(attrs) {
+			for _, tr := range attrs[name].Expr.Variables() {
+				m.add("TFCK_META", "error", "A cloud block cannot refer to other objects", tr.SourceRange())
+			}
+		}
+	}
+	content := m.languageBody(b.Body, cloudBody)
+	constant(content.Attributes)
+	for _, w := range content.Blocks {
+		attrs := m.languageBody(w.Body, workspacesBody).Attributes
+		constant(attrs)
+		if attrs["name"] != nil && attrs["tags"] != nil {
+			m.add("TFCK_META", "error", "workspaces accepts name or tags, not both", attrs["tags"].NameRange)
+		}
 	}
 }
 

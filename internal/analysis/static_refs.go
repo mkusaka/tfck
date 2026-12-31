@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -23,6 +24,7 @@ func (m *module) checkStaticReferences(attrs hcl.Attributes, scope bindings) {
 }
 
 func (m *module) checkReferenceExpr(expr hcl.Expression, scope bindings) {
+	m.checkObjectReferences(expr, scope)
 	for _, tr := range expr.Variables() {
 		if _, ok := scope[tr.RootName()]; ok {
 			continue
@@ -117,14 +119,22 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 			m.checkNestedReferences(block.Body, scope)
 			continue
 		}
-		m.checkNestedBody(block.Body, scope)
+		m.checkNestedBody(block.Body, scope, keywordArguments[block.Type]...)
 	}
 }
 
-func (m *module) checkNestedBody(body hcl.Body, scope bindings) {
+// The values of these arguments are bare words, not references.
+var keywordArguments = map[string][]string{
+	"action_trigger": {"events"},
+	"provisioner":    {"when", "on_failure"},
+}
+
+func (m *module) checkNestedBody(body hcl.Body, scope bindings, keywords ...string) {
 	attrs := m.attributesOf(body)
 	for _, name := range sorted(attrs) {
-		m.checkReferenceExpr(attrs[name].Expr, scope)
+		if !slices.Contains(keywords, name) {
+			m.checkReferenceExpr(attrs[name].Expr, scope)
+		}
 	}
 	m.checkNestedReferences(body, scope)
 }
