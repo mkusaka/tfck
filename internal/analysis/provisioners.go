@@ -37,6 +37,8 @@ var provisionerMetaSchema = hcl.BodySchema{
 	Blocks:     []hcl.BlockHeaderSchema{{Type: "connection"}, {Type: "_"}},
 }
 
+// checkProvisioners checks argument names and values. A nil scope means that no
+// instance exists: its expressions are never evaluated, only the names count.
 func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 	content, _, ds := body.PartialContent(&resourceProvisionerSchema)
 	m.diags(ds)
@@ -49,7 +51,10 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 			base = b
 		}
 	}
-	inner := iteratorScope(scope, "self", cty.DynamicVal)
+	var inner bindings
+	if scope != nil {
+		inner = iteratorScope(scope, "self", cty.DynamicVal)
+	}
 	for _, b := range content.Blocks {
 		if b.Type != "provisioner" {
 			continue
@@ -73,14 +78,17 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 			m.diags(ds)
 			required := map[string]string{"local-exec": "command", "file": "destination"}[kind]
 			values := m.checkBlockArgs(attrs, fields, required, "TFCK_PROVISIONER", b.DefRange, inner)
-			switch kind {
-			case "remote-exec":
+			switch {
+			case inner == nil:
+			case kind == "remote-exec":
 				m.checkProvisionerAlternatives(values, b.DefRange, "inline", "script", "scripts")
-			case "file":
+			case kind == "file":
 				m.checkProvisionerAlternatives(values, b.DefRange, "source", "content")
 			}
 		} else {
-			m.checkNestedBody(rest, inner)
+			if inner != nil {
+				m.checkNestedBody(rest, inner)
+			}
 			m.add("TFCK_SCOPE", "deferred", "Provisioner schema unavailable for this provisioner type", b.DefRange)
 		}
 		if local != nil || base != nil {
@@ -103,7 +111,7 @@ func (m *module) checkProvisioners(body hcl.Body, scope bindings) {
 			m.checkBlockArgs(attrs, connectionArgs, required, "TFCK_CONNECTION", r, inner)
 		}
 	}
-	if base != nil {
+	if base != nil && inner != nil {
 		m.checkNestedBody(base.Body, inner)
 	}
 }
@@ -120,13 +128,24 @@ func (m *module) checkBlockArgs(attrs hcl.Attributes, fields map[string]cty.Type
 			m.addDetails(provider.Names(name, maps.Keys(fields)), code, "error", "Unsupported argument", a.NameRange)
 			continue
 		}
+		if scope == nil {
+			// Terraform still checks the type of a constant.
+			if v, ds := a.Expr.Value(nil); !ds.HasErrors() {
+				m.checkArgType(name, v, want, code, a)
+			}
+			continue
+		}
 		v := m.eval(a.Expr, scope)
 		values[name] = v
-		if _, err := convert.Convert(v, want); err != nil {
-			m.addDetails(provider.Details{Expected: provider.TypeName(want), Actual: diagnosticType(v)}, code, "error", "Incorrect argument type for "+name, a.Expr.Range())
-		}
+		m.checkArgType(name, v, want, code, a)
 	}
 	return values
+}
+
+func (m *module) checkArgType(name string, v cty.Value, want cty.Type, code string, a *hcl.Attribute) {
+	if _, err := convert.Convert(v, want); err != nil {
+		m.addDetails(provider.Details{Expected: provider.TypeName(want), Actual: diagnosticType(v)}, code, "error", "Incorrect argument type for "+name, a.Expr.Range())
+	}
 }
 
 func (m *module) checkProvisionerAlternatives(values bindings, r hcl.Range, names ...string) {

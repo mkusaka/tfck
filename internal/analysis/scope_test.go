@@ -93,6 +93,11 @@ removed { from = terraform_data.a }`, "", "Removed resource still exists", "TFCK
 	{"check missing argument", checkData(`workspace = "example"`), "", "Missing required argument", "TFCK-V002"},
 	{"check valid", checkData(`backend = "local"`), "", "", ""},
 	{"provisioner zero count", strings.Replace(provision("local-exec", "command = []"), "{\n", "{\n count = 0\n", 1), "", "Incorrect attribute value type", "TFCK_PROVISIONER"},
+	{"provisioner reads another empty resource", `resource "terraform_data" "a" { count = 0 }
+resource "terraform_data" "b" {
+ count = 0
+ provisioner "local-exec" { command = terraform_data.a[0].output }
+}`, "", "", ""},
 	{"provisioner missing", provision("local-exec", ""), "", "Missing required argument", "TFCK_PROVISIONER"},
 	{"provisioner typo", provision("local-exec", "command = \"true\"\n quiett = true"), "", "Unsupported argument", "TFCK_PROVISIONER"},
 	{"provisioner type", provision("local-exec", "command = []"), "", "Incorrect attribute value type", "TFCK_PROVISIONER"},

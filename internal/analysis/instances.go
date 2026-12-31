@@ -122,7 +122,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.checkStaticReferences(a, nil)
 			m.checkNestedReferences(b.Body, nil)
 			if b.Type == "resource" {
-				m.checkProvisioners(b.Body, bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
+				m.checkProvisioners(b.Body, nil)
 			}
 			m.emptyEphemeral(b, a, bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
 		}
@@ -212,7 +212,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		m.checkStaticReferences(a, nil)
 		m.checkNestedReferences(b.Body, nil)
 		if b.Type == "resource" {
-			m.checkProvisioners(b.Body, eachBindings(cty.UnknownVal(cty.String), cty.DynamicVal))
+			m.checkProvisioners(b.Body, nil)
 		}
 		m.emptyEphemeral(b, a, bindings{"each": cty.ObjectVal(bindings{"key": cty.UnknownVal(cty.String), "value": cty.DynamicVal})})
 	}
@@ -584,6 +584,9 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	var diagnostics []provider.Diagnostic
 	if address != "" {
 		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
+		if m.current.virtual {
+			m.confirmRejections(resource, vals, nested, diagnostics)
+		}
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
 		if b.Type != "ephemeral" {
 			diagnostics = append(diagnostics, m.Provider.EphemeralDiagnostics(resource, vals, nested)...)
@@ -612,6 +615,35 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		result = result.Mark("ephemeral")
 	}
 	return result
+}
+
+// confirmRejections defers a rejection that depends on treating an argument of a
+// representative as set. A provider counts an unknown value as set, while the
+// same argument can be null in every real instance.
+func (m *module) confirmRejections(resource string, vals bindings, nested provider.NestedBlocks, ds []provider.Diagnostic) {
+	rejected := func(d provider.Diagnostic) bool { return d.Code == "TFCK-V010" && d.Severity == "error" }
+	if !slices.ContainsFunc(ds, rejected) {
+		return
+	}
+	null := maps.Clone(vals)
+	changed := false
+	for k, v := range vals {
+		raw, marks := v.Unmark()
+		if !raw.IsKnown() && !raw.Range().DefinitelyNotNull() {
+			null[k], changed = cty.NullVal(raw.Type()).WithMarks(marks), true
+		}
+	}
+	if !changed {
+		return
+	}
+	again := m.Provider.ValidateBlocks(m.ctx, resource, null, nested)
+	for i, d := range ds {
+		if rejected(d) && !slices.ContainsFunc(again, func(x provider.Diagnostic) bool {
+			return rejected(x) && x.Attribute == d.Attribute && x.Source == d.Source && x.ProviderMessage == d.ProviderMessage
+		}) {
+			ds[i] = provider.Diagnostic{Code: "TFCK-V008", Severity: "deferred", Attribute: d.Attribute, Source: d.Source, Message: "A provider constraint depends on an unknown value."}
+		}
+	}
 }
 
 func (m *module) addProviderDiagnostics(resource string, root providerSource, schema bool, sources []providerSource, diagnostics []provider.Diagnostic) {

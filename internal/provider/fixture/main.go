@@ -238,6 +238,10 @@ func validateProbe(req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceC
 	if gate == "baseline" {
 		reject("delay")
 	}
+	if gate == "pair" && (!attrs["delay"].IsKnown() || !attrs["delay"].IsNull()) && attrs["label"].IsNull() {
+		reject("delay") // An unknown argument counts as set.
+		return result, nil
+	}
 	if gate == "nested" {
 		var rules []tftypes.Value
 		var sample map[string]tftypes.Value
