@@ -315,6 +315,10 @@ resource "fixture_probe" "next" {
 		}
 	})
 	t.Run("ambiguous filename uses resource type", func(t *testing.T) {
+		// Nothing calls it any more, so it would be a root of its own.
+		if err := os.RemoveAll(filepath.Join(root, "child")); err != nil {
+			t.Fatal(err)
+		}
 		writeProviderFixture(t, filepath.Join(root, "main.tf"), `terraform {
  required_providers {
   fixture = { source = "example/stable" }
