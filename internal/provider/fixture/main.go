@@ -112,7 +112,12 @@ func (fixtureProvider) CallFunction(_ context.Context, req *v6.CallFunctionReque
 }
 
 func (fixtureProvider) GetResourceIdentitySchemas(context.Context, *v6.GetResourceIdentitySchemasRequest) (*v6.GetResourceIdentitySchemasResponse, error) {
-	return &v6.GetResourceIdentitySchemasResponse{}, nil
+	return &v6.GetResourceIdentitySchemasResponse{IdentitySchemas: map[string]*v6.ResourceIdentitySchema{
+		"fixture_item": {IdentityAttributes: []*v6.ResourceIdentitySchemaAttribute{
+			{Name: "id", Type: tftypes.String, RequiredForImport: true},
+			{Name: "region", Type: tftypes.String, OptionalForImport: true},
+		}},
+	}}, nil
 }
 func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceConfigResponse, error) {
 	switch req.TypeName {

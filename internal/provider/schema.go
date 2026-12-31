@@ -24,6 +24,7 @@ import (
 )
 
 type Registry struct {
+	cached     *schemaCache
 	types      map[string]*block
 	plain      map[string][]map[string]*block
 	bindings   map[string]string
@@ -136,7 +137,14 @@ func Load(schemaPath, catalogPath string) (*Registry, error) {
 				return nil, invalidSchema
 			}
 			seen[address] = true
-			config, err := snapshotConfig(p)
+			var rawConfig *tfjson.SchemaBlock
+			if p.ConfigSchema != nil {
+				rawConfig = p.ConfigSchema.Block
+				if rawConfig == nil {
+					return nil, invalidSchema
+				}
+			}
+			config, err := compileConfig(rawConfig, p.Functions)
 			if err != nil {
 				return nil, err
 			}
@@ -210,6 +218,9 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		}
 		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
+			if f.ty != cty.NilType {
+				return nil, invalidSchema
+			}
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
 			}

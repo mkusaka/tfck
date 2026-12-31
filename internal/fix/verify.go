@@ -215,14 +215,21 @@ func verifyBatch(ctx context.Context, opt analysis.Options, before analysis.Repo
 		return issue{site{d.Code, d.Address, d.Range}, d.Severity, d.Certainty, d.Message, d.Provider}
 	}
 	blocking := func(d analysis.Diagnostic) bool { return d.Severity == "error" || d.Code == "TFCK_DUPLICATE_KEY" }
+	all := func(r analysis.Report) []analysis.Diagnostic {
+		if len(r.InSource) != 0 {
+			return slices.Concat(r.Diagnostics, r.InSource)
+		}
+		return r.Diagnostics
+	}
+	// A waiver is not evidence that an edit repaired or did not introduce an error.
 	prior := map[issue][][]analysis.Location{}
-	for _, d := range before.Diagnostics {
+	for _, d := range all(before) {
 		if blocking(d) {
 			k := key(d)
 			prior[k] = append(prior[k], d.Related)
 		}
 	}
-	for _, d := range after.Diagnostics {
+	for _, d := range all(after) {
 		revealed := d // Keep the location in the attempted patched text for stderr.
 		var ok bool
 		d.Range, ok = back(d.Range)
@@ -254,7 +261,7 @@ func verifyBatch(ctx context.Context, opt analysis.Options, before analysis.Repo
 
 func revealedRepairs(ctx context.Context, v verification, inputs map[string]bool, suppressed map[string]string, previous map[string][]change, initial []*repair) ([]*repair, error) {
 	for _, d := range v.newErrors {
-		if !safeName(d) {
+		if !safeName(d) || slices.ContainsFunc(v.report.InSource, func(ignored analysis.Diagnostic) bool { return ignored.ID == d.ID }) {
 			return nil, nil
 		}
 	}

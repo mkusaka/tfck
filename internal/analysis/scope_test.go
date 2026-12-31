@@ -49,6 +49,8 @@ var scopeCases = []struct{ name, source, child, tfError, code string }{
 	{"moved reindex", scopeEach + move("terraform_data.a", `terraform_data.a["k"]`), "", "", ""},
 	{"moved reindex backwards", scopeResource + move(`terraform_data.a[0]`, "terraform_data.a"), "", "", ""},
 	{"moved known key", scopeEach + move(`terraform_data.a["k"]`, "terraform_data.b"), "", "Moved object still exists", "TFCK_MOVED"},
+	{"moved independent rekeys", scopeEach + move(`terraform_data.a["old-k"]`, `terraform_data.a["k"]`) + move(`terraform_data.a["old-j"]`, `terraform_data.a["j"]`), "", "", ""},
+	{"moved indexed cycle", move(`terraform_data.a["j"]`, `terraform_data.a["k"]`) + move(`terraform_data.a["k"]`, `terraform_data.a["j"]`), "", "Cyclic dependency", "TFCK_MOVED"},
 	{"moved absent key", scopeEach + move(`terraform_data.a["j"]`, "terraform_data.b"), "", "", ""},
 	{"moved module", scopeModule + move("module.child", "module.old"), scopeResource, "Moved object still exists", "TFCK_MOVED"},
 	{"moved child resource", scopeModule + move("module.child.terraform_data.a", "terraform_data.b"), scopeResource, "Moved object still exists", "TFCK_MOVED"},

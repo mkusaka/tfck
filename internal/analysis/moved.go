@@ -199,8 +199,7 @@ func moveDependsOn(a, b moveStatement) bool {
 			if prefixMoveMatches(a.from, b.to, a.whole, b.whole) {
 				return true
 			}
-		} else if a.whole == b.whole && prefixMoveMatches(a.from, b.to, true, true) {
-			// Ordering is by resource, not by a particular instance key.
+		} else if a.whole == b.whole && prefixMoveMatches(a.from, b.to, a.whole, b.whole) {
 			return true
 		}
 	}

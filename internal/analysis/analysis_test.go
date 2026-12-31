@@ -11,7 +11,10 @@ import (
 	"testing/quick"
 
 	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/mkusaka/tfck/internal/testutil"
 )
+
+func TestMain(m *testing.M) { os.Exit(testutil.WithSchemaCache(m.Run)) }
 
 const queues = `variable "queues" {
  type = map(object({ delay = number }))

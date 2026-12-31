@@ -18,23 +18,23 @@ func signature(result cty.Type, params []function.Parameter, variadic *function.
 	})
 }
 
-func snapshotConfig(p *tfjson.ProviderSchema) (*block, error) {
+func compileConfig(raw *tfjson.SchemaBlock, signatures map[string]*tfjson.FunctionSignature) (*block, error) {
 	b := &block{}
-	if p.ConfigSchema != nil {
+	if raw != nil {
 		var err error
-		b, err = compile(p.ConfigSchema.Block)
+		b, err = compile(raw)
 		if err != nil {
 			return nil, err
 		}
 	}
-	b.functions = make(map[string]function.Function, len(p.Functions))
+	b.functions = make(map[string]function.Function, len(signatures))
 	param := func(p *tfjson.FunctionParameter) *function.Parameter {
 		if p == nil || p.Type == cty.NilType {
 			return nil
 		}
 		return &function.Parameter{Name: p.Name, Type: p.Type, AllowNull: p.IsNullable}
 	}
-	for name, sig := range p.Functions {
+	for name, sig := range signatures {
 		if sig == nil || sig.ReturnType == cty.NilType {
 			return nil, invalidSchema
 		}

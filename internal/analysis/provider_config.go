@@ -106,5 +106,5 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 	}
 	var sources []providerSource
 	nested := m.nested(b.Body, nil, vals, &sources, 1)
-	m.addProviderDiagnostics(key, providerSource{b.DefRange, b.Body, attrs, nil, 0}, sources, m.Provider.ValidateBlocks(m.ctx, key, vals, nested))
+	m.addProviderDiagnostics(key, providerSource{b.DefRange, b.Body, attrs, nil, 0}, true, sources, m.Provider.ValidateBlocks(m.ctx, key, vals, nested))
 }

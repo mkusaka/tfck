@@ -37,8 +37,9 @@ extract range.go 7 inRange cardinality conditionalPresence
 extract probe_policy.go 1 shouldWarnProbe
 extract block_policy.go 4 blockCardinality
 extract package_policy.go 5 providerPackageFailure
+extract cache_policy.go 1 cacheEntryMatches
 extract details_policy.go 1 rpcDetailsAllowed
 extract ../analysis/expansion_policy.go 6 countExpansionDecision keysExpansionDecision
-verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra details_policy.gobra
+verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra cache_policy.gobra details_policy.gobra
 verify default_policy.gobra refine_policy.gobra expansion_policy.gobra
-echo 'Verified 12 production functions and 42 postconditions.'
+echo 'Verified 13 production functions and 43 postconditions.'

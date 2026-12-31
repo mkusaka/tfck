@@ -67,8 +67,12 @@ func (r *Registry) schema(resource string) *block {
 			}
 		}
 	}
-	if b != nil || address == builtinTerraform || name == configName {
+	if b != nil || address == builtinTerraform {
 		return b
+	}
+	if name == configName {
+		// Configurations and functions have no resource-type fallback.
+		return r.cached.lookup(key, address, name)
 	}
 	b = r.types[name]
 	for typ, group := range r.plain {
@@ -83,6 +87,9 @@ func (r *Registry) schema(resource string) *block {
 				b = unbound
 			}
 		}
+	}
+	if b == nil {
+		b = r.cached.lookup(key, address, name)
 	}
 	return b
 }
