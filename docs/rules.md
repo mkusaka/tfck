@@ -31,6 +31,17 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_OPTIONAL_USE** warns when an expression reads an attribute of an `optional(object(...))` input that has no default, as in `var.app.network.id`. Callers that omit `network` then fail. It is not reported behind a condition, `try` or `can`, in a block with `count` or `for_each`, in dynamic content, or if a validation mentions the object.
 - **TFCK_DEFAULT_INVALID** warns when a default does not satisfy the validation of its own input, so that every plan that omits the input fails.
 
+## Cases
+
+Symbolic analysis keeps inputs unknown, so it misses errors that need one particular value. `diagnose` therefore repeats the analysis with some root inputs fixed and the others still unknown:
+
+- each boolean input set to true and to false,
+- each string that the validation of an input permits,
+- each `*.tfvars` and `*.tfvars.json` file in the root, combined with the defaults and the files that Terraform loads by itself. One run then covers every environment that has a file,
+- in the strict profile and without such files, every input with a default omitted at once.
+
+A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
+
 ## Dynamic blocks
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. It preserves element types through supported comprehensions, conditionals and collection functions. Expression and schema errors inside the representative have possible certainty. `TFCK_DYNAMIC` remains deferred if no single element type is known.

@@ -30,6 +30,7 @@ Two principles decide most trade-offs:
 | Affected root modules and a GitHub action with annotations | Done | [README](../README.md#pull-requests) |
 | Provider versions that conflict between modules or with the lockfile | Done | [Rules](rules.md#provider-versions) |
 | Comparisons, lookups and defaults that contradict a type or validation | Done | [Rules](rules.md#comparisons-and-permitted-values) |
+| Inputs analyzed case by case: booleans, permitted strings and variable files | Done | [Rules](rules.md#cases) |
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
@@ -43,8 +44,7 @@ In order. An item is done when its row is in the acceptance table.
 
 1. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
 2. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
-3. **Stronger facts about values.** Carry permitted strings and number ranges through locals, module arguments and conditions, not only from an input to its direct use. Follow a null check to every place it protects, so that reads of optional objects can also be judged inside blocks with instances.
-4. **Fewer deferred checks** in roots that use many modules. The remaining categories are listed in [trials](trials.md).
+3. **Fewer deferred checks** in roots that use many modules. The remaining categories are listed in [trials](trials.md).
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 
@@ -57,6 +57,7 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 - **Reports show ordinary values and hide marked ones.** An earlier version withheld every value, which left a reader unable to repair a finding from the report. If any value of a resource is sensitive, ephemeral or write-only, its provider text and rejected value are withheld as a whole, because the provider sees the unmarked configuration and may quote any part of it. The debug trace still contains no values.
 - **An error in an instance of unknown count is an error.** It has `possible` certainty, since the instance may not exist, but every existing instance would fail.
 - **Ask the provider instead of maintaining constraint lists.** Catalogs remain for offline use. Extracting validators from provider source was considered and dropped, because probing the live validator covers the same cases without a list to maintain.
+- **Cases instead of value propagation.** Repeating the analysis per permitted value reuses every existing rule through locals, modules and providers. Tracking value sets through each kind of expression would have to be built and proven for each one.
 - **Findings about installed modules are limited to errors and unchecked parts.** The reader cannot edit that code, so advice about its style or intent is dropped.
 - **A stale installation is not analyzed.** If the recorded source or version no longer matches the call, the module stays deferred until `tfck init` runs again.
 - **Small decisions are pure functions with proven contracts.** Parsing, inference and transport are covered by tests instead.

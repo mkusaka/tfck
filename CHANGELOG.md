@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
+
 ## 0.1.0
 
 First release. The compatibility target is Terraform 1.15.0.

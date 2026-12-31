@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
@@ -330,6 +331,7 @@ type cachedProvider struct {
 }
 
 type schemaCache struct {
+	mu        sync.Mutex // Cases of one module are analyzed concurrently.
 	dir       string
 	ctx       context.Context
 	providers map[string]*cachedProvider
@@ -366,6 +368,8 @@ func (c *schemaCache) lookup(key, address, name string) *block {
 	if c == nil || c.ctx.Err() != nil {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	p := c.providers[address]
 	if p == nil {
 		return nil

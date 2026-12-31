@@ -32,6 +32,9 @@ type Options struct {
 	Rules             map[string]string // Severity by code, or "off"; see ReadRules.
 	Provider          *provider.Registry
 	Query             string
+	Cases             bool // Also analyze permitted values of root inputs one by one.
+
+	assume *assumption
 }
 type Location struct {
 	File      string `json:"file"`
