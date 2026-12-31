@@ -66,7 +66,13 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 	anchor := -1
 	// An external --var-file may have the same basename as an open input.
 	ambiguous := IsInput(di.File) && !di.LinkInput
-	if _, ok := w.open[di.File]; !ok || ambiguous {
+	external := di.ModuleCall.File != "" && strings.HasPrefix(di.File, "../")
+	direct := external && w.externalPath(di.File) != ""
+	if direct && w.docs[di.File] == nil && di.ModuleSource != nil {
+		w.docs[di.File] = newDocument(string(di.ModuleSource))
+	}
+	relocated := false
+	if _, ok := w.open[di.File]; (!ok && (!direct || w.docs[di.File] == nil)) || ambiguous {
 		for i, loc := range di.Related {
 			if _, ok := w.open[loc.File]; ok && (!ambiguous || loc.File != di.File) {
 				anchor, target = i, loc
@@ -74,8 +80,12 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 			}
 		}
 		if anchor < 0 {
-			return "", nil
+			if !external || !localName(di.ModuleCall.File) || w.docs[di.ModuleCall.File] == nil {
+				return "", nil
+			}
+			target = di.ModuleCall
 		}
+		relocated = true
 	}
 	doc := w.docs[target.File]
 	if doc == nil {
@@ -109,15 +119,15 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 			msg += "\n" + detail.label + ": " + shortDetail(detail.value)
 		}
 	}
-	if anchor >= 0 {
+	if relocated {
 		data["relocated"] = true
-	} else {
+	} else if b, ok := w.diagnosticBuffer(target.File); ok {
 		if di.Suggestion != "" {
-			data["editGuard"] = editGuard(doc, w.open[target.File], r, di.Code, di.Suggestion)
+			data["editGuard"] = editGuard(doc, b, r, di.Code, di.Suggestion)
 		}
 		if di.Severity == "warning" && di.Code != "TFCK_IGNORE" && hclsyntax.ValidIdentifier(di.Code) &&
 			(strings.HasPrefix(di.Code, "TFCK_") || strings.HasPrefix(di.Code, "TFCK-V")) {
-			data["ignoreGuard"] = editGuard(doc, w.open[target.File], r, di.Code, ignoreAction)
+			data["ignoreGuard"] = editGuard(doc, b, r, di.Code, ignoreAction)
 		}
 	}
 	item := object{"range": r, "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": msg}

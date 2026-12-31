@@ -164,7 +164,7 @@ Remaining diagnostics whose severity is `deferred`, ordered by total frequency a
 | Code | Symbolic | Concrete | Reason |
 | --- | ---: | ---: | --- |
 | `TFCK_SCHEMA` | 8,676 | 5,906 | No schema for the selected provider source and resource type. |
-| `TFCK_MODULE` | 5,578 | 5,134 | The module source is not available inside the analysis root. |
+| `TFCK_MODULE` | 5,578 | 5,134 | The local module directory or matching installed source is unavailable. |
 | `TFCK_SCOPE` | 2,050 | 1,988 | The runtime block, provider function, or scoped data validation is not implemented. |
 | `TFCK_CONDITION` | 2,282 | 164 | An assertion or condition needs a value not available statically. |
 | `TFCK_KEYS` | 1,064 | 296 | Instance keys or their plan-knownness could not be established. |

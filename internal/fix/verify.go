@@ -267,7 +267,7 @@ func revealedRepairs(ctx context.Context, v verification, inputs map[string]bool
 	}
 	report := v.report
 	report.Diagnostics = v.newErrors
-	more, err := collect(ctx, report, false, inputs, suppressed)
+	more, err := collect(ctx, report, false, inputs, suppressed, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -70,7 +71,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 		}
 		root, _ := filepath.Abs(opt.Root)
 		abs, _ := filepath.Abs(path)
-		if rel, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(rel) {
+		if rel, err := filepath.Rel(root, abs); err == nil {
 			inputs[filepath.ToSlash(rel)] = true
 		}
 	}
@@ -79,14 +80,14 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 		opt.Files = map[string][]byte{}
 	}
 	for name, b := range baseline.Sources {
-		if configPath(name) && !inputs[name] {
+		if configPath(configTail(name)) && !inputs[name] {
 			opt.Files[filepath.FromSlash(name)] = b
 		}
 	}
 	var accepted []repair
 	notes := &skipNotes{stderr: stderr, applied: result.changes}
 	for range maxRounds {
-		candidates, err := collect(ctx, baseline, unsafe, inputs, suppressed)
+		candidates, err := collect(ctx, baseline, unsafe, inputs, suppressed, notes)
 		if err != nil {
 			return result, err
 		}
@@ -154,11 +155,12 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 	return result, ctx.Err()
 }
 
-func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, suppressed map[string]string) ([]*repair, error) {
+func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, suppressed map[string]string, notes *skipNotes) ([]*repair, error) {
 	byFile := map[string][]analysis.Diagnostic{}
 	for _, d := range report.Diagnostics {
 		file := d.Range.File
-		if configPath(file) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
+		tail := configTail(file)
+		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
 			byFile[file] = append(byFile[file], d)
 		}
 	}
@@ -177,7 +179,8 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !local[filepath.Dir(filepath.FromSlash(name))] {
+		outside := strings.HasPrefix(name, "../")
+		if !outside && !local[filepath.Dir(filepath.FromSlash(name))] {
 			continue
 		}
 		src := parse(name, string(report.Sources[name]))
@@ -220,7 +223,11 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 				safety = "unsafe"
 			}
 			r := &repair{name, safety, report.Sources[name], f.changes, []finding{f}}
-			repairs = append(repairs, r)
+			if outside {
+				notes.add(r, fmt.Sprintf("outside the analysis root; use %q (relative to that root) as the root for tfck fix", path.Dir(name)))
+			} else {
+				repairs = append(repairs, r)
+			}
 			starts[at] = append(starts[at], r)
 		}
 	}

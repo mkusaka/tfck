@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -80,16 +79,11 @@ func readFrame(r *bufio.Reader) ([]byte, error) {
 	return nil, invalid
 }
 
-type diagnosticPublication struct {
-	version       int
-	static, shown []object
-}
-
 type stream struct {
-	mu      sync.Mutex
-	w       io.Writer
-	err     error
-	history map[string]diagnosticPublication
+	mu           sync.Mutex
+	w            io.Writer
+	err          error
+	publications map[string]diagnosticPublication
 }
 
 func (s *stream) send(v object) {
@@ -115,44 +109,18 @@ func (s *stream) write(b []byte, e error) {
 	}
 	_, s.err = fmt.Fprintf(s.w, "Content-Length: %d\r\n\r\n%s", len(b), b)
 }
-func (s *stream) diagnostics(ctx context.Context, b buffer, ds []object, live bool) {
-	msg := object{"method": "textDocument/publishDiagnostics", "params": object{"uri": b.uri, "version": b.version, "diagnostics": append([]object{}, ds...)}}
-	if s.history == nil {
-		s.sendContext(ctx, msg)
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil || ctx.Err() != nil {
-		return
-	}
-	last, ok := s.history[b.uri]
-	sameVersion := ok && last.version == b.version
-	if !sameVersion {
-		last = diagnosticPublication{version: b.version}
-	}
-	if !live {
-		// Saving an unchanged revision must not briefly clear live findings.
-		if sameVersion && reflect.DeepEqual(last.static, ds) {
-			return
-		}
-		last.static = ds
-	}
-	unchanged := sameVersion && reflect.DeepEqual(last.shown, ds)
-	if !unchanged {
-		data, err := encodeMessage(msg)
-		if ctx.Err() != nil {
-			return
-		}
-		s.write(data, err)
-	}
-	last.shown = ds
-	s.history[b.uri] = last
-}
 func (s *stream) fail(id json.RawMessage, code int, msg string) {
 	s.send(object{"id": id, "error": object{"code": code, "message": msg}})
 }
 func filePath(uri string) string {
+	path := localURIPath(uri)
+	if !isConfig(path) && !IsInput(path) && filepath.Base(path) != ".terraform.lock.hcl" {
+		return ""
+	}
+	return path
+}
+
+func localURIPath(uri string) string {
 	u, e := url.Parse(uri)
 	if e != nil || u.Scheme != "file" || u.Host != "" && u.Host != "localhost" || u.RawQuery != "" || u.Fragment != "" {
 		return ""
@@ -162,7 +130,7 @@ func filePath(uri string) string {
 		path = strings.TrimPrefix(path, "/")
 	}
 	path = filepath.FromSlash(path)
-	if !filepath.IsAbs(path) || (!isConfig(path) && !IsInput(path) && filepath.Base(path) != ".terraform.lock.hcl") || strings.ContainsRune(path, 0) {
+	if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
 		return ""
 	}
 	return filepath.Clean(path)
@@ -180,10 +148,14 @@ type buffer struct {
 	version int
 }
 type workspace struct {
-	snap   *snapshot
-	docs   map[string]*document
-	open   map[string]buffer
-	cancel context.CancelFunc
+	snap     *snapshot
+	docs     map[string]*document
+	open     map[string]buffer
+	linked   map[string]buffer
+	rootDir  string
+	folders  []string
+	external map[string]string
+	cancel   context.CancelFunc
 }
 
 func (w *workspace) refresh(root string) {
@@ -218,26 +190,6 @@ func (w *workspace) files() map[string][]byte {
 		files[name] = []byte(d.text)
 	}
 	return files
-}
-func (w *workspace) diagnosticSets(ctx context.Context, root string, ds []Diagnostic, related bool) map[string][]object {
-	byFile := map[string][]object{}
-	for _, di := range ds {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if name, item := w.render(root, di, related); item != nil {
-			byFile[name] = append(byFile[name], item)
-		}
-	}
-	return byFile
-}
-func (w *workspace) publish(ctx context.Context, s *stream, byFile map[string][]object, live bool) {
-	for _, name := range slices.Sorted(maps.Keys(w.open)) {
-		if ctx.Err() != nil {
-			return
-		}
-		s.diagnostics(ctx, w.open[name], byFile[name], live)
-	}
 }
 func capabilities() object {
 	return object{"capabilities": object{
@@ -314,11 +266,10 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		defer stop()
 	}
 	parent, finish := context.WithCancel(transport)
-	s := &stream{w: out}
+	s := &stream{w: out, publications: map[string]diagnosticPublication{}}
 	var validate Analyzer
 	closeProviders := func() {}
 	if start != nil {
-		s.history = make(map[string]diagnosticPublication)
 		var cleanup func()
 		validate, cleanup = start(parent, func(msg string) {
 			s.sendContext(parent, object{"method": "window/logMessage", "params": object{"type": 2, "message": msg}})
@@ -335,6 +286,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 	dynamicWatch := false
 	relatedInformation := false
 	documentChanges := false
+	folders := map[string]bool{}
 	schedule := func(w *workspace, root string, edit bool) {
 		if w.cancel != nil {
 			w.cancel()
@@ -344,6 +296,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		w.cancel = cancel
 		related := relatedInformation
 		revision := workspaces.overlay(root)
+		revision.folders = slices.Sorted(maps.Keys(folders))
 		var providerAt time.Time
 		if edit && validate != nil {
 			providerAt = time.Now().Add(providerEditIdle)
@@ -369,7 +322,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 				ds = analyze(ctx, root, files)
 			}
 			static := revision.diagnosticSets(ctx, root, ds, related)
-			revision.publish(ctx, s, static, false)
+			s.publish(ctx, root, static, false)
 			analysis.Unlock()
 			if validate == nil || ctx.Err() != nil {
 				return
@@ -384,7 +337,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			if ds := validate(ctx, root, files); ds != nil {
 				static = revision.diagnosticSets(ctx, root, ds, related)
 			}
-			revision.publish(ctx, s, static, true)
+			s.publish(ctx, root, static, true)
 		})
 	}
 	defer wg.Wait()
@@ -446,7 +399,9 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			continue
 		case "initialize":
 			var init struct {
-				Capabilities struct {
+				RootURI          string
+				WorkspaceFolders []struct{ URI string }
+				Capabilities     struct {
 					TextDocument struct {
 						PublishDiagnostics struct{ RelatedInformation bool }
 					}
@@ -457,11 +412,37 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 				}
 			}
 			if json.Unmarshal(msg.Params, &init) == nil {
+				for _, folder := range init.WorkspaceFolders {
+					if dir := localURIPath(folder.URI); dir != "" {
+						folders[dir] = true
+					}
+				}
+				if dir := localURIPath(init.RootURI); init.WorkspaceFolders == nil && dir != "" {
+					folders[dir] = true
+				}
 				dynamicWatch = init.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
 				relatedInformation = init.Capabilities.TextDocument.PublishDiagnostics.RelatedInformation
 				documentChanges = init.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
 			}
 			s.send(object{"id": id, "result": capabilities()})
+			continue
+		case "workspace/didChangeWorkspaceFolders":
+			var change struct {
+				Event struct{ Added, Removed []struct{ URI string } }
+			}
+			if json.Unmarshal(msg.Params, &change) == nil {
+				for _, folder := range change.Event.Removed {
+					delete(folders, localURIPath(folder.URI))
+				}
+				for _, folder := range change.Event.Added {
+					if dir := localURIPath(folder.URI); dir != "" {
+						folders[dir] = true
+					}
+				}
+				for dir, w := range workspaces {
+					schedule(w, dir, false)
+				}
+			}
 			continue
 		case "$/cancelRequest":
 			var p struct{ ID json.RawMessage }
@@ -486,7 +467,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		case "workspace/didChangeWatchedFiles", "workspace/didCreateFiles", "workspace/didDeleteFiles", "workspace/didRenameFiles":
 			dirs := workspaces.fileChanges(s, msg.Method, p)
 			for dir, w := range workspaces.affected(dirs) {
-				if dirs[dir] {
+				if _, changed := dirs[dir]; changed {
 					w.refresh(dir)
 				}
 				schedule(w, dir, false)
@@ -537,10 +518,8 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			default:
 				continue
 			}
-			for dir, target := range workspaces.affected(map[string]bool{root: true}) {
-				if dir == root || isConfig(name) {
-					schedule(target, dir, msg.Method == "textDocument/didChange")
-				}
+			for dir, target := range workspaces.affected(map[string]bool{root: isConfig(name)}) {
+				schedule(target, dir, msg.Method == "textDocument/didChange")
 			}
 			continue
 		}

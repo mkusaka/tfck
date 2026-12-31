@@ -79,12 +79,19 @@ func configPath(name string) bool {
 	return !slices.Contains(strings.Split(name, "/"), ".terraform")
 }
 
+func configTail(name string) string {
+	for strings.HasPrefix(name, "../") {
+		name = name[3:]
+	}
+	return name
+}
+
 // Only a source chain of ./ or ../ module calls makes a directory writable.
 // An installed module manifest can point anywhere, not just into .terraform.
 func localDirs(ctx context.Context, sources map[string][]byte, inputs map[string]bool) map[string]bool {
 	files := map[string][]string{}
 	for name := range sources {
-		if configPath(name) && !inputs[name] {
+		if configPath(configTail(name)) && !inputs[name] {
 			dir := filepath.Dir(filepath.FromSlash(name))
 			files[dir] = append(files[dir], name)
 		}

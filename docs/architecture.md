@@ -4,7 +4,7 @@
 
 The first slice connects a module snapshot to both the CLI and stdio server. The main design constraint is preserving evidence when evaluation cannot produce a value. The offline analyzer never reads state as an input to inference. A configuration may explicitly read a file through a built-in, subject to the evaluator's file policy.
 
-1. HCL v2 parses native and JSON files. A session owns locations, deduplication and expansion budgets. Local and already installed child modules can be resolved under the selected root.
+1. HCL v2 parses native and JSON files. A session owns locations, deduplication and expansion budgets. Local child modules can be resolved through `./` or `../`, including outside the selected root. Already installed modules are resolved through the root's manifest. Symlinked child directories are not followed.
 2. A module binds declarations before demand-driven evaluation. Call expansion, instance inputs and instance outputs are evaluated separately. Active and completed declarations distinguish cycles from shared dependencies. Each instance has its own input environment. A final walk checks declarations not needed by any output. References create edges in a debug snapshot; an edge to a call can represent a single output dependency.
 3. cty supplies conversion and partial values. A typed unknown, an unknown type, null and an empty collection have different behavior. For an unknown expansion, evaluate a representative instance. A known empty input produces no instance diagnostics. For a known object, bind entries separately to preserve heterogeneous shapes. Defer checks that could not be performed, not every unknown expansion. For example, an unknown condition still defers its check, but an input-only map with a valid `for_each` type does not defer the key check.
 4. Source tracing follows direct inputs and key-preserving projections. Fall back to the assignment when correlation cannot be established. Avoid printing dynamic keys or original values. The registry applies provider-specific marks before rendering trace attributes.
@@ -41,6 +41,6 @@ Input nodes record whether the source was symbolic, an assignment, an omitted de
 
 ## Editor input isolation
 
-Each diagnostics request captures configuration and input overlays together. A zero-byte open document supersedes its disk copy. Closed documents return to disk state. Configuration in an open descendant directory can satisfy a local module reference before the directory has been saved.
+Each diagnostics request captures configuration and input overlays together. A zero-byte open document supersedes its disk copy. Closed documents return to disk state. Open configuration buffers can satisfy relative module references, including sibling directories and directories not yet saved. A configuration edit rechecks open roots because a dependency need not be a descendant.
 
 The configured mode determines diagnostics on module code. Opening another environment file runs a separate concrete pass and publishes only findings in that file. Automatic inputs share Terraform precedence within one pass. Selecting an explicit file overrides automatic inputs. Only predicates referring exclusively to the declared variable can place validation failures on that assignment. Other predicates retain their declaration location.

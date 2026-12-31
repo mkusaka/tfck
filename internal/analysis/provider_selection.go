@@ -91,7 +91,7 @@ func (m *module) bindPlainProviders() error {
 	if !m.Provider.NeedsProviderSources() {
 		return nil
 	}
-	scan := &session{Options: m.Options, ctx: m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}}
+	scan := &session{Options: m.Options, rootDir: m.rootDir, ctx: m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}}
 	root := *m
 	root.session = scan
 	addresses := make(map[string]bool)

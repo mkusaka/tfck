@@ -141,7 +141,7 @@ func editorProviderSession(explicit bool, attach func(context.Context, string) (
 // Evaluate each unselected environment independently. Only its own input
 // diagnostics belong in the preview; sibling files keep the selected context.
 func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, files map[string][]byte) []lsp.Diagnostic {
-	opt.Root, opt.Files = root, files
+	opt.Root, opt.Files, opt.FixSources = root, files, true
 	opt.IgnoreEnvironment = opt.IgnoreEnvironment || !opt.Concrete
 	view, closeCache := opt.Provider.WithCachedSchemas(ctx, root)
 	defer closeCache()
@@ -185,6 +185,10 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 				ID: d.ID, Certainty: d.Certainty, Address: d.Address, Provider: d.Provider, ProviderVersion: d.ProviderVersion,
 				Expected: d.Expected, Actual: d.Actual, Suggestion: d.Suggestion, ProviderMessage: d.ProviderMessage,
 				LinkInput: lsp.CanLinkInput(root, r.File, cfg.Vars, cfg.Concrete),
+			}
+			if call := d.ModuleCall; call.File != "" {
+				diag.ModuleCall = lsp.Location{File: call.File, Line: call.Line, Column: call.Column, EndLine: call.EndLine, EndColumn: call.EndColumn}
+				diag.ModuleSource = report.Sources[r.File]
 			}
 			for _, other := range d.Related {
 				diag.Related = append(diag.Related, lsp.Location{File: other.File, Line: other.Line, Column: other.Column, EndLine: other.EndLine, EndColumn: other.EndColumn})

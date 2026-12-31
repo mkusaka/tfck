@@ -46,7 +46,7 @@ Suppressed findings do not block `diagnose`, appear in editor diagnostics or get
 
 ## Automatic fixes
 
-`tfck fix` previews verified edits in native `.tf` files in the root and its local modules. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
+`tfck fix` previews verified edits in native `.tf` files under the analysis root. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. It also skips edits to local modules outside the root, names the module directory to use as the new root, and never writes those edits even with `--unsafe`. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
 
 | Diagnostic | Safety | When an edit is available |
 | --- | --- | --- |
@@ -138,6 +138,8 @@ The oracle also accepts `nullable` written as a convertible constant string. Wit
 
 ## Module call sites
 
+Local sources beginning with `./` or `../` are resolved relative to the caller. Local module errors and advice are reported at the original, root-relative location, even when the source directory is outside the analysis root.
+
 Reading an output pulls in the inputs and declarations that output uses. A caller can feed an independent output back into another input without creating a cycle. `count`, `for_each`, and `depends_on` apply to the whole call. tfck still reports **TFCK_CYCLE** for a circular value or ordering dependency and checks declarations that no output references.
 
 A successfully analyzed single module call exports its declared outputs as attributes. For a declared output named `owner`, a caller's `try(module.worker.owner, "unknown")` returns the output even when the value is null. Likewise, `can(module.worker.owner)` cannot distinguish a null output from a populated one. These warnings refer to the caller. Warnings for fallback logic in the child still refer to its own expressions.
@@ -148,7 +150,7 @@ Output existence and value precision are independent. For unknown input objects,
 
 ## Installed modules
 
-After `terraform init`, tfck reads registry and Git modules through `.terraform/modules/modules.json`. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
+After `terraform init`, tfck reads registry and Git modules through `.terraform/modules/modules.json`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
 
 ## State migration and import blocks
 

@@ -59,7 +59,8 @@ func (m *module) hasVirtualDir(root, dir string) bool {
 		}
 	}
 	for k, b := range m.Files {
-		if filepath.Dir(k) == dir && configName(filepath.Base(k)) && b != nil {
+		k = filepath.FromSlash(k)
+		if filepath.Dir(k) == dir && safeFile(filepath.ToSlash(k)) && configName(filepath.Base(k)) && b != nil {
 			return true
 		}
 	}
