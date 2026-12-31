@@ -41,6 +41,7 @@ extract range.go 7 inRange cardinality conditionalPresence
 extract probe_policy.go 1 shouldWarnProbe
 extract block_policy.go 4 blockCardinality
 extract package_policy.go 5 providerPackageFailure
+extract cache_policy.go 1 cacheEntryMatches
 extract details_policy.go 1 rpcDetailsAllowed
 extract ../analysis/expansion_policy.go 6 countExpansionDecision keysExpansionDecision
 extract rpc_count_policy.go 5 rpcCountFinding
@@ -48,7 +49,7 @@ extract ../analysis/finding_policy.go 7 findingCertainty expansionSlot
 extract ../fix/edit_policy.go 10 overlaps changesConflict keepGap
 extract ../lsp/text_policy.go 10 clampByteRange consumeColumn
 extract ../../cmd/tfck/exit_policy.go 4 reportExit
-verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra details_policy.gobra rpc_count_policy.gobra
+verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra cache_policy.gobra details_policy.gobra rpc_count_policy.gobra
 verify default_policy.gobra refine_policy.gobra expansion_policy.gobra finding_policy.gobra
 verify edit_policy.gobra
 verify text_policy.gobra

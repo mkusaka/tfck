@@ -59,6 +59,57 @@ resource "fixture_item" "test" {
 	}
 }
 
+func TestIgnoreWarningQuickFix(t *testing.T) {
+	const name = "main.tf"
+	const source = "locals {\r\n  result = try(1)\r\n}\r\n"
+	root := t.TempDir()
+	opt := analysis.Options{Root: root, Files: map[string][]byte{name: []byte(source)}}
+	r, err := analysis.Analyze(t.Context(), opt)
+	if err != nil || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_TRY" {
+		t.Fatal(r.Diagnostics, err)
+	}
+	d := r.Diagnostics[0]
+	b := buffer{uri: fileURI(filepath.Join(root, name)), version: 1}
+	doc := newDocument(source)
+	w := workspace{open: map[string]buffer{name: b}, docs: map[string]*document{name: doc}}
+	var p params
+	p.TextDocument.URI = b.uri
+	warn := Diagnostic{File: name, Code: d.Code, Severity: d.Severity,
+		Line: d.Range.Line, Column: d.Range.Column, EndLine: d.Range.EndLine, EndColumn: d.Range.EndColumn}
+	set := func(di Diagnostic) {
+		t.Helper()
+		_, item := w.render(root, di, false)
+		raw, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Context.Diagnostics = []json.RawMessage{raw}
+	}
+	set(warn)
+	got := codeActions(t.Context(), name, doc, b, true, p)
+	at := position{1, 0}
+	text := "  # tfck:ignore TFCK_TRY\r\n"
+	want := object{"documentChanges": []object{{"textDocument": object{"uri": b.uri, "version": b.version},
+		"edits": []object{{"range": span{at, at}, "newText": text}}}}}
+	if len(got) != 1 || !reflect.DeepEqual(got[0]["edit"], want) || got[0]["isPreferred"] == true {
+		t.Fatal(got)
+	}
+	start := doc.lines[at.Line]
+	opt.Files[name] = []byte(source[:start] + text + source[start:])
+	r, err = analysis.Analyze(t.Context(), opt)
+	if err != nil || len(r.Diagnostics) != 0 || len(r.Suppressed) != 1 {
+		t.Fatal(r, err)
+	}
+	if actions := codeActions(t.Context(), name, newDocument(string(opt.Files[name])), b, true, p); len(actions) != 0 {
+		t.Fatal("offered a stale action", actions)
+	}
+	warn.Severity = "error"
+	set(warn)
+	if actions := codeActions(t.Context(), name, doc, b, true, p); len(actions) != 0 {
+		t.Fatal("offered to ignore an error", actions)
+	}
+}
+
 func TestCodeActionProtocol(t *testing.T) {
 	const traversal = `locals { x = local.item.nmae }`
 	for _, tc := range []struct {
@@ -72,6 +123,7 @@ func TestCodeActionProtocol(t *testing.T) {
 		{name: "undeclared reference", text: `locals { x = var.nmae.id }`, subject: "var.nmae.id", want: [2]int{17, 21}},
 		{name: "undeclared resource", text: `locals { x = sample_item.nmae.id }`, subject: "sample_item.nmae.id", want: [2]int{25, 29}},
 		{name: "attribute name", text: `locals { nmae = 1 }`, subject: "nmae", want: [2]int{9, 13}},
+		{name: "language block type", text: "variable \"x\" {\nvalidaton {}\n}", subject: "validaton", want: [2]int{0, 9}},
 		{name: "bare object key", text: `locals { x = { nmae = 1 } }`, subject: "nmae", want: [2]int{15, 19}},
 		{name: "quoted object key", text: `locals { x = { "nmae" = 1 } }`, subject: `"nmae"`, want: [2]int{16, 20}},
 		{name: "string value", text: `locals { x = "nmae" }`, subject: "nmae"},
@@ -126,6 +178,8 @@ func TestCodeActionProtocol(t *testing.T) {
 				suggestion = "name.invalid"
 			case "undeclared reference", "undeclared resource":
 				code = "TFCK_REFERENCE"
+			case "language block type":
+				code, suggestion = "TFCK_BLOCK", "validation"
 			}
 			go func() {
 				done <- ServeContext(ctx, r, out, func(_ context.Context, _ string, files map[string][]byte) []Diagnostic {
@@ -207,11 +261,12 @@ func TestCodeActionProtocol(t *testing.T) {
 			}
 			if len(actions) != 0 {
 				action := actions[0].(object)
-				if action["title"] != "Replace with name" || action["kind"] != "quickfix" || action["isPreferred"] != true {
+				if action["title"] != "Replace with "+suggestion || action["kind"] != "quickfix" || action["isPreferred"] != true {
 					t.Fatal(action)
 				}
 				start, end := tc.want[0], tc.want[1]
-				edit := object{"newText": "name", "range": object{"start": object{"line": float64(0), "character": float64(start)}, "end": object{"line": float64(0), "character": float64(end)}}}
+				line := float64(strings.Count(tc.text[:strings.Index(tc.text, tc.subject)], "\n"))
+				edit := object{"newText": suggestion, "range": object{"start": object{"line": line, "character": float64(start)}, "end": object{"line": line, "character": float64(end)}}}
 				want := object{"changes": object{uri: []any{edit}}}
 				if tc.versioned {
 					want = object{"documentChanges": []any{object{"textDocument": object{"uri": uri, "version": float64(1)}, "edits": []any{edit}}}}

@@ -79,7 +79,7 @@ func dynamicSchema(t *testing.T) *provider.Registry {
 		"limited":{"nesting_mode":"set","max_items":1,"block":`+child+`},
 		"single":{"nesting_mode":"single","block":`+child+`},
 		"labeled":{"nesting_mode":"map","block":`+labeled+`}
-	}}}}}}}`), 0600); err != nil {
+	}}}, "fixture_minimum":{"block":{"block_types":{"two":{"nesting_mode":"list","min_items":2,"block":`+child+`}}}}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r, err := provider.Load(path, "")
@@ -318,6 +318,105 @@ resource "fixture_rules" "test" {
 				t.Fatalf("got %v; want %v: %+v", got, tc.want, r.Diagnostics)
 			}
 		})
+	}
+}
+
+func TestBoundedDynamicCardinality(t *testing.T) {
+	reg := dynamicSchema(t)
+	for _, tc := range []struct {
+		field, expression, static string
+		want                      []string
+	}{
+		{"single", `var.on ? ["one"] : []`, "", nil},
+		{"single", `(local.optional)`, "", nil},
+		{"single", `tolist([for v in local.optional : v if var.on])`, "", nil},
+		{"single", `toset([for v in local.optional : v])`, "", nil},
+		{"single", `var.entry[*].name`, "", nil},
+		{"single", `lookup({rule = local.optional}, "rule", ["fallback", "fallback"])`, "", nil},
+		{"single", `lookup({(1) = local.optional}, "1")`, "", nil},
+		{"single", `try(var.entry.missing, local.optional)`, "", []string{"TFCK-V008:deferred:unknown", "TFCK_DYNAMIC:deferred:unknown"}},
+		{"single", `try(local.optional, ["fallback"])`, "", nil},
+		{"single", `coalesce(var.on ? tolist(["one"]) : null, tolist(["fallback"]))`, "", nil},
+		{"single", `concat(local.optional, ["second"])`, "", []string{"TFCK-V008:deferred:unknown"}},
+		{"single", `local.optional`, `single { cidr = "static" }`, []string{"TFCK-V008:deferred:unknown"}},
+		{"two", `local.optional`, "", []string{"TFCK-V005:error:definite"}},
+		{"required", `var.on ? ["one"] : ["two", "three"]`, "", nil},
+		{"required", `[for v in (var.on ? ["one"] : ["two"]) : v if var.on]`, "", []string{"TFCK-V008:deferred:unknown"}},
+		{"limited", `var.on ? ["one", "two"] : ["three", "four"]`, `limited { cidr = "same" }`, []string{"TFCK-V008:deferred:unknown"}},
+	} {
+		t.Run(tc.field+"/"+tc.expression, func(t *testing.T) {
+			extra, resource := tc.static, "fixture_rules"
+			if tc.field == "two" {
+				resource = "fixture_minimum"
+			} else if tc.field != "required" {
+				extra += "\n  required { cidr = \"static\" }"
+			}
+			opt := snapshot(t, fmt.Sprintf(`variable "on" { type = bool }
+variable "entry" { type = object({name = string}) }
+locals { optional = var.on ? ["one"] : [] }
+resource %q "test" {
+  %s
+  dynamic %q {
+    for_each = %s
+    iterator = row
+    content { cidr = row.value }
+  }
+}`, resource, extra, tc.field, tc.expression))
+			opt.Provider = reg
+			r := check(t, opt)
+			var got []string
+			for _, d := range r.Diagnostics {
+				if d.Severity == "warning" {
+					continue
+				}
+				got = append(got, d.Code+":"+d.Severity+":"+d.Certainty)
+				if d.Actual != "" {
+					t.Fatal("an unknown count has no actual value", d)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v; want %v: %+v", got, tc.want, r.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestDynamicBoundsAfterImplicitSetConversion(t *testing.T) {
+	opt := snapshot(t, `variable "label" { type = string }
+module "child" {
+  source = "./child"
+  labels = [var.label, "fixed"]
+}`)
+	opt.Files["child/main.tf"] = []byte(`variable "labels" { type = set(string) }
+resource "fixture_rules" "example" {
+  required { cidr = "static" }
+  dynamic "single" {
+    for_each = var.labels[*]
+    content { cidr = single.value }
+  }
+}`)
+	opt.Provider = dynamicSchema(t)
+	r := check(t, opt)
+	if len(r.Diagnostics) != 1 || r.Errors != 0 || r.Diagnostics[0].Code != "TFCK-V008" {
+		t.Fatalf("the input may deduplicate to one label, but may also have two: %+v", r.Diagnostics)
+	}
+}
+
+func TestDynamicBoundsAddAcrossBlocks(t *testing.T) {
+	opt := snapshot(t, `variable "on" { type = bool }
+resource "fixture_minimum" "test" {
+  dynamic "two" {
+    for_each = var.on ? ["one"] : ["two"]
+    content { cidr = two.value }
+  }
+  dynamic "two" {
+    for_each = var.on ? ["three"] : ["four"]
+    content { cidr = two.value }
+  }
+}`)
+	opt.Provider = dynamicSchema(t)
+	if r := check(t, opt); len(r.Diagnostics) != 0 {
+		t.Fatal(r.Diagnostics)
 	}
 }
 

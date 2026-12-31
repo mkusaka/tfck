@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 )
 
 type Registry struct {
+	cached     *schemaCache
 	types      map[string]*block
 	plain      map[string][]map[string]*block
 	bindings   map[string]string
@@ -48,7 +50,10 @@ type NestedBlocks map[string]BlockGroup
 
 type BlockGroup struct {
 	Instances    []BlockInstance
-	UnknownCount bool
+	UnknownCount bool // The materialized instances do not represent the whole group.
+	// Bounds on additional blocks, before any provider-side deduplication.
+	// A zero maximum with UnknownCount means unbounded.
+	AdditionalMin, AdditionalMax uint64
 }
 
 type BlockInstance struct {
@@ -75,11 +80,11 @@ type block struct {
 }
 
 type field struct {
-	ty                                                           cty.Type
-	required, computed, readOnly, deprecated, isBlock, sensitive bool
-	mode                                                         string
-	nested                                                       *block
-	min, max                                                     uint64
+	ty                                                                      cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive, writeOnly bool
+	mode                                                                    string
+	nested                                                                  *block
+	min, max                                                                uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -185,8 +190,11 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly, writeOnly: a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
+			if f.ty != cty.NilType {
+				return nil, invalidSchema
+			}
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
 			}
@@ -604,7 +612,18 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 			}
 		}
 	}
-	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, group.UnknownCount); {
+	unbounded := group.UnknownCount && group.AdditionalMax == 0
+	if group.UnknownCount {
+		if f.mode == "set" || f.mode == "map" {
+			// Additional blocks may duplicate one another or a real block.
+			lower = max(lower, min(group.AdditionalMin, 1))
+		} else {
+			lower += min(group.AdditionalMin, math.MaxUint64-lower)
+		}
+		unbounded = unbounded || group.AdditionalMax > math.MaxUint64-upper
+		upper += min(group.AdditionalMax, math.MaxUint64-upper)
+	}
+	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, unbounded); {
 	case fail:
 		show := !group.UnknownCount && lower == upper && len(marks) == 0 && !f.nested.sensitive && !suppliedMarks(nil, NestedBlocks{path: group})
 		f.badCount(path, int(lower), show, ds)

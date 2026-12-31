@@ -18,7 +18,7 @@ func TestCanceledDiscoverySkipsLockfileAndPackageWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	warnings, err := reg.AttachDiscovered(ctx, t.TempDir())
+	_, warnings, err := reg.AttachDiscovered(ctx, t.TempDir())
 	if !errors.Is(err, context.Canceled) || len(warnings) != 0 {
 		t.Fatalf("discovery looked for a lockfile after cancellation: %v %v", warnings, err)
 	}
@@ -50,16 +50,16 @@ func TestVerifyInstalledProvider(t *testing.T) {
 	} else {
 		t.Logf("could not create a package link: %v", err)
 	}
-	if got, err := verifiedProvider(t.Context(), dir, "test", []string{"h1:other-platform", hash}); err != nil || filepath.Base(got) != binary {
+	if got, actual, err := verifiedProvider(t.Context(), dir, "test", []string{"h1:other-platform", hash}); err != nil || filepath.Base(got) != binary || actual != hash {
 		t.Fatalf("valid package: %q, %v", got, err)
 	}
-	if got, err := verifiedProvider(t.Context(), dir, "absent", []string{hash}); got != "" || err == nil || !strings.Contains(err.Error(), "exactly one") {
+	if got, actual, err := verifiedProvider(t.Context(), dir, "absent", []string{hash}); got != "" || actual != "" || err == nil || !strings.Contains(err.Error(), "exactly one") {
 		t.Fatalf("no matching executable: %q, %v", got, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("modified notice"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := verifiedProvider(t.Context(), dir, "test", []string{hash, "zh:ignored"}); got != "" || err == nil || !strings.Contains(err.Error(), "does not match") {
+	if got, actual, err := verifiedProvider(t.Context(), dir, "test", []string{hash, "zh:ignored"}); got != "" || actual != "" || err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("tampered package: %q, %v", got, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "terraform-provider-test_extra.exe"), []byte("other bytes"), 0700); err != nil {
@@ -69,7 +69,7 @@ func TestVerifyInstalledProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := verifiedProvider(t.Context(), dir, "test", []string{hashWithDuplicate}); got != "" || err == nil || !strings.Contains(err.Error(), "exactly one") {
+	if got, actual, err := verifiedProvider(t.Context(), dir, "test", []string{hashWithDuplicate}); got != "" || actual != "" || err == nil || !strings.Contains(err.Error(), "exactly one") {
 		t.Fatalf("multiple matching executables: %q, %v", got, err)
 	}
 }

@@ -18,6 +18,60 @@ import (
 	"github.com/zclconf/go-cty/cty/convert"
 )
 
+func TestSymbolicCollectionBounds(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 31))
+	s := &session{ctx: t.Context(), Options: snapshot(t, ""), seen: map[string]bool{}}
+	m := s.newModule(nil, ".", "", nil)
+	bounded := cty.UnknownVal(cty.List(cty.String)).Refine().NotNull().CollectionLengthLowerBound(1).CollectionLengthUpperBound(3).NewValue()
+	symbolic := bindings{
+		"on": cty.UnknownVal(cty.Bool).RefineNotNull(), "label": cty.UnknownVal(cty.String),
+		"rows": bounded, "entry": cty.UnknownVal(cty.Object(map[string]cty.Type{"name": cty.String})),
+	}
+	for _, source := range []string{
+		`rows`, `on ? [label, "one"] : []`, `on ? rows : null`,
+		`[for row in rows : row]`, `[for row in rows : row if row != "one"]`,
+		`{for row in rows : row => row...}`, `concat(rows, on ? [label] : [])`,
+		`toset(concat(rows, [label]))`, `tolist(toset([label, "one"]))`,
+		`[for row in toset([label, "one"]) : row]`, `toset([label, "one"])[*]`,
+		`setunion([label], ["one"])[*]`,
+		`entry[*].name`, `lookup({items = on ? rows : []}, "items", ["fallback"])`,
+		`try(rows[1] == "one" ? [label] : [], rows)`, `coalesce(on ? rows : null, tolist([label]))`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			expr, ds := hclsyntax.ParseExpression([]byte(source), "main.tf", hcl.InitialPos)
+			if ds.HasErrors() {
+				t.Fatal(ds)
+			}
+			b := m.collectionBounds(expr, symbolic, m.eval(expr, symbolic))
+			checked := 0
+			for range 100 {
+				words := []cty.Value{cty.StringVal("one"), cty.StringVal("two"), cty.NullVal(cty.String)}
+				pick := func() cty.Value { return words[rng.IntN(len(words))] }
+				entry := cty.ObjectVal(bindings{"name": pick()})
+				if rng.IntN(2) == 0 {
+					entry = cty.NullVal(entry.Type())
+				}
+				entries := make([]cty.Value, 1+rng.IntN(3))
+				for i := range entries {
+					entries[i] = pick()
+				}
+				values := bindings{"on": cty.BoolVal(rng.IntN(2) == 0), "label": pick(), "rows": cty.ListVal(entries), "entry": entry}
+				v, ds := expr.Value(m.context(expr, values))
+				if ds.HasErrors() || v.IsNull() {
+					continue // Bounds only claim lengths for successful, non-null evaluations.
+				}
+				if !v.IsKnown() || v.LengthInt() < b.lower || v.LengthInt() > b.upper {
+					t.Fatalf("concrete result %#v outside [%d, %d]", v, b.lower, b.upper)
+				}
+				checked++
+			}
+			if checked == 0 {
+				t.Fatal("no successful concrete results")
+			}
+		})
+	}
+}
+
 const propertyChild = `variable "label" {
   type = string
   nullable = false

@@ -52,11 +52,13 @@ def stage_sources(args, repository, revision, stage):
     return root, size, digest.hexdigest()
 
 
-def diagnose(args, root, size, profile, mode, provider_bin=None, measure=False, seeded=False):
+def diagnose(args, root, size, profile, mode, provider_bins=(), measure=False, seeded=False):
     label = f"{root.name} {profile} {mode}"
     cmd = [args.binary, "diagnose", "--profile", profile, "--mode", mode, "--format", "json", "--root", str(root)]
-    if provider_bin:
-        cmd += ["--provider-validation", "rpc", "--provider-bin", provider_bin]
+    if provider_bins:
+        cmd += ["--provider-validation", "rpc"]
+        for binary in provider_bins:
+            cmd += ["--provider-bin", binary]
         label += " (with provider)"
     else:
         label += " (without provider)"
@@ -129,7 +131,7 @@ def main(argv=None):
     parser.add_argument("--measure", action="store_true", help="check repeatability over 30 cold CLI processes")
     parser.add_argument("--mutate", action="store_true", help="inject two errors in temporary copies")
     parser.add_argument("--provider-bin", action="append", default=[], metavar="NAME=FILE",
-                        help="trusted local executable for aws or google (repeatable)")
+                        help="trusted local executable for aws, google, or google-beta (repeatable)")
     snapshot = parser.add_mutually_exclusive_group()
     snapshot.add_argument("--verify", action="store_true", help="check both modes and profiles, then seed two errors")
     snapshot.add_argument("--update", action="store_true", help="rewrite reviewed provider-free counts for both modes and profiles")
@@ -138,9 +140,9 @@ def main(argv=None):
     providers = {}
     for assignment in args.provider_bin:
         name, _, binary = assignment.partition("=")
-        if name not in ("aws", "google") or not binary or name in providers:
-            parser.error("--provider-bin requires aws=FILE or google=FILE, once per provider")
-        providers[name] = binary
+        if name not in ("aws", "google", "google-beta") or not binary or name in providers:
+            parser.error("--provider-bin requires aws=FILE, google=FILE, or google-beta=FILE, once per provider")
+        providers[name] = f"hashicorp/{name}={binary}"
 
     matrix = args.verify or args.update
     golden = json.loads(GOLDEN.read_text(encoding="utf-8")) if matrix else {}
@@ -154,7 +156,8 @@ def main(argv=None):
             name = root.name
             if matrix and golden[name]["sha256"] != digest:
                 raise SystemExit(f"{name} source snapshot changed")
-            binary = providers.get(name.split("-")[1])
+            family = name.split("-")[1]
+            binaries = [providers[p] for p in (family, family + "-beta") if p in providers]
             for profile, mode in configurations:
                 label = f"{name} {profile} {mode}"
                 measure = args.measure and (not matrix or (profile, mode) == ("compatible", "symbolic"))
@@ -167,8 +170,8 @@ def main(argv=None):
                 if args.update:
                     golden[name].setdefault(mode, {})[profile] = counts
                 rpc = None
-                if binary:
-                    errors, _, rpc = diagnose(args, root, size, profile, mode, provider_bin=binary)
+                if binaries:
+                    errors, _, rpc = diagnose(args, root, size, profile, mode, provider_bins=binaries)
                     if mode == "symbolic" and errors:
                         failures.append(f"{label}: {errors} errors with provider")
                 coverage[profile, mode][name] = (offline, rpc)

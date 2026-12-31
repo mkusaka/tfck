@@ -18,6 +18,7 @@ Two principles decide most trade-offs:
 | Nullability, unreachable fallbacks, implicit conversions, duplicate and extra keys | Done | [Nullability](nullability.md), [rules](rules.md) |
 | Instance keys or counts that are only known after apply | Done | [Rules](rules.md) |
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
+| Cached schemas for static CLI and editor diagnostics | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |
 | Editor diagnostics, provider validation, quick fixes, hover, completion, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
@@ -30,9 +31,8 @@ Two principles decide most trade-offs:
 In order. An item is done when its row is in the acceptance table.
 
 1. **Unchecked blocks.** `TFCK_SCOPE` is the largest category that better analysis can remove: provider configuration, `check` data sources, provisioners, `import`, `moved` and `removed` blocks, and provider-defined functions. The plugin protocol can validate provider configuration, and provider schemas describe function signatures.
-2. **Schemas without a running provider.** Most deferred findings are missing schemas. Cache the schema of a verified provider locally, keyed by address, version and package hash, so that static runs and the first editor pass can use it.
-3. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
-4. **Release.** Tag a version after the [release gate](release.md) passes on one commit. Exit criteria now include the acceptance table and zero unexplained errors on the public corpus.
+2. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
+3. **Release.** Tag a version after the [release gate](release.md) passes on one commit. Exit criteria now include the acceptance table and zero unexplained errors on the public corpus.
 
 Open questions: whether remote modules should be read from the Terraform module cache of another root, and whether the compatibility target should move beyond Terraform 1.15.0.
 
@@ -67,10 +67,10 @@ Deferred findings in symbolic mode on three pinned public modules, compatible pr
 
 | | Before | Now |
 | --- | ---: | ---: |
-| Without a provider | 211 | 104 |
-| With the matching provider | 118 | 13 |
+| Without a provider | 211 | 100 |
+| With the stable providers | 118 | 4 |
 
-The remaining 104 are almost entirely missing provider schemas (97).
+Without providers, 97 of the 100 deferred findings are missing schemas. With stable providers, three input-dependent conditions and one Google beta schema remain deferred.
 
 ### Hosted evidence
 

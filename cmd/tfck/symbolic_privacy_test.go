@@ -73,6 +73,9 @@ resource "terraform_data" "key" {
 					if mode == "concrete" {
 						wantStatus, keyCode, providerCode = 1, "TFCK_KEY", "TFCK-V007"
 					}
+					if i%3 != 0 { // Ephemeral keys and persistent arguments fail even symbolically.
+						wantStatus, keyCode = 1, "TFCK_EPHEMERAL"
+					}
 					if status != wantStatus || !bytes.Contains(out.Bytes(), []byte(keyCode)) || !bytes.Contains(out.Bytes(), []byte(providerCode)) || format != "text" && !json.Valid(out.Bytes()) {
 						t.Fatalf("case %d (%s/%s/%s): expected key and provider findings, exit %d", i, mode, profile, format, status)
 					}
