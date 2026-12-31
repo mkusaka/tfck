@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hjson "github.com/hashicorp/hcl/v2/json"
+	"github.com/mkusaka/tfck/internal/pattern"
 	"github.com/mkusaka/tfck/internal/selector"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -138,6 +139,13 @@ func (n *blockNode) place() {
 	n.at, n.end = b.DefRange.Start.Byte, b.DefRange.End.Byte
 	if body, ok := b.Body.(*hclsyntax.Body); ok {
 		n.end = body.SrcRange.End.Byte
+		for _, a := range body.Attributes {
+			// The range of a block on one line stops before the closing brace.
+			if a.SrcRange.End.Byte >= n.end {
+				n.end += strings.IndexByte(n.idx.text[n.end:], '}') + 1
+			}
+		}
+		n.end -= len(n.idx.text[:n.end]) - len(strings.TrimRight(n.idx.text[:n.end], " \t\r\n"))
 	}
 	labels := b.Labels
 	if n.parent != nil {
@@ -462,9 +470,10 @@ func command(ctx context.Context, root string) (*project, string, error) {
 	return projects{}.project(ctx, []string{root}), root, nil
 }
 
-// A Query selects declarations by a selector, or by a position in a file such
-// as another tool or a diagnostic reports.
+// A Query selects code by a pattern, by a selector, or by a position in a file
+// such as another tool or a diagnostic reports.
 type Query struct {
+	Pattern      *pattern.Pattern
 	Selector     selector.Selector
 	File         string
 	Line, Column int
@@ -472,20 +481,18 @@ type Query struct {
 
 var filePosition = regexp.MustCompile(`^(.+\.(?:tf|tfvars|tftest\.hcl|tf\.json|tfvars\.json)):([0-9]+)(?::([0-9]+))?$`)
 
-// ParseQuery reads FILE:LINE[:COLUMN] or a selector.
-func ParseQuery(text string) (Query, error) {
-	if m := filePosition.FindStringSubmatch(text); m != nil {
-		q := Query{File: m[1], Column: 1}
-		q.Line, _ = strconv.Atoi(m[2])
-		if m[3] != "" {
-			q.Column, _ = strconv.Atoi(m[3])
-		}
-		if q.Line > 0 && q.Column > 0 {
-			return q, nil
-		}
+// ParsePosition reads FILE:LINE[:COLUMN].
+func ParsePosition(text string) (Query, bool) {
+	m := filePosition.FindStringSubmatch(text)
+	if m == nil {
+		return Query{}, false
 	}
-	s, err := selector.Parse(text)
-	return Query{Selector: s}, err
+	q := Query{File: m[1], Column: 1}
+	q.Line, _ = strconv.Atoi(m[2])
+	if m[3] != "" {
+		q.Column, _ = strconv.Atoi(m[3])
+	}
+	return q, q.Line > 0 && q.Column > 0
 }
 
 // at follows the name at a position to its declaration. Elsewhere it returns
@@ -559,19 +566,6 @@ func (p *project) find(root string, query Query) (out []*blockNode) {
 	return out
 }
 
-// Find lists the declarations below a directory that a query selects.
-func Find(ctx context.Context, root string, query Query, references, source bool) ([]Symbol, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	out := []Symbol{}
-	for _, n := range p.find(root, query) {
-		out = append(out, n.symbol(references, source))
-	}
-	return out, ctx.Err()
-}
-
 // An Edit replaces text in a file.
 type Edit struct {
 	Place
@@ -587,7 +581,9 @@ type Changes struct {
 	Edits []Edit `json:"edits"`
 	From  string `json:"from,omitempty"`
 	To    string `json:"to,omitempty"`
-	root  string
+	// Skipped matches hold more than the pattern mentions.
+	Skipped []Place `json:"skipped,omitempty"`
+	root    string
 }
 
 func (p *project) changes(root string, workspaceEdit any) Changes {
@@ -610,42 +606,31 @@ func (p *project) changes(root string, workspaceEdit any) Changes {
 			out.Edits = append(out.Edits, Edit{place(root, path, doc.text, start), doc.text[start:end], e["newText"].(string), path, start, end})
 		}
 	}
-	slices.SortFunc(out.Edits, func(a, b Edit) int {
+	sortEdits(out.Edits)
+	return out
+}
+
+func sortEdits(edits []Edit) {
+	slices.SortStableFunc(edits, func(a, b Edit) int {
 		if c := strings.Compare(a.path, b.path); c != 0 {
 			return c
 		}
 		return a.start - b.start
 	})
-	return out
 }
 
-// RenameSymbol prepares the rename of the one declaration that matches.
-func RenameSymbol(ctx context.Context, root string, query Query, name string) (Changes, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return Changes{}, err
+// apply makes sorted edits to the text of one file.
+func apply(text string, edits []Edit) (string, error) {
+	var out strings.Builder
+	last := 0
+	for _, e := range edits {
+		if e.start < last || e.end > len(text) || text[e.start:e.end] != e.Old {
+			return "", errors.New(e.File + " changed in the meantime")
+		}
+		out.WriteString(text[last:e.start] + e.New)
+		last = e.end
 	}
-	found := p.find(root, query)
-	switch {
-	case len(found) == 0:
-		return Changes{}, errors.New("nothing matches")
-	case len(found) > 1:
-		return Changes{}, fmt.Errorf("%d declarations match the selector, such as %s and %s; add [@module=...] or another condition", len(found),
-			found[0].symbol(false, false).Place, found[1].symbol(false, false).Place)
-	}
-	n := found[0]
-	q := params{NewName: name, Position: n.idx.pos(n.at)}
-	if n.key == "" {
-		return Changes{}, errors.New("this block has no name to change")
-	}
-	if at, _ := p.navigate("textDocument/prepareRename", n.dir, n.file, q); at == nil {
-		return Changes{}, errors.New("this name cannot be changed here")
-	}
-	edit, code := p.navigate("textDocument/rename", n.dir, n.file, q)
-	if code != 0 {
-		return Changes{}, errors.New("the new name is not a valid identifier or is already taken")
-	}
-	return p.changes(root, edit), ctx.Err()
+	return out.String() + text[last:], nil
 }
 
 // MovePath prepares a rename of a file or directory with the paths that refer
@@ -685,19 +670,15 @@ func (c Changes) Write() error {
 		if err != nil {
 			return errors.New("cannot read " + c.Edits[i].File)
 		}
-		var out strings.Builder
-		last := 0
-		for ; i < len(c.Edits) && c.Edits[i].path == path; i++ {
-			e := c.Edits[i]
-			if e.start < last || e.end > len(b) || string(b[e.start:e.end]) != e.Old {
-				return errors.New(e.File + " changed in the meantime")
-			}
-			out.Write(b[last:e.start])
-			out.WriteString(e.New)
-			last = e.end
+		first := i
+		for i < len(c.Edits) && c.Edits[i].path == path {
+			i++
 		}
-		out.Write(b[last:])
-		if err := os.WriteFile(path, []byte(out.String()), info.Mode().Perm()); err != nil {
+		text, err := apply(string(b), c.Edits[first:i])
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(text), info.Mode().Perm()); err != nil {
 			return errors.New("cannot write " + relative(c.root, path))
 		}
 	}
