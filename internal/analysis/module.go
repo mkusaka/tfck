@@ -76,6 +76,8 @@ type module struct {
 	hasBackend          bool
 	constantLocals      map[string]bool
 	actionTriggers      []triggeredAction
+	blockPath           string
+	blockGates          []hcl.Expression
 	importTargets       map[string]hcl.Range
 	importIDs           map[[2]string]importedObject
 	backend             *hcl.Block

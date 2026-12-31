@@ -336,6 +336,8 @@ type providerSource struct {
 	attrs  hcl.Attributes
 	scope  bindings
 	depth  int
+	path   string           // Names of the enclosing blocks, each followed by a dot.
+	gates  []hcl.Expression // Collections of the enclosing dynamic blocks.
 }
 
 func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[]providerSource, depth int, schema string) provider.NestedBlocks {
@@ -344,17 +346,24 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		return nil
 	}
 	grouped := provider.NestedBlocks{}
+	gates := len(m.blockGates)
+	defer func() { m.blockGates = m.blockGates[:gates] }()
 	for _, block := range native.Blocks {
 		if m.ctx.Err() != nil {
 			break
 		}
+		m.blockGates = m.blockGates[:gates]
 		add := func(name string, b hcl.Body, header hcl.Range, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
 			attrs := m.attributesOf(b)
 			for _, k := range sorted(attrs) {
 				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
+			outer := m.blockPath
+			m.blockPath += name + "."
+			path := m.blockPath
 			children := m.nested(b, scope, obj, sources, depth+1, schema)
+			m.blockPath = outer
 			group := grouped[name]
 			item := provider.BlockInstance{Value: cty.ObjectVal(obj), Children: children, Label: label, Sample: sample}
 			if sources != nil {
@@ -363,7 +372,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 					scope = maps.Clone(scope)
 					delete(scope, "each")
 				}
-				*sources = append(*sources, providerSource{header, b, attrs, scope, depth})
+				*sources = append(*sources, providerSource{header, b, attrs, scope, depth, path, slices.Clone(m.blockGates)})
 				item.Source = len(*sources)
 			}
 			group.Instances = append(group.Instances, item)
@@ -389,6 +398,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		a := attrs["for_each"]
+		if a != nil {
+			m.blockGates = append(m.blockGates, a.Expr)
+		}
 		contents := m.blocksOf(block.Body, "content")
 		if a == nil || len(contents) != 1 {
 			m.add("TFCK_DYNAMIC", "error", "Expected for_each and one content block", block.DefRange())
@@ -631,11 +643,15 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 			m.confirmRejections(resource, vals, nested, diagnostics)
 		}
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
+		m.checkReachable(resource, "", attrs, scope, nil, vals, nested, diagnostics)
+		for _, s := range sources {
+			m.checkReachable(resource, s.path, s.attrs, s.scope, s.gates, nil, nil, nil)
+		}
 		if b.Type != "ephemeral" {
 			diagnostics = append(diagnostics, m.Provider.EphemeralDiagnostics(resource, vals, nested)...)
 		}
 	}
-	m.addProviderDiagnostics(resource, providerSource{b.DefRange, config, attrs, scope, 0}, t.IsObjectType(), sources, diagnostics)
+	m.addProviderDiagnostics(resource, providerSource{header: b.DefRange, body: config, attrs: attrs, scope: scope}, t.IsObjectType(), sources, diagnostics)
 	result := cty.DynamicVal
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {

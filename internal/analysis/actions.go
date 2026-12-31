@@ -37,7 +37,7 @@ func (m *module) checkAction(b *hcl.Block, meta hcl.Attributes, config hcl.Body,
 			}
 		}
 	}
-	m.addProviderDiagnostics(key, providerSource{b.DefRange, config, attrs, scope, 0}, true, sources, m.Provider.ValidateBlocks(m.ctx, key, vals, nested))
+	m.addProviderDiagnostics(key, providerSource{header: b.DefRange, body: config, attrs: attrs, scope: scope}, true, sources, m.Provider.ValidateBlocks(m.ctx, key, vals, nested))
 }
 
 func (m *module) jsonActionConfig(body hcl.Body, scope bindings, vals bindings, sources *[]providerSource, key string, path []string) (hcl.Attributes, provider.NestedBlocks, bool) {
@@ -63,7 +63,7 @@ func (m *module) jsonActionConfig(body hcl.Body, scope bindings, vals bindings, 
 		if len(b.Labels) > 0 {
 			item.Label = cty.StringVal(b.Labels[0])
 		}
-		*sources = append(*sources, providerSource{b.DefRange, b.Body, a, scope, len(path) + 1})
+		*sources = append(*sources, providerSource{header: b.DefRange, body: b.Body, attrs: a, scope: scope, depth: len(path) + 1})
 		item.Source = len(*sources)
 		group := nested[b.Type]
 		group.Instances = append(group.Instances, item)
