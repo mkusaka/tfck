@@ -11,15 +11,18 @@ import (
 )
 
 // Bound expression and reference work, including cycles and repeated aliases.
-type expansionWalk int
+type expansionWalk struct {
+	steps int
+	data  int // Depth of data sources whose arguments are being walked.
+}
 
-const expansionWalkBudget expansionWalk = 1024
+var expansionWalkBudget = expansionWalk{steps: 1024}
 
 type expansionScope map[string]func(hcl.Traversal, bool) expansionDependency
 
 func (w *expansionWalk) step() bool {
-	*w--
-	return *w >= 0
+	w.steps--
+	return w.steps >= 0
 }
 
 func nonnegativeInteger(v cty.Value) bool {
@@ -343,7 +346,10 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	if root == "path" || root == "terraform" {
 		return expansionPlan
 	}
-	if len(tr) < 2 || root == "data" || root == "ephemeral" {
+	if root == "data" {
+		return w.dataSource(m, tr)
+	}
+	if len(tr) < 2 || root == "ephemeral" {
 		return expansionUnknown
 	}
 	name := traversalName(tr[1])
@@ -366,7 +372,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 		}
 		return w.expr(m, d.expr, tail, keys, nil)
 	}
-	if d.block == nil {
+	if d.block == nil || w.data > 0 && d.block.Type == "resource" {
 		return expansionUnknown
 	}
 	attrs := attributes(d.block.Body)
@@ -443,6 +449,49 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 			}
 			return max(dep, expansionApply)
 		}
+	}
+	return expansionUnknown
+}
+
+// dataSource reports whether Terraform reads a data source during planning. It waits
+// for apply if an argument refers to a managed resource, even to a value known
+// during planning, or if depends_on applies to it, also through a module call.
+func (w *expansionWalk) dataSource(m *module, tr hcl.Traversal) expansionDependency {
+	if len(tr) < 3 {
+		return expansionUnknown
+	}
+	d := m.items["data."+traversalName(tr[1])+"."+traversalName(tr[2])]
+	if d == nil || d.invalid || d.active || d.block == nil {
+		return expansionUnknown
+	}
+	for p := m; p.parent != nil; p = p.parent {
+		if p.caller == nil || attributes(p.caller.block.Body)["depends_on"] != nil {
+			return expansionUnknown
+		}
+	}
+	body, ok := d.block.Body.(*hclsyntax.Body)
+	if !ok || body.Attributes["depends_on"] != nil {
+		return expansionUnknown
+	}
+	w.data++
+	defer func() { w.data-- }()
+	scope := w.iteration(m, attributes(body))
+	var known func(*hclsyntax.Body) bool
+	known = func(body *hclsyntax.Body) bool {
+		for name, a := range body.Attributes {
+			if name != "provider" && w.expr(m, a.Expr, nil, false, scope) != expansionPlan {
+				return false
+			}
+		}
+		for _, b := range body.Blocks {
+			if b.Type != "lifecycle" && !known(b.Body) {
+				return false
+			}
+		}
+		return true
+	}
+	if known(body) {
+		return expansionPlan
 	}
 	return expansionUnknown
 }
