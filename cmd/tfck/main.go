@@ -180,6 +180,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		reg = view
 	}
 	opt := analysis.Options{Trace: command == "debug" || command == "explain" || command == "type", Root: *root, Provider: reg, Vars: vars, Strict: *profile == "strict", Concrete: *mode == "concrete" || len(vars) > 0}
+	if command != "lsp" && command != "constraints" {
+		if opt.Rules, err = analysis.ReadRules(*root); err != nil {
+			return fail(err.Error())
+		}
+	}
 	enc := json.NewEncoder(out)
 	switch command {
 	case "fix":
