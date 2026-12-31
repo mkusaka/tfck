@@ -20,6 +20,7 @@ Two principles decide most trade-offs:
 | Language-level errors: sensitive and ephemeral values, arguments of language blocks, constant-only arguments, `ignore_changes` paths | Done; the remaining gaps are listed below | [Rules](rules.md) |
 | Installation of modules and providers without reading state (`tfck init`) | Done | [README](../README.md#start) |
 | Local modules outside the root and installed modules | Done | [Rules](rules.md#installed-modules) |
+| Provider upgrades: a changed lockfile makes its root affected, and the new schema shows removed and deprecated arguments | Done | [README](../README.md#pull-requests) |
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
 | Cached schemas for static CLI and editor diagnostics | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
@@ -42,7 +43,10 @@ In order. An item is done when its row is in the acceptance table.
 
 1. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
 2. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
-3. **Fewer deferred checks** in roots that use many modules. The remaining categories are listed in [trials](trials.md).
+3. **Stronger facts about values.** Carry permitted strings and number ranges through locals, module arguments and conditions, not only from an input to its direct use. Follow a null check to every place it protects, so that reads of optional objects can also be judged inside blocks with instances.
+4. **Fewer deferred checks** in roots that use many modules. The remaining categories are listed in [trials](trials.md).
+
+Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 
 Open questions: whether the compatibility target should move beyond Terraform 1.15.0.
 
