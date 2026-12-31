@@ -20,7 +20,17 @@ func collections(m map[string]fn) {
 			if e != nil {
 				return cty.NilVal, invalid
 			}
-			return v, nil
+			return NormalizeSetLengths(v), nil
+		}})
+	}
+	for _, name := range []string{"setunion", "setproduct", "convert"} {
+		f := m[name]
+		m[name] = function.New(&function.Spec{Params: f.Params(), VarParam: f.VarParam(), Type: f.ReturnTypeForValues, Impl: func(a []value, _ typ) (value, error) {
+			v, err := f.Call(a)
+			if err != nil {
+				return v, err
+			}
+			return NormalizeSetLengths(v), nil
 		}})
 	}
 	for _, name := range []string{"sensitive", "nonsensitive", "issensitive", "ephemeralasnull"} {
@@ -253,6 +263,25 @@ func collections(m map[string]fn) {
 		return cty.ListVal(out), nil
 	}})
 }
+
+// NormalizeSetLengths makes uncertain set sizes explicit before HCL splats or
+// comprehensions can iterate placeholders as if they were distinct elements.
+func NormalizeSetLengths(v cty.Value) cty.Value {
+	if !v.IsKnown() || v.IsWhollyKnown() {
+		return v
+	}
+	out, _ := cty.Transform(v, func(_ cty.Path, item cty.Value) (cty.Value, error) {
+		u, marks := item.Unmark()
+		if !u.Type().IsSetType() || !u.IsKnown() || u.IsNull() || u.Length().IsKnown() {
+			return item, nil
+		}
+		_, allMarks := item.UnmarkDeep()
+		return cty.UnknownVal(u.Type()).Refine().NotNull().CollectionLengthLowerBound(1).
+			CollectionLengthUpperBound(u.LengthInt()).NewValue().WithMarks(marks, allMarks), nil
+	})
+	return out
+}
+
 func lookupType(a []value) (typ, error) {
 	if len(a) > 3 {
 		return cty.NilType, invalid

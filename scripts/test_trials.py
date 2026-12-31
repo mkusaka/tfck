@@ -43,7 +43,8 @@ class TestTrials(unittest.TestCase):
 
     def diagnose(self, cmd, **kwargs):
         root = Path(cmd[cmd.index("--root") + 1])
-        binary = cmd[cmd.index("--provider-bin") + 1] if "--provider-bin" in cmd else None
+        binaries = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--provider-bin"]
+        binary = binaries[0] if len(binaries) == 1 else tuple(binaries) if binaries else None
         if binary:
             self.assertEqual(cmd[cmd.index("--provider-validation") + 1], "rpc")
         else:
@@ -72,13 +73,20 @@ class TestTrials(unittest.TestCase):
     def test_optional_rpc_and_deferred_totals(self):
         output = self.run_trials("--provider-bin", "aws=aws-fixture", "--provider-bin", "google=google-fixture")
         self.assertEqual(self.calls, [
-            (self.projects[0], None), (self.projects[0], "aws-fixture"),
-            (self.projects[1], None), (self.projects[1], "google-fixture"),
+            (self.projects[0], None), (self.projects[0], "hashicorp/aws=aws-fixture"),
+            (self.projects[1], None), (self.projects[1], "hashicorp/google=google-fixture"),
         ])
         table = output[output.index("| Project"):]
         self.assertIn(f"| {self.projects[0]} | 1 (TFCK_SCHEMA: 1) | 0 |", table)
         self.assertIn("| Total | 2 (TFCK_SCHEMA: 2) | 0 |", table)
         self.assertNotIn("TFCK_WARNING", table)
+
+    def test_google_beta_runs_with_stable_google_in_one_invocation(self):
+        self.run_trials("--provider-bin", "google=stable-fixture", "--provider-bin", "google-beta=beta-fixture")
+        self.assertEqual(self.calls, [
+            (self.projects[0], None), (self.projects[1], None),
+            (self.projects[1], ("hashicorp/google=stable-fixture", "hashicorp/google-beta=beta-fixture")),
+        ])
 
     def test_update_verify_and_reject_symbolic_rpc_error(self):
         before = self.golden.read_bytes()

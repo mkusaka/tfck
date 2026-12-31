@@ -2,10 +2,12 @@ package analysis
 
 import (
 	"maps"
+	"math"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -71,7 +73,8 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			if m.report.Errors == before {
 				dep = walk.expr(m, x.Expr, nil, false, nil)
 			}
-			proven := dep != expansionUnknown && walk.count(m, x.Expr, v)
+			proof := expansionWalkBudget
+			proven := m.report.Errors == before && proof.count(m, x.Expr, v)
 			warn, deferred := countExpansionDecision(dep, proven)
 			if warn {
 				m.applyKeys("Count may depend on an attribute computed at apply", x.Range)
@@ -304,6 +307,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			m.add("TFCK_DYNAMIC", "error", "Expected for_each and one content block", block.DefRange())
 			continue
 		}
+		before := m.report.Errors
 		coll, marks := m.eval(a.Expr, scope).Unmark()
 		labels := attrs["labels"]
 		t := coll.Type()
@@ -337,27 +341,42 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			}
 			add(name, contents[0].Body, contents[0].DefRange, inner, label, sample)
 		}
-		unknownCount := func() {
+		unknownCount := func(bounds collectionBounds) {
 			group := grouped[name]
+			upper := bounds.upper
+			if group.UnknownCount {
+				if group.AdditionalMax == 0 {
+					upper = math.MaxInt
+				} else {
+					upper = addLengths(int(group.AdditionalMax), upper)
+				}
+			}
 			group.UnknownCount = true
+			group.AdditionalMin = uint64(addLengths(int(group.AdditionalMin), bounds.lower))
+			group.AdditionalMax = 0
+			if upper != math.MaxInt {
+				group.AdditionalMax = uint64(upper)
+			}
 			grouped[name] = group
 		}
 		reserve := func() bool {
 			if m.ctx.Err() != nil {
-				unknownCount()
 				return false
 			}
 			m.budget--
 			if m.budget < 0 {
-				unknownCount()
 				m.add("TFCK_LIMIT", "deferred", "Dynamic expansion exceeds budget", a.Range)
 				return false
 			}
 			return true
 		}
-		empty := t.IsObjectType() && len(t.AttributeTypes()) == 0 || t.IsTupleType() && t.Length() == 0 || t.IsCollectionType() && coll.Range().LengthUpperBound() == 0
-		if !empty && (!coll.IsKnown() || t.IsSetType() && !coll.Length().IsKnown()) {
-			unknownCount()
+		bounds := valueBounds(coll)
+		unknown := !coll.IsKnown() || t.IsSetType() && !coll.Length().IsKnown()
+		if unknown && m.report.Errors == before && bounds.lower != bounds.upper {
+			bounds = m.collectionBounds(a.Expr, scope, coll)
+		}
+		if unknown && bounds.upper != 0 {
+			unknownCount(bounds)
 			key, value := dynamicElement(t)
 			if value.Type() == cty.DynamicPseudoType {
 				m.add("TFCK_DYNAMIC", "deferred", "Dynamic block element type is unknown", a.Range)
@@ -369,7 +388,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			}
 			continue
 		}
-		if empty || coll.LengthInt() == 0 {
+		if bounds.upper == 0 {
 			inner := iteratorScope(scope, iter, cty.DynamicVal)
 			if labels != nil {
 				m.checkReferenceExpr(labels.Expr, inner)
@@ -377,7 +396,12 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			m.checkNestedBody(contents[0].Body, inner)
 			continue
 		}
-		for it := coll.ElementIterator(); it.Next() && reserve(); {
+		remaining := coll.LengthInt()
+		for it := coll.ElementIterator(); it.Next(); remaining-- {
+			if !reserve() {
+				unknownCount(collectionBounds{remaining, remaining})
+				break
+			}
 			k, v := it.Element()
 			at(k, v, false)
 		}
@@ -513,7 +537,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	if t.IsObjectType() {
 		for k, typ := range t.AttributeTypes() {
 			if v, ok := vals[k]; ok {
-				vals[k] = m.Provider.ResultValue(resource, k, v)
+				vals[k] = builtin.NormalizeSetLengths(m.Provider.ResultValue(resource, k, v))
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
