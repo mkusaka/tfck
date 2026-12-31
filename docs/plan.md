@@ -31,6 +31,7 @@ Two principles decide most trade-offs:
 | Provider versions that conflict between modules or with the lockfile | Done | [Rules](rules.md#provider-versions) |
 | Comparisons, lookups and defaults that contradict a type or validation | Done | [Rules](rules.md#comparisons-and-permitted-values) |
 | Inputs analyzed case by case: booleans, permitted strings and variable files | Done | [Rules](rules.md#cases) |
+| `terraform test` files: references, types and decidable assertions | Done; mocked values are not checked against schemas | [Rules](rules.md#test-files) |
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
@@ -42,11 +43,10 @@ Two principles decide most trade-offs:
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Test files.** `terraform test` files (`*.tftest.hcl`) are configuration too: 347 of them exist in the surveyed repositories. Check references to variables, outputs and earlier runs, the types of supplied variables, and the names and types in mocked resources.
-2. **Editor.** Show cases in the language server, and complete provider arguments from the schema cache.
-3. **More automatic fixes**, where the intent is certain, such as `var.names == []`. Range mismatches, null and default combinations and removed resources stay manual.
-4. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
-5. **Checks across revisions and roots.** See below.
+1. **Editor.** Show cases in the language server, and complete provider arguments from the schema cache.
+2. **More automatic fixes**, where the intent is certain, such as `var.names == []`. Range mismatches, null and default combinations and removed resources stay manual.
+3. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
+4. **Checks across revisions and roots.** See below.
 
 ### Wider checks that need no state
 

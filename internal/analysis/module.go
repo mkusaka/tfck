@@ -72,6 +72,7 @@ type module struct {
 	stateBlocks         hcl.Blocks
 	instancePath        stateAddress
 	settings            map[string]hcl.Range
+	testCases           []assumption
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -147,6 +148,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	}
 	m.readEnvironment()
 	m.run()
+	if opt.assume != nil && opt.assume.test != nil {
+		m.checkTestRun(opt.assume.test)
+	}
 	if opt.assume == nil || len(m.stateBlocksOf("import")) > 0 {
 		m.checkMoves()
 	}

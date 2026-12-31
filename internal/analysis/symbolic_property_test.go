@@ -400,7 +400,7 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 				// These bodies have no virtual trace nodes. The query returns true
 				// on a real witness and null otherwise; Answer exposes nullability.
 				input.Query = fmt.Sprintf(`(length(local.labels) > 0 && %s && length([
-  for item in fixture_rules.item : item if length([for rule in item.ingress : rule if can(rule.child[0])]) > 0
+  for item in fixture_rules.item : item if length([for rule in item.ingress : rule if length(rule.child) > 0]) > 0
 ]) > 0) ? true : null`, groups)
 			}
 			r := check(t, input)
