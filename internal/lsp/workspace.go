@@ -7,7 +7,7 @@ import (
 	"slices"
 )
 
-var patterns = []string{"**/*.tf", "**/*.tf.json", "**/*.tfvars", "**/*.tfvars.json", "**/.terraform.lock.hcl"}
+var patterns = []string{"**/*.tf", "**/*.tf.json", "**/*.tfvars", "**/*.tfvars.json", "**/.terraform.lock.hcl", "**/.tfck.hcl"}
 
 func fileOperations() object {
 	var filters []object
@@ -19,6 +19,13 @@ func fileOperations() object {
 		"fileOperations":   object{"didCreate": opts, "didRename": opts, "didDelete": opts},
 		"workspaceFolders": object{"supported": true, "changeNotifications": true},
 	}
+}
+
+// changesRules reports a change to a rules file, which applies to any module below it.
+func (p params) changesRules() bool {
+	rules := func(uri string) bool { return filepath.Base(localURIPath(uri)) == ".tfck.hcl" }
+	return slices.ContainsFunc(p.Changes, func(c struct{ URI string }) bool { return rules(c.URI) }) ||
+		slices.ContainsFunc(p.Files, func(f fileChange) bool { return rules(f.URI) || rules(f.OldURI) || rules(f.NewURI) })
 }
 
 type projects map[string]*workspace

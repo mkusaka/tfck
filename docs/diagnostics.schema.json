@@ -96,7 +96,7 @@
       }
     },
     "suppressed": {
-      "description": "IDs omitted from diagnostics by inline comments or --suppress. Reasons are not included; suppressed errors do not contribute to the error count.",
+      "description": "IDs omitted from diagnostics by inline comments, --suppress or a rule that is off in .tfck.hcl. Reasons are not included; suppressed errors do not contribute to the error count.",
       "type": "array",
       "items": {
         "type": "string"

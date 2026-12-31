@@ -28,7 +28,8 @@ type Options struct {
 	Files             map[string][]byte // root-relative names, including overlays for local modules
 	Vars              []string
 	Strict, Concrete  bool
-	IgnoreEnvironment bool // Concrete editor previews need not use process inputs.
+	IgnoreEnvironment bool              // Concrete editor previews need not use process inputs.
+	Rules             map[string]string // Severity by code, or "off"; see ReadRules.
 	Provider          *provider.Registry
 	Query             string
 }
@@ -289,6 +290,9 @@ func (s *session) finish() Report {
 	if len(s.ignores) > 0 {
 		s.applyIgnores()
 		slices.SortFunc(s.report.Diagnostics, order)
+	}
+	if len(s.Rules) > 0 {
+		s.applyRules()
 	}
 	return s.report
 }

@@ -36,6 +36,26 @@ A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
+## Rule levels
+
+Put a `.tfck.hcl` in the root module or any parent directory to change the level of a rule:
+
+```hcl
+rules {
+  TFCK_DEFAULT_NON_NULL = "off"
+  TFCK_TRY              = "error"
+  TFCK-V004             = "warn"
+}
+```
+
+The nearest file applies as a whole; files are not merged. The search ends at the directory that contains `.git`. Rules that are not listed keep their default level, and the file takes precedence over `--profile`, which still decides which checks run.
+
+`off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
+
+An unknown rule, level or block is an error with exit status 2. The editor shows it as `TFCK_CONFIG`, uses the default levels, and reanalyzes when the file changes on disk.
+
+To hide a single finding, use an inline suppression instead.
+
 ## Inline suppressions
 
 Use `# tfck:ignore CODE[,CODE...] reason` in a native `.tf` or `.tfvars` file. `//` and single-line `/* ... */` comments also work. List at least one public `TFCK_*` or `TFCK-V*` code; wildcards are not supported and the reason is optional. A trailing comment matches findings that start on its line. A comment on its own line matches the next line that is not blank or a comment. Before a block, it covers only findings anchored at the header. Text inside strings, heredocs or JSON is not a comment.

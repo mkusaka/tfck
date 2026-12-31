@@ -148,6 +148,22 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 	opt.Provider = view
 	// A successful empty result replaces the static set; nil means no pass.
 	ds := []lsp.Diagnostic{}
+	// Report a condition of the whole root once per open configuration file.
+	notice := func(code, severity, message string) {
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			if filepath.Base(name) != name || files[name] == nil || lsp.IsInput(name) {
+				continue
+			}
+			ds = append(ds, lsp.Diagnostic{File: name, Code: code, Severity: severity, Certainty: "unknown",
+				Message: message, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(code+"/"+name)))[:24],
+				Line: 1, Column: 1, EndLine: 1, EndColumn: 1})
+		}
+	}
+	rules, err := analysis.ReadRules(root)
+	if err != nil {
+		notice("TFCK_CONFIG", "warning", err.Error()+". Showing default levels.")
+	}
+	opt.Rules = rules
 	duplicate := false
 	collect := func(cfg analysis.Options, include func(string) bool) {
 		report, err := analysis.Analyze(ctx, cfg)
@@ -161,14 +177,7 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 			cfg.Concrete = false
 			report, err = analysis.Analyze(ctx, cfg)
 			if err == nil {
-				for _, name := range slices.Sorted(maps.Keys(files)) {
-					if filepath.Base(name) != name || files[name] == nil || lsp.IsInput(name) {
-						continue
-					}
-					ds = append(ds, lsp.Diagnostic{File: name, Code: "TFCK_INPUT_UNAVAILABLE", Severity: "deferred", Certainty: "unknown",
-						Message: "Input file unavailable. Showing symbolic diagnostics.", ID: fmt.Sprintf("%x", sha256.Sum256([]byte("TFCK_INPUT_UNAVAILABLE/"+name)))[:24],
-						Line: 1, Column: 1, EndLine: 1, EndColumn: 1})
-				}
+				notice("TFCK_INPUT_UNAVAILABLE", "deferred", "Input file unavailable. Showing symbolic diagnostics.")
 			}
 		}
 		if err != nil {

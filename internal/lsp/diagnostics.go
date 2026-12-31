@@ -125,7 +125,7 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 		if di.Suggestion != "" {
 			data["editGuard"] = editGuard(doc, b, r, di.Code, di.Suggestion)
 		}
-		if di.Severity == "warning" && di.Code != "TFCK_IGNORE" && hclsyntax.ValidIdentifier(di.Code) &&
+		if di.Severity == "warning" && di.Code != "TFCK_IGNORE" && di.Code != "TFCK_CONFIG" && hclsyntax.ValidIdentifier(di.Code) &&
 			(strings.HasPrefix(di.Code, "TFCK_") || strings.HasPrefix(di.Code, "TFCK-V")) {
 			data["ignoreGuard"] = editGuard(doc, b, r, di.Code, ignoreAction)
 		}

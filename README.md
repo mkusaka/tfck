@@ -67,7 +67,7 @@ Use `--format json` for an array of edits with relative `file`, `range` (1-based
 
 Run `go test ./...` for the offline suite. CI also runs race checks, fuzzing, provider validation, Gobra, mutation tests, differential checks and performance budgets. Report issues with an anonymized minimal fixture, version and expected diagnostic. Never upload state, real variable files or credentials.
 
-For a finding on a single line, add `# tfck:ignore CODE reason` on that line or immediately before it. Use `--suppress FILE` for reviewed exceptions pinned to exact diagnostic IDs, with a JSON object mapping IDs to nonempty justification strings. Neither form suppresses syntax errors or deferred checks. The JSON report lists applied IDs without the reasons. See [inline suppressions](docs/rules.md#inline-suppressions) for scope and stale-comment warnings.
+To turn a rule off or change it to a warning or an error, add a [`.tfck.hcl`](docs/rules.md#rule-levels). For a finding on a single line, add `# tfck:ignore CODE reason` on that line or immediately before it. Use `--suppress FILE` for reviewed exceptions pinned to exact diagnostic IDs, with a JSON object mapping IDs to nonempty justification strings. Neither form suppresses syntax errors or deferred checks. The JSON report lists applied IDs without the reasons. See [inline suppressions](docs/rules.md#inline-suppressions) for scope and stale-comment warnings.
 
 [Public project trials](docs/trials.md) record the evaluated revisions and outstanding checks.
 
