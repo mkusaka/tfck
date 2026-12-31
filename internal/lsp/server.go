@@ -17,8 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 type object = map[string]any
@@ -32,6 +30,7 @@ type params struct {
 	Files          []fileChange
 	ContentChanges []change
 	Position       position
+	Query          string
 	NewName        string
 	Context        struct {
 		IncludeDeclaration bool
@@ -198,7 +197,9 @@ func capabilities() object {
 		"textDocumentSync": object{"openClose": true, "change": 2, "save": true},
 		"hoverProvider":    true, "definitionProvider": true, "referencesProvider": true,
 		"documentSymbolProvider": true, "renameProvider": object{"prepareProvider": true},
-		"completionProvider": object{"triggerCharacters": []string{"."}},
+		"completionProvider":        object{"triggerCharacters": []string{"."}},
+		"documentHighlightProvider": true, "workspaceSymbolProvider": true, "documentFormattingProvider": true,
+		"documentLinkProvider": object{}, "signatureHelpProvider": object{"triggerCharacters": []string{"(", ","}},
 		"codeActionProvider": object{"codeActionKinds": []string{quickFix}},
 	}}
 }
@@ -340,6 +341,31 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			s.publish(ctx, root, static, true)
 		})
 	}
+	// respond answers a request in the background until it is canceled.
+	respond := func(id json.RawMessage, ctx context.Context, stop context.CancelFunc, answer func() (any, int)) {
+		mu.Lock()
+		if active[string(id)] != nil {
+			mu.Unlock()
+			stop()
+			s.fail(id, -32600, "Duplicate request ID")
+			return
+		}
+		active[string(id)] = stop
+		mu.Unlock()
+		wg.Go(func() {
+			defer func() { mu.Lock(); delete(active, string(id)); mu.Unlock(); stop() }()
+			result, code := answer()
+			if ctx.Err() != nil {
+				s.fail(id, -32800, "Request cancelled")
+				return
+			}
+			if code != 0 {
+				s.fail(id, code, "Unsupported request or invalid parameters")
+				return
+			}
+			s.send(object{"id": id, "result": result})
+		})
+	}
 	defer wg.Wait()
 	defer finish()
 	for {
@@ -478,6 +504,17 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			}
 			continue
 		}
+		if msg.Method == "workspace/symbol" || msg.Method == "workspace/willRenameFiles" {
+			ctx, stop := context.WithCancel(parent)
+			view := workspaces.project(ctx, slices.Sorted(maps.Keys(folders)))
+			respond(id, ctx, stop, func() (any, int) {
+				if msg.Method == "workspace/symbol" {
+					return view.search(p.Query), 0
+				}
+				return view.renameFiles(p.Files), 0
+			})
+			continue
+		}
 		path := filePath(p.TextDocument.URI)
 		if path == "" {
 			if id != nil {
@@ -540,35 +577,36 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 			overlay = revision.files
 		}
 		ctx, stop := context.WithCancel(parent)
-		mu.Lock()
-		if active[string(id)] != nil {
-			mu.Unlock()
-			stop()
-			s.fail(id, -32600, "Duplicate request ID")
-			continue
-		}
-		active[string(id)] = stop
-		mu.Unlock()
-		wg.Go(func() {
-			defer func() { mu.Lock(); delete(active, string(id)); mu.Unlock(); stop() }()
-			var result any
-			var code int
-			if msg.Method == "textDocument/codeAction" {
-				result = codeActions(ctx, name, doc, open[name], versioned, p)
-			} else if items := completeArgument(arguments, msg.Method, root, name, doc, p, overlay); items != nil {
-				result = items
-			} else if m, err := loadModule(ctx, snap, names); err == nil {
-				result, code = m.request(msg.Method, root, name, open, p)
+		view := workspaces.project(ctx, slices.Sorted(maps.Keys(folders)))
+		respond(id, ctx, stop, func() (any, int) {
+			switch msg.Method {
+			case "textDocument/codeAction":
+				return codeActions(ctx, name, doc, open[name], versioned, p), 0
+			case "textDocument/formatting":
+				return format(name, doc), 0
+			case "textDocument/signatureHelp":
+				return signature(doc, p), 0
+			case "textDocument/documentLink":
+				return view.links(root, name), 0
+			case "textDocument/definition", "textDocument/references", "textDocument/documentHighlight", "textDocument/rename", "textDocument/prepareRename":
+				return view.navigate(msg.Method, root, name, p)
+			case "textDocument/completion":
+				if items := view.completeOutput(root, name, p); items != nil {
+					return items, 0
+				}
+			case "textDocument/hover":
+				if found := view.hover(root, name, p); found != nil {
+					return found, 0
+				}
 			}
-			if ctx.Err() != nil {
-				s.fail(id, -32800, "Request cancelled")
-				return
+			if items := completeArgument(arguments, msg.Method, root, name, doc, p, overlay); items != nil {
+				return items, 0
 			}
-			if code != 0 {
-				s.fail(id, code, "Unsupported request or invalid parameters")
-				return
+			m, err := loadModule(ctx, snap, names)
+			if err != nil {
+				return nil, 0
 			}
-			s.send(object{"id": id, "result": result})
+			return m.request(msg.Method, root, name, open, p)
 		})
 	}
 	wg.Wait()
@@ -585,7 +623,7 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 		for _, s := range idx.symbols {
 			if s.decl {
 				r := idx.extent(s.start, s.end)
-				result = append(result, object{"name": s.name, "range": r, "selectionRange": r, "kind": 13})
+				result = append(result, object{"name": s.name, "range": r, "selectionRange": r, "kind": symbolKind(s.name)})
 			}
 		}
 		return result, 0
@@ -597,7 +635,7 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 	switch method {
 	case "textDocument/completion":
 		return m.completion(idx, pos), 0
-	case "textDocument/definition", "textDocument/references", "textDocument/rename", "textDocument/prepareRename", "textDocument/hover":
+	case "textDocument/hover":
 	default:
 		return nil, -32601
 	}
@@ -630,47 +668,7 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 		}
 		return nil, 0
 	}
-	if target.name == "" {
-		return nil, 0
-	}
-	if _, ok := m.lookup(target.name); !ok {
-		return nil, 0
-	}
-	if method == "textDocument/prepareRename" {
-		return idx.extent(target.start, target.end), 0
-	}
-	if method == "textDocument/rename" {
-		next := target.name[:strings.LastIndexByte(target.name, '.')+1] + p.NewName
-		if _, exists := m.lookup(next); !hclsyntax.ValidIdentifier(p.NewName) || exists && next != target.name {
-			return nil, -32602
-		}
-	}
-	locations := []object{}
-	edits := map[string][]object{}
-	for _, n := range m.names {
-		uri := open[n].uri
-		if uri == "" {
-			uri = fileURI(filepath.Join(root, n))
-		}
-		for _, s := range m.files[n].symbols {
-			if s.name != target.name {
-				continue
-			}
-			if method == "textDocument/definition" && !s.decl || method == "textDocument/references" && s.decl && !p.Context.IncludeDeclaration {
-				continue
-			}
-			r := m.files[n].extent(s.start, s.end)
-			if method == "textDocument/rename" {
-				edits[uri] = append(edits[uri], object{"range": r, "newText": p.NewName})
-			} else {
-				locations = append(locations, object{"uri": uri, "range": r})
-			}
-		}
-	}
-	if method == "textDocument/rename" {
-		return object{"changes": edits}, 0
-	}
-	return locations, 0
+	return nil, 0
 }
 
 func completeArgument(arguments Completer, method, root, name string, doc *document, p params, overlay func() map[string][]byte) []object {

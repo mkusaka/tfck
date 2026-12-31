@@ -15,8 +15,10 @@ func fileOperations() object {
 		filters = append(filters, object{"scheme": "file", "pattern": object{"glob": glob, "matches": "file"}})
 	}
 	opts := object{"filters": filters}
+	// Renaming a directory, or a file that a function reads, affects paths.
+	anything := object{"filters": []object{{"scheme": "file", "pattern": object{"glob": "**"}}}}
 	return object{
-		"fileOperations":   object{"didCreate": opts, "didRename": opts, "didDelete": opts},
+		"fileOperations":   object{"didCreate": opts, "didRename": anything, "didDelete": opts, "willRename": anything},
 		"workspaceFolders": object{"supported": true, "changeNotifications": true},
 	}
 }
@@ -158,6 +160,11 @@ func (all projects) fileChanges(s *stream, method string, p params) map[string]b
 	for _, f := range p.Files {
 		switch method {
 		case "workspace/didRenameFiles":
+			if path := localURIPath(f.NewURI); path != "" && filePath(f.NewURI) == "" {
+				if info, err := os.Stat(path); err == nil && info.IsDir() {
+					dirs[path] = true // Every module may have called it.
+				}
+			}
 			old, next := mark(f.OldURI), mark(f.NewURI)
 			if old == "" || old == next {
 				continue

@@ -17,7 +17,7 @@ const docsUsage = `Usage
   tfck docs --json             List the sections as JSON
   tfck docs --all              Print every file`
 
-var docsFiles = []string{"README.md", "docs/rules.md", "docs/nullability.md", "internal/lsp/README.md", "internal/provider/README.md"}
+var docsFiles = []string{"README.md", "docs/rules.md", "docs/nullability.md", "docs/query.md", "internal/lsp/README.md", "internal/provider/README.md"}
 
 func docs(args []string, out, errOut io.Writer) int {
 	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }

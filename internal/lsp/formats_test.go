@@ -37,6 +37,17 @@ func TestJSONAndInputIndex(t *testing.T) {
 		t.Helper()
 		idx := m.files[name]
 		p := params{NewName: "listeners", Position: idx.pos(strings.Index(idx.text, at) + 1)}
+		if method == "definition" || method == "rename" {
+			docs := map[string]*document{}
+			for name, idx := range m.files {
+				docs[name] = idx.document
+			}
+			got, code := navigateDocs(t, docs, root, name, method, p)
+			if code != 0 || got == nil {
+				t.Fatalf("%s %s at %s: %v", name, method, at, code)
+			}
+			return got
+		}
 		got, code := m.request("textDocument/"+method, root, name, nil, p)
 		if code != 0 || got == nil {
 			t.Fatalf("%s %s at %s: %v, symbols %#v", name, method, at, code, idx.symbols)
