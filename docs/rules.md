@@ -256,6 +256,15 @@ Installed modules are not compared, because the base revision has no installatio
 
 Neither fact is in a provider's schema. `tfck init DIR --provider-source --base REV` therefore downloads the source of each locked provider of the public registry from GitHub, at the versions locked now and at REV, and records the arguments declared with `ForceNew: true` or `RequiresReplace()` and the literal defaults. It parses the source and does not build or run it. Without this step the two checks do not run; without `--base` only the current versions are read, which is enough for **TFCK_REPLACE**. This includes the arguments of nested blocks. Replacements that depend on values, computed defaults, and declarations in a form that tfck does not recognize are not reported.
 
+## Limits from provider source
+
+The same step, `tfck init DIR --provider-source`, records what the source says about values, which the schema leaves out: `StringInSlice`, `IntBetween`, `IntAtLeast`, `IntAtMost`, `IntInSlice`, `StringLenBetween`, `StringMatch` and port numbers, also in nested blocks and through one-line helpers of the provider, and `ConflictsWith`, `ExactlyOneOf`, `AtLeastOneOf` and `RequiredWith` between top-level arguments. From then on every run uses them without starting the provider:
+
+- a known value or combination that the provider rejects is an error, **TFCK-V007**;
+- a value that some input leads to is a **TFCK_VALUE** warning, and a validation that permits too much a **TFCK_RANGE** or **TFCK_ENUM** warning.
+
+A live provider and a reviewed catalog take precedence. Validators that tfck does not recognize are left out, as are those of the plugin framework, values that come from another package such as the enumerations of the AWS SDK, and groups with blocks. Unknown values never defer these checks.
+
 ## Checks between roots
 
 If tfck analyzes several root modules, as in `tfck envs`, it also compares them.
@@ -320,5 +329,5 @@ A configured nested block may not contain its computed output fields yet. When t
 | `TFCK_CHECK_DATA` | A data source in a `check` block uses an argument that is not allowed there |
 | `TFCK_LIMIT` | An expansion was too large to analyze completely |
 | `TFCK-V002` | A required provider argument or block is missing |
-| `TFCK-V007` | A value violates a reviewed constraint catalog |
+| `TFCK-V007` | A value or a combination of arguments violates a reviewed constraint catalog, or the [source of the provider](#limits-from-provider-source) |
 | `TFCK-V009` | The live provider did not finish a validation request |

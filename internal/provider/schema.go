@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -36,6 +37,8 @@ type Registry struct {
 	blocked    map[string]string
 	rules      map[string]map[string][]Constraint
 	clients    []*connection
+	source     map[string]ArgumentFacts
+	sourced    *sync.Map // Blocks with limits from source, by resource key.
 }
 
 type Diagnostic struct {
@@ -83,6 +86,7 @@ type block struct {
 	ty         cty.Type
 	identity   cty.Type
 	functions  map[string]function.Function
+	groups     map[string][]Constraint // From the source, by top-level argument.
 	rpc        func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
 }
 
@@ -93,6 +97,7 @@ type field struct {
 	nested                                                                  *block
 	min, max                                                                uint64
 	documented                                                              *Constraint
+	limits                                                                  []Constraint // From the source of the provider.
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -364,6 +369,24 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 		}
 	}
 	catalog := r.catalogKey(resource)
+	if b != nil {
+		for name, groups := range b.groups {
+			var found diagnostics
+			for _, group := range groups {
+				if len(r.rules[catalog][name]) == 0 {
+					group.checkGroup(name, attrs, &found)
+				}
+			}
+			for _, d := range found {
+				if d.Severity == "error" { // Unknown members leave it open.
+					if b.fields[name].sensitive {
+						d.Actual = ""
+					}
+					ds = append(ds, d)
+				}
+			}
+		}
+	}
 	if reason := r.blocked[catalog]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
 	}

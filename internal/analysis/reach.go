@@ -173,9 +173,15 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 	field = append(steps, field...)
 	if key := m.prefix + referenceKey(tr); r.gates[key] || r.tested[key] {
 		// The value also decides whether the argument exists or which arm
-		// applies, most often by a test for null.
-		nulls := len(r.nulls)
-		defer func() { r.nulls = r.nulls[:min(nulls, len(r.nulls))] }()
+		// applies, most often by a test for null. A default such as -1 then
+		// often stands for no instance.
+		nulls, literals := len(r.nulls), len(r.literals)
+		defer func() {
+			r.nulls = r.nulls[:min(nulls, len(r.nulls))]
+			if r.gates[key] {
+				r.literals = r.literals[:min(literals, len(r.literals))]
+			}
+		}()
 	}
 	switch tr.RootName() {
 	case "local":
