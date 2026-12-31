@@ -6,10 +6,10 @@ Inspect Terraform before planning. tfck reads configuration and optional input f
 
 ## Start
 
-Download an archive for your platform from [Releases](https://github.com/mkusaka/tfck/releases), compare it with `SHA256SUMS`, and put `tfck` on your PATH. In a Terraform root that has been initialized:
+Download an archive for your platform from [Releases](https://github.com/mkusaka/tfck/releases), compare it with `SHA256SUMS`, and put `tfck` on your PATH. In a Terraform root:
 
 ```sh
-tfck schema .     # once per provider version: caches schemas, runs the installed providers
+tfck init .       # once per provider or module version; needs terraform on PATH
 tfck diagnose .   # static, starts no provider
 tfck diagnose . --provider-validation rpc   # also asks the installed providers
 ```
@@ -36,7 +36,8 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `fix DIR` | Preview verified repairs as a unified diff or JSON; apply with `--write` |
 | `debug DIR` | JSON declaration graph, loop bindings, assignment types, source ranges, dependencies and diagnostics |
 | `type EXPR`, `explain EXPR` | Evaluate an expression against a module snapshot, optionally include its graph |
-| `schema DIR` | Run verified, installed providers to fill the local schema cache without diagnosing |
+| `init [DIR]` | Install modules and providers without reading state, then cache provider schemas |
+| `schema [DIR]` | Run verified, installed providers to fill the local schema cache without diagnosing |
 | `catalog MANIFEST...` | Merge reviewed provider manifests, including version and digest |
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
 | `lsp` | Start the language server over standard input/output |
@@ -45,7 +46,9 @@ Symbolic mode is the default. It keeps variables unknown even with defaults and 
 
 The [JSON contract](docs/diagnostics.schema.json) uses slash-separated filenames relative to the analysis root, 1-based Unicode code point columns and exclusive ends. Local module paths can start with `../`, such as `../../modules/worker/main.tf`. Diagnostics have stable IDs for identical inputs. Exit status 2 means invocation or processing failure, 1 means errors, 3 means unresolved checks with `--require-complete`, and 0 means no blocking diagnostics. Use `--fail-on warning` to block on review findings as well. Inspect deferred counts even on success. Findings can include the offending value, the expected contract, a suggested replacement and the provider message. SARIF puts these details in result properties. Values marked sensitive or ephemeral are omitted. RPC findings also omit both the value and provider message if any configuration value is marked or a non-null schema-sensitive or write-only input is supplied. Source snippets are omitted; relative filenames, declaration identifiers and valid identifiers in unmarked object types can be visible. Treat reports as project data.
 
-Run `tfck schema DIR` on a trusted, initialized root to fill the schema cache. This command executes installed providers after verifying them against the lockfile. Discovered providers also fill the cache during opt-in RPC diagnosis and editor validation. Static CLI and editor passes use the cache without starting providers or using the network, including with `--offline`. They require the exact source, version and a matching locked `h1:` hash. Set `TFCK_CACHE_DIR` to override the default system user cache directory plus `tfck/schemas`. There is no automatic eviction.
+`tfck init` lets Terraform download modules and providers into `.terraform/tfck`, apart from your own `.terraform`. It never contacts the backend and reads no state, not even a local `terraform.tfstate`, which `terraform init -backend=false` does read. Private registries and Git hosts use your usual Terraform credentials. Like `terraform init`, it creates or updates `.terraform.lock.hcl`. It then caches schemas as `tfck schema` does.
+
+Run `tfck schema DIR` on a trusted root that `terraform init` has prepared to only fill the schema cache. Both commands execute installed providers after verifying them against the lockfile. Discovered providers also fill the cache during opt-in RPC diagnosis and editor validation. Static CLI and editor passes use the cache without starting providers or using the network, including with `--offline`. They require the exact source, version and a matching locked `h1:` hash. Set `TFCK_CACHE_DIR` to override the default system user cache directory plus `tfck/schemas`. There is no automatic eviction.
 
 An explicit `--schema FILE` snapshot from `terraform providers schema -json` takes precedence over matching cached resource types. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
 
