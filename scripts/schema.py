@@ -73,6 +73,7 @@ def validate(binary, folder):
     assert any(n.get("origin") == "default_on_null" for n in explained["nodes"])
 
     # Exercise null lists and a trace with redacted metadata and a static error.
+    (folder / "main.tf").write_text("locals {}\n", encoding="utf-8")
     compare(folder)
     (folder / "main.tf").write_text(
         'variable "secret" {\n sensitive = true\n default = "private-example"\n}\n'
