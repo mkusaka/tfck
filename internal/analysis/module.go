@@ -61,6 +61,7 @@ type module struct {
 	outputs           []string
 	pending           []string
 	requiredProviders map[string]string
+	providerVersions  map[string][]versionRequirement
 	providerRemaps    map[string]string
 	providerConfigs   hcl.Blocks
 	stateBlocks       hcl.Blocks
@@ -126,6 +127,11 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	m.readEnvironment()
 	m.run()
 	m.checkMoves()
+	var pins map[string]string
+	if data, err := s.readCatalogLock(); err == nil && data != nil {
+		pins = s.catalogPins(data)
+	}
+	m.checkProviderVersions(pins)
 	if opt.Query != "" {
 		e, ds := hclsyntax.ParseExpression([]byte(opt.Query), "<query>", hcl.InitialPos)
 		s.syntaxDiags(ds)
