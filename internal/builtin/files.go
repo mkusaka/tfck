@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -17,7 +18,8 @@ import (
 
 const maxFile = 4 << 20
 
-func files(m map[string]fn, root string, aliases bool) {
+func files(m map[string]fn, root, dir string, aliases bool) {
+	modulePath := filepath.ToSlash(dir)
 	// Avoid constructing a second complete scope unless rendering a template.
 	local := make(map[string]fn, 11)
 	templateScope := sync.OnceValue(func() map[string]fn {
@@ -62,10 +64,27 @@ func files(m map[string]fn, root string, aliases bool) {
 			if file == "" {
 				file = "."
 			}
-			if root == "" || !filepath.IsLocal(file) {
+			if root == "" {
 				return cty.UnknownVal(rt), nil
 			}
-			r, e := os.OpenRoot(root)
+			base := root
+			if !filepath.IsLocal(file) {
+				// Only this external module gets another filesystem root. Keep
+				// the suffix relative so symlinks cannot escape that directory.
+				if filepath.IsLocal(dir) || filepath.IsAbs(dir) {
+					return cty.UnknownVal(rt), nil
+				}
+				path := strings.TrimPrefix(filepath.ToSlash(file), "./")
+				if strings.TrimRight(path, "/") == modulePath {
+					file = "."
+				} else if rel, ok := strings.CutPrefix(path, modulePath+"/"); ok && filepath.IsLocal(rel) {
+					file = filepath.FromSlash(rel)
+				} else {
+					return cty.UnknownVal(rt), nil
+				}
+				base = filepath.Join(root, dir)
+			}
+			r, e := os.OpenRoot(base)
 			if e != nil {
 				return cty.UnknownVal(rt), nil
 			}

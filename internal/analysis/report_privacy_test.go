@@ -51,7 +51,7 @@ func TestPrivateJSONAddresses(t *testing.T) {
 
 func TestReportLocationBoundary(t *testing.T) {
 	s := session{address: "invalid/probe", seen: map[string]bool{}}
-	for _, file := range []string{"../probe.tf", "src/../../probe.tf", "/probe.tf", "C:\\probe.tf", "dir\\probe.tf", "dir\nprobe.tf", "x:probe.tf"} {
+	for _, file := range []string{"src/../../probe.tf", "../src/../probe.tf", "/probe.tf", "..//probe.tf", "../C:\\probe.tf", "C:\\probe.tf", "dir\\probe.tf", "dir\nprobe.tf", "x:probe.tf", "../", "../."} {
 		r := hcl.Range{Filename: file}
 		if s.loc(r).File != "<source>" {
 			t.Fatal("unexpected path in location")
@@ -65,8 +65,10 @@ func TestReportLocationBoundary(t *testing.T) {
 	if s.report.Diagnostics[0].Address != "<redacted>" {
 		t.Fatal("unexpected path in diagnostic")
 	}
-	if got := s.loc(hcl.Range{Filename: "modules/child/main.tf"}).File; got != "modules/child/main.tf" {
-		t.Fatal(got)
+	for _, file := range []string{"modules/child/main.tf", "../probe.tf", "../../modules/child/main.tf"} {
+		if got := s.loc(hcl.Range{Filename: file}).File; got != file {
+			t.Fatal(got)
+		}
 	}
 }
 

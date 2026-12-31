@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -289,7 +290,7 @@ func sarif(r analysis.Report) obj {
 			level = "note"
 		}
 		loc := d.Range
-		location := obj{"artifactLocation": obj{"uri": loc.File}, "region": obj{"startLine": loc.Line, "startColumn": loc.Column}}
+		location := obj{"artifactLocation": obj{"uri": (&url.URL{Path: loc.File}).EscapedPath()}, "region": obj{"startLine": loc.Line, "startColumn": loc.Column}}
 		result := obj{"ruleId": d.Code, "level": level, "message": obj{"text": d.Message}, "locations": []obj{{"physicalLocation": location}}, "partialFingerprints": obj{"tfck/v1": d.ID}}
 		if d.Details != (provider.Details{}) {
 			result["properties"] = d.Details

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"unicode"
@@ -24,7 +25,7 @@ type Options struct {
 	Trace            bool
 	FixSources       bool
 	Root             string
-	Files            map[string][]byte
+	Files            map[string][]byte // root-relative names, including overlays for local modules
 	Vars             []string
 	Strict, Concrete bool
 	Provider         *provider.Registry
@@ -49,7 +50,8 @@ type Diagnostic struct {
 	Related         []Location `json:"related,omitempty"`
 	ID              string     `json:"id"`
 	provider.Details
-	IdentityConversion bool `json:"-"`
+	IdentityConversion bool     `json:"-"`
+	ModuleCall         Location `json:"-"`
 }
 type Node struct {
 	Kind     string `json:"kind"`
@@ -75,17 +77,23 @@ type Report struct {
 	Answer      *Node             `json:"-"`
 	Sources     map[string][]byte `json:"-"`
 }
+type moduleCallSite struct {
+	dir  string
+	root Location
+}
 type session struct {
 	ruleSource string
 	address    string
+	rootDir    string
 	Options
-	ctx      context.Context
-	report   Report
-	sources  map[string][]byte
-	seen     map[string]bool
-	probed   map[probeKey]bool
-	possible int
-	budget   int
+	ctx         context.Context
+	report      Report
+	sources     map[string][]byte
+	moduleCalls map[string]moduleCallSite
+	seen        map[string]bool
+	probed      map[probeKey]bool
+	possible    int
+	budget      int
 }
 
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
@@ -120,7 +128,15 @@ func safeAddress(name string) string {
 // HCL filenames in reports are slash-separated, relative paths even when
 // the host OS uses a different separator. Reject drive and control syntax.
 func safeFile(name string) bool {
-	return fs.ValidPath(name) && !strings.ContainsAny(name, ":\\") && strings.IndexFunc(name, unicode.IsControl) < 0
+	tail := name
+	for strings.HasPrefix(tail, "../") {
+		tail = tail[3:]
+	}
+	return (tail == name || tail != ".") && fs.ValidPath(tail) && portablePath(tail)
+}
+
+func portablePath(name string) bool {
+	return !strings.ContainsAny(name, ":\\") && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 func (s *session) loc(r hcl.Range) Location {
 	src := s.sources[r.Filename]
@@ -172,6 +188,20 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 	s.seen[id] = true
 	d.ID = id
 	d.Details = details
+	if strings.HasPrefix(r.Filename, "../") {
+		dir := path.Dir(r.Filename)
+		for addr := s.address; addr != ""; {
+			if site := s.moduleCalls[addr]; site.dir == dir {
+				d.ModuleCall = site.root
+				break
+			}
+			i := strings.LastIndexByte(addr, '.')
+			if i < 0 {
+				break
+			}
+			addr = addr[:i]
+		}
+	}
 	if level == "deferred" {
 		s.report.Deferred++
 	}

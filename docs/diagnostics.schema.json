@@ -104,7 +104,9 @@
       "type": "object",
       "properties": {
         "file": {
-          "type": "string"
+          "type": "string",
+          "description": "Slash-separated path relative to the analysis root. Only local modules outside the root need leading parent segments. Empty or placeholder names indicate no source location.",
+          "pattern": "^(?:|\\.|(?:\\.\\./)*(?!\\.{1,2}(?:/|$))[^/:\\\\\\u0000-\\u001f\\u007f-\\u009f]+(?:/(?!\\.{1,2}(?:/|$))[^/:\\\\\\u0000-\\u001f\\u007f-\\u009f]+)*)(?![\\s\\S])"
         },
         "line": {
           "type": "integer",

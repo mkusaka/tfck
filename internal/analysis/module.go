@@ -48,10 +48,12 @@ type module struct {
 	items             map[string]*decl
 	inputs            map[string]input
 	caller            *decl
+	rootCall          Location
 	callScope         bindings
 	virtual           int
 	checking          bool
 	checked           bool
+	installed         bool
 	children          []*module
 	calls             map[string]*moduleCall
 	current           *decl
@@ -78,7 +80,14 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if opt.Provider == nil {
 		opt.Provider, _ = provider.Load("", "")
 	}
-	s := &session{Options: opt, ctx: ctx, sources: map[string][]byte{}, seen: map[string]bool{}, report: Report{Version: "1.0", Diagnostics: []Diagnostic{}}, budget: 50000}
+	root, err := filepath.Abs(opt.Root)
+	if err != nil {
+		return Report{}, err
+	}
+	if canonical, err := filepath.EvalSymlinks(root); err == nil {
+		root = canonical
+	}
+	s := &session{Options: opt, rootDir: root, ctx: ctx, sources: map[string][]byte{}, seen: map[string]bool{}, report: Report{Version: "1.0", Diagnostics: []Diagnostic{}}, budget: 50000}
 	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if err := m.read(); err != nil {
@@ -126,8 +135,8 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 }
 func (s *session) newModule(parent *module, dir, prefix string, inputs map[string]input) *module {
 	base := &hcl.EvalContext{Variables: map[string]cty.Value{
-		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
-		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(s.Root)}
+		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(filepath.ToSlash(dir)), "cwd": cty.UnknownVal(cty.String)}),
+		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.ModuleScope(s.rootDir, dir)}
 	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
 func (s *session) parse(name string, b []byte) parsed {
@@ -153,8 +162,8 @@ var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 
 func (m *module) read() error {
 	files := map[string][]byte{}
-	entries, err := os.ReadDir(filepath.Join(m.Root, m.dir))
-	if err != nil && m.Files == nil {
+	entries, err := os.ReadDir(filepath.Join(m.rootDir, m.dir))
+	if err != nil && (m.Files == nil || !errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
 	for _, e := range entries {
@@ -165,7 +174,8 @@ func (m *module) read() error {
 		files[filepath.Join(m.dir, name)] = nil
 	}
 	for name, b := range m.Files {
-		if filepath.Dir(name) == m.dir && filepath.IsLocal(name) && configName(filepath.Base(name)) {
+		name = filepath.FromSlash(name)
+		if filepath.Dir(name) == m.dir && safeFile(filepath.ToSlash(name)) && configName(filepath.Base(name)) {
 			if b == nil {
 				delete(files, name)
 				continue
@@ -187,7 +197,7 @@ func (m *module) read() error {
 		b := files[name]
 		if b == nil {
 			var err error
-			b, err = os.ReadFile(filepath.Join(m.Root, name))
+			b, err = os.ReadFile(filepath.Join(m.rootDir, name))
 			if err != nil {
 				return err
 			}
@@ -315,10 +325,13 @@ func (m *module) run() {
 		return
 	}
 	m.checking = true
-	prior := m.possible
+	prior, address := m.possible, m.address
 	m.possible = m.virtual
+	if !filepath.IsLocal(m.dir) {
+		m.address = strings.TrimSuffix(m.prefix, ".")
+	}
 	defer func() {
-		m.possible = prior
+		m.possible, m.address = prior, address
 		m.checking, m.checked = false, true
 	}()
 	slices.Sort(m.pending)
@@ -466,13 +479,18 @@ func (m *module) traceDecl(k string, d *decl) {
 func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]input) *module {
 	src := attrs["source"]
 	dir := ""
+	installed := m.installed
+	root := m.rootDir
 	if src != nil {
-		v, _ := src.Expr.Value(nil)
-		if v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
+		v, ds := src.Expr.Value(nil)
+		if !ds.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
 			path := v.AsString()
 			if strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") {
-				dir = filepath.Join(m.dir, path)
+				if portablePath(path) {
+					dir, _ = filepath.Rel(root, filepath.Join(root, m.dir, path))
+				}
 			} else {
+				installed = true
 				var manifest struct {
 					Modules []struct{ Key, Dir, Source, Version string }
 				}
@@ -485,14 +503,18 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 					for _, entry := range manifest.Modules {
 						if entry.Key == strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0] &&
 							installedSource(entry.Source) == installedSource(path) && installedVersion(attrs["version"], entry.Version) {
-							dir = entry.Dir
+							if filepath.IsLocal(entry.Dir) && safeFile(filepath.ToSlash(entry.Dir)) {
+								dir = filepath.FromSlash(entry.Dir)
+							}
 						}
 					}
 				}
 			}
 		}
 	}
-	if !filepath.IsLocal(dir) || !safeFile(filepath.ToSlash(dir)) || strings.Count(m.prefix, ".") > 64 {
+	// A parent directory like ../.. becomes a valid filename once a leaf is added.
+	outside := !filepath.IsLocal(dir)
+	if dir == "" || (outside && installed) || !safeFile(filepath.ToSlash(filepath.Join(dir, "main.tf"))) || strings.Count(m.prefix, ".") > 64 {
 		m.add("TFCK_MODULE", "deferred", "Module source is unavailable. Run terraform init to install it.", b.DefRange)
 		return nil
 	}
@@ -501,10 +523,6 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 			m.add("TFCK_CYCLE", "error", "Recursive module", b.DefRange)
 			return nil
 		}
-	}
-	root, _ := filepath.Abs(m.Root)
-	if canonical, err := filepath.EvalSymlinks(root); err == nil {
-		root = canonical
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(root, dir))
 	if err != nil && errors.Is(err, os.ErrNotExist) && m.hasVirtualDir(root, dir) {
@@ -516,6 +534,17 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 		return nil
 	}
 	child := m.newModule(m, dir, m.prefix+"module."+b.Labels[0]+".", args)
+	child.installed = installed || strings.HasPrefix(filepath.ToSlash(dir)+"/", installedModules)
+	child.rootCall = m.rootCall
+	if m.parent == nil {
+		child.rootCall = m.loc(b.DefRange)
+	}
+	if outside {
+		if m.moduleCalls == nil {
+			m.moduleCalls = make(map[string]moduleCallSite)
+		}
+		m.moduleCalls[strings.TrimSuffix(child.prefix, ".")] = moduleCallSite{filepath.ToSlash(dir), child.rootCall}
+	}
 	child.providerRemaps = m.remapProviders(attrs["providers"])
 	if child.read() != nil {
 		m.add("TFCK_MODULE", "deferred", "Cannot read module", b.DefRange)
