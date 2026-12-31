@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -49,7 +50,10 @@ type NestedBlocks map[string]BlockGroup
 
 type BlockGroup struct {
 	Instances    []BlockInstance
-	UnknownCount bool
+	UnknownCount bool // The materialized instances do not represent the whole group.
+	// Bounds on additional blocks, before any provider-side deduplication.
+	// A zero maximum with UnknownCount means unbounded.
+	AdditionalMin, AdditionalMax uint64
 }
 
 type BlockInstance struct {
@@ -587,7 +591,18 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 			}
 		}
 	}
-	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, group.UnknownCount); {
+	unbounded := group.UnknownCount && group.AdditionalMax == 0
+	if group.UnknownCount {
+		if f.mode == "set" || f.mode == "map" {
+			// Additional blocks may duplicate one another or a real block.
+			lower = max(lower, min(group.AdditionalMin, 1))
+		} else {
+			lower += min(group.AdditionalMin, math.MaxUint64-lower)
+		}
+		unbounded = unbounded || group.AdditionalMax > math.MaxUint64-upper
+		upper += min(group.AdditionalMax, math.MaxUint64-upper)
+	}
+	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, unbounded); {
 	case fail:
 		show := !group.UnknownCount && lower == upper && len(marks) == 0 && !f.nested.sensitive && !suppliedMarks(nil, NestedBlocks{path: group})
 		f.badCount(path, int(lower), show, ds)

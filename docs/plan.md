@@ -61,10 +61,10 @@ Deferred findings in symbolic mode on three pinned public modules, compatible pr
 
 | | Before | Now |
 | --- | ---: | ---: |
-| Without a provider | 211 | 104 |
-| With the matching provider | 118 | 13 |
+| Without a provider | 211 | 100 |
+| With the stable providers | 118 | 4 |
 
-The remaining 104 are almost entirely missing provider schemas (97).
+Without providers, 97 of the 100 deferred findings are missing schemas. With stable providers, three input-dependent conditions and one Google beta schema remain deferred.
 
 ### Hosted evidence
 

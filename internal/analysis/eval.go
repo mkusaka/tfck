@@ -6,6 +6,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -189,17 +190,6 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			}
 		}
 	}
-	if !v.IsKnown() && v.Type().Equals(cty.Set(cty.DynamicPseudoType)) {
-		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "toset" && !call.ExpandFinal && len(call.Args) == 1 {
-			if f, ok := call.Args[0].(*hclsyntax.ForExpr); ok && f.KeyExpr == nil {
-				// HCL loses the element type for a comprehension of unknown size.
-				// Reuse the representative-element inference before converting.
-				if sample := m.eval(f, vars); sample.Type().Equals(cty.List(cty.String)) {
-					return cty.UnknownVal(cty.Set(cty.String)).WithMarks(v.Marks(), sample.Marks())
-				}
-			}
-		}
-	}
 	if !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
 		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "try" && !call.ExpandFinal && len(call.Args) > 0 {
 			f := m.fact(call.Args[0], ctx)
@@ -228,60 +218,8 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				}
 			}
 		}
-		if f, ok := e.(*hclsyntax.ForExpr); ok {
-			coll, _ := f.CollExpr.Value(ctx)
-			u, marks := coll.Unmark()
-			if u.Type().IsCollectionType() {
-				inner := ctx.NewChild()
-				inner.Variables = bindings{f.ValVar: cty.UnknownVal(u.Type().ElementType()).WithMarks(marks)}
-				if f.KeyVar != "" {
-					kt := cty.String
-					if u.Type().IsListType() {
-						kt = cty.Number
-					} else if u.Type().IsSetType() {
-						kt = u.Type().ElementType()
-					}
-					inner.Variables[f.KeyVar] = cty.UnknownVal(kt).WithMarks(marks)
-				}
-				m.possible++
-				defer func() { m.possible-- }()
-				var filterMarks, keyMarks cty.ValueMarks
-				if f.CondExpr != nil {
-					cond, ds := f.CondExpr.Value(inner)
-					m.evalDiags(f.CondExpr, inner, cond, ds, vars, f)
-					if ds.HasErrors() || cond.IsNull() {
-						return v.WithMarks(cond.Marks())
-					}
-					cond, filterMarks = cond.Unmark()
-					if include, err := convert.Convert(cond, cty.Bool); err == nil && include.IsKnown() && include.False() {
-						empty := cty.EmptyTupleVal
-						if f.KeyExpr != nil {
-							empty = cty.EmptyObjectVal
-						}
-						return empty.WithMarks(marks, v.Marks(), filterMarks)
-					}
-				}
-				if f.KeyExpr != nil {
-					key, ds := f.KeyExpr.Value(inner)
-					m.evalDiags(f.KeyExpr, inner, key, ds, vars, f)
-					keyMarks = key.Marks()
-				}
-				sample, ds := f.ValExpr.Value(inner)
-				m.evalDiags(f.ValExpr, inner, sample, ds, vars, f)
-				vt := sample.Type()
-				if f.Group {
-					vt = cty.List(vt)
-				}
-				if f.KeyExpr != nil {
-					vt = cty.Map(vt)
-				} else {
-					vt = cty.List(vt)
-				}
-				return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), filterMarks, keyMarks, sample.Marks())
-			}
-		}
 	}
-	return v
+	return m.collectionValue(e, ctx, v, vars, 0, true)
 }
 func (m *module) valueForMarks(e hcl.Expression, vars bindings) (value cty.Value) {
 	defer func() {
@@ -396,7 +334,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		if !v.IsNull() && env == "" {
 			m.warnCoercion(in.expr, in.r, v.Type(), out.Type())
 		}
-		return out
+		return builtin.NormalizeSetLengths(out)
 	}
 	v := cty.UnknownVal(typ)
 	def := attrs["default"]
@@ -530,7 +468,13 @@ func (m *module) checkConditions(body hcl.Body, name string, vars bindings, vari
 		if a == nil || len(a.Expr.Variables()) == 0 {
 			continue // Condition syntax was checked before evaluation.
 		}
+		before := m.report.Errors
 		v, _ := m.eval(a.Expr, vars).Unmark()
+		if !v.IsKnown() && name == "validation" && before == m.report.Errors {
+			if d := m.items["var."+variable]; d != nil && d.origin == "symbolic_input" && d.exact == cty.Bool {
+				v = finiteBoolCondition(a.Expr, variable, d.nonNull)
+			}
+		}
 		if !v.IsKnown() {
 			m.add("TFCK_CONDITION", "deferred", "Condition needs additional inputs", a.Expr.Range())
 			continue
@@ -547,6 +491,45 @@ func (m *module) checkConditions(body hcl.Body, name string, vars bindings, vari
 			}
 		}
 	}
+}
+
+// Enumerate the complete boolean domain, including null when allowed. Only
+// pure boolean syntax is replayed; calls, projections, and other inputs are excluded.
+func finiteBoolCondition(e hcl.Expression, name string, nonNull bool) cty.Value {
+	var pure func(hcl.Expression) bool
+	pure = func(e hcl.Expression) bool {
+		switch x := unparen(e).(type) {
+		case *hclsyntax.LiteralValueExpr:
+			return x.Val.IsNull() || x.Val.Type() == cty.Bool
+		case *hclsyntax.ScopeTraversalExpr:
+			return len(x.Traversal) == 2 && attrPath(x) == "var."+name
+		case *hclsyntax.UnaryOpExpr:
+			return x.Op == hclsyntax.OpLogicalNot && pure(x.Val)
+		case *hclsyntax.BinaryOpExpr:
+			switch x.Op {
+			case hclsyntax.OpLogicalAnd, hclsyntax.OpLogicalOr, hclsyntax.OpEqual, hclsyntax.OpNotEqual:
+				return pure(x.LHS) && pure(x.RHS)
+			}
+		}
+		return false
+	}
+	if !pure(e) {
+		return cty.DynamicVal
+	}
+	values := []cty.Value{cty.False, cty.True}
+	if !nonNull {
+		values = append(values, cty.NullVal(cty.Bool))
+	}
+	var result cty.Value
+	for _, value := range values {
+		ctx := &hcl.EvalContext{Variables: bindings{"var": cty.ObjectVal(bindings{name: value})}}
+		v, ds := e.Value(ctx)
+		if ds.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.Bool || result != cty.NilVal && !result.RawEquals(v) {
+			return cty.DynamicVal
+		}
+		result = v
+	}
+	return result
 }
 
 // Cross-input predicates cannot blame a single assignment.
