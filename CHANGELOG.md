@@ -30,6 +30,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - List unpinned modules and providers, and legacy syntax when `TFCK_UNPINNED` or `TFCK_LEGACY` is enabled.
 - Read and search the documentation offline with `tfck docs` and `tfck docs search`.
 - Follow values through conditionals, maps, locals, input defaults and module arguments, and warn when one that can arrive is outside the provider's limits (`TFCK_VALUE`).
+- Warn when a null written by a caller, or an omitted optional attribute, reaches an operation that fails on null.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

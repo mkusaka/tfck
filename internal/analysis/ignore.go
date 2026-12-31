@@ -154,8 +154,10 @@ func (s *session) ignoreCheckAvailable(code string, deferred map[string]bool) bo
 	}
 	p := s.ignoreProvider
 	switch code {
-	case "TFCK_NULL_USE", "TFCK_NULL_META":
+	case "TFCK_NULL_META":
 		return s.Strict && !s.Concrete
+	case "TFCK_NULL_USE":
+		return !s.Concrete
 	case "TFCK_NULL_CONFLICT", "TFCK_NULL_VALIDATION", "TFCK_COMPARE", "TFCK_DEFAULT_INVALID", "TFCK_KEY_COVERAGE", "TFCK_OPTIONAL_USE":
 		return !s.Concrete
 	case "TFCK_COERCE", "TFCK_OPTIONAL_DEFAULT":

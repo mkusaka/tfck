@@ -539,8 +539,8 @@ func (m *module) resolve(k string) cty.Value {
 	prior := m.possible
 	m.possible = m.virtual
 	d.active = true
-	validating := m.validating
-	m.validating = false
+	validating, expanding := m.validating, m.expanding
+	m.validating, m.expanding = false, false
 	before := m.report.Errors
 	v := cty.DynamicVal
 	if d.expr != nil {
@@ -564,7 +564,7 @@ func (m *module) resolve(k string) cty.Value {
 	d.val = v
 	d.done = true
 	d.active = false
-	m.validating = validating
+	m.validating, m.expanding = validating, expanding
 	m.possible = prior
 	m.current = prev
 	m.address = address
