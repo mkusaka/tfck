@@ -287,3 +287,16 @@ A configured nested block may not contain its computed output fields yet. When t
 - A resource, data source, or ephemeral resource uses the local name and optional alias from `provider`, or the name before the first underscore in its type. Each module maps local names through `required_providers` (otherwise `hashicorp/NAME`), and a module call can remap configurations with `providers`. Terraform's built-in provider is `terraform.io/builtin/terraform`.
 - **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. The message explains how to fill the schema cache or pass a snapshot. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.
+
+## Other codes
+
+| Code | Meaning |
+| --- | --- |
+| `TFCK_TYPE` | An input or module argument does not convert to the declared type |
+| `TFCK_EACH` | `for_each` is not a map, an object or a set of strings |
+| `TFCK_FUNCTION` | A provider function does not exist or is called with the wrong arguments |
+| `TFCK_CHECK_DATA` | A data source in a `check` block uses an argument that is not allowed there |
+| `TFCK_LIMIT` | An expansion was too large to analyze completely |
+| `TFCK-V002` | A required provider argument or block is missing |
+| `TFCK-V007` | A value violates a reviewed constraint catalog |
+| `TFCK-V009` | The live provider did not finish a validation request |
