@@ -123,6 +123,7 @@ func TestCodeActionProtocol(t *testing.T) {
 		{name: "undeclared reference", text: `locals { x = var.nmae.id }`, subject: "var.nmae.id", want: [2]int{17, 21}},
 		{name: "undeclared resource", text: `locals { x = sample_item.nmae.id }`, subject: "sample_item.nmae.id", want: [2]int{25, 29}},
 		{name: "attribute name", text: `locals { nmae = 1 }`, subject: "nmae", want: [2]int{9, 13}},
+		{name: "language block type", text: "variable \"x\" {\nvalidaton {}\n}", subject: "validaton", want: [2]int{0, 9}},
 		{name: "bare object key", text: `locals { x = { nmae = 1 } }`, subject: "nmae", want: [2]int{15, 19}},
 		{name: "quoted object key", text: `locals { x = { "nmae" = 1 } }`, subject: `"nmae"`, want: [2]int{16, 20}},
 		{name: "string value", text: `locals { x = "nmae" }`, subject: "nmae"},
@@ -177,6 +178,8 @@ func TestCodeActionProtocol(t *testing.T) {
 				suggestion = "name.invalid"
 			case "undeclared reference", "undeclared resource":
 				code = "TFCK_REFERENCE"
+			case "language block type":
+				code, suggestion = "TFCK_BLOCK", "validation"
 			}
 			go func() {
 				done <- ServeContext(ctx, r, out, func(_ context.Context, _ string, files map[string][]byte) []Diagnostic {
@@ -258,11 +261,12 @@ func TestCodeActionProtocol(t *testing.T) {
 			}
 			if len(actions) != 0 {
 				action := actions[0].(object)
-				if action["title"] != "Replace with name" || action["kind"] != "quickfix" || action["isPreferred"] != true {
+				if action["title"] != "Replace with "+suggestion || action["kind"] != "quickfix" || action["isPreferred"] != true {
 					t.Fatal(action)
 				}
 				start, end := tc.want[0], tc.want[1]
-				edit := object{"newText": "name", "range": object{"start": object{"line": float64(0), "character": float64(start)}, "end": object{"line": float64(0), "character": float64(end)}}}
+				line := float64(strings.Count(tc.text[:strings.Index(tc.text, tc.subject)], "\n"))
+				edit := object{"newText": suggestion, "range": object{"start": object{"line": line, "character": float64(start)}, "end": object{"line": line, "character": float64(end)}}}
 				want := object{"changes": object{uri: []any{edit}}}
 				if tc.versioned {
 					want = object{"documentChanges": []any{object{"textDocument": object{"uri": uri, "version": float64(1)}, "edits": []any{edit}}}}

@@ -87,6 +87,35 @@ func TestFixDiff(t *testing.T) {
 	}
 }
 
+func TestFixLanguageNames(t *testing.T) {
+	root := t.TempDir()
+	const source = `variable "input" {
+  sensitiv = true
+  validaton {
+    condition = var.input != null
+    error_message = "invalid"
+  }
+  validation {
+    condition = var.input != null
+    error_mesage = "invalid"
+  }
+}
+terraform {
+  required_providers {
+    terraform = { "sorce" = "terraform.io/builtin/terraform" }
+  }
+}
+`
+	fixFixture(t, root, map[string]string{"main.tf": source})
+	if code, out, stderr := fixOutput(root, "--write"); code != 0 || out != "" || stderr != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+	want := strings.NewReplacer("sensitiv =", "sensitive =", "validaton", "validation", "error_mesage", "error_message", "sorce", "source").Replace(source)
+	if got := fixRead(t, root, "main.tf"); got != want {
+		t.Fatalf("wanted only the names replaced, got:\n%s", got)
+	}
+}
+
 func TestFixOptionsAndFailure(t *testing.T) {
 	root := t.TempDir()
 	fixFixture(t, root, map[string]string{

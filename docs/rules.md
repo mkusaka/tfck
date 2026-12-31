@@ -11,6 +11,15 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
 - A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
 
+## Terraform language checks
+
+- **TFCK_ARGUMENT**, **TFCK_BLOCK** and **TFCK_REQUIRED** check names and required items in language blocks, including conditions and provider requirements. Module inputs are checked against a loaded child; backend, cloud and provider-specific bodies are not treated as fixed argument lists. Reserved provider meta-arguments are errors. **TFCK_META** covers invalid forms such as nonconstant lifecycle flags and nonstatic dependency lists. tfck does not check `required_version` or resolve expressions used to install modules.
+- **TFCK_SENSITIVE** reports a root output that returns a sensitive value, including a marked member of a collection, without `sensitive = true`. Child outputs pass sensitivity to their callers. `nonsensitive()` clears sensitivity on its argument, not on separately marked members.
+- **TFCK_EPHEMERAL** reports ephemeral root outputs, child outputs and inputs missing `ephemeral = true`, and ephemeral `count` values or `for_each` keys. An ephemeral map value need not affect the keys. Managed and data arguments can receive ephemeral values only at schema-declared write-only attributes; without a schema this check is skipped. `terraform_data` uses its built-in schema. Provider, provisioner, connection and ephemeral resource arguments, locals and lifecycle conditions can accept ephemeral values. For a known-empty expansion tfck checks top-level argument lifetimes without running provider validation; it does not evaluate native nested block values.
+- **TFCK_LIFECYCLE_PATH** checks `ignore_changes` traversal syntax and paths against a known schema. `all`, constant indices and map keys are supported. For `replace_triggered_by`, tfck also checks attribute paths on referenced resources when their schemas are known. Terraform can leave those paths unchecked until plan.
+
+`TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison.
+
 ## Dynamic blocks
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
@@ -41,6 +50,7 @@ Suppressed findings do not block `diagnose`, appear in editor diagnostics or get
 | --- | --- | --- |
 | `TFCK_EXPRESSION`, `TFCK_REFERENCE` | Safe | Misspelled object attribute or declaration reference; only one identifier is replaced |
 | `TFCK-V001` | Safe | Unsupported provider argument at its name in native HCL, including in static or dynamic nested blocks, not a block type |
+| `TFCK_ARGUMENT`, `TFCK_BLOCK` | Safe | Close language argument or block name when the range identifies that name in native HCL |
 | `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
 | `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
 | `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |

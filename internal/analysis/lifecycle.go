@@ -1,0 +1,255 @@
+package analysis
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/zclconf/go-cty/cty"
+)
+
+func (m *module) resourceSchema(b *hcl.Block, attrs hcl.Attributes) string {
+	name := b.Labels[0]
+	address := m.resourceProvider(name, attrs["provider"])
+	if b.Type != "resource" {
+		name = b.Type + "." + name
+	}
+	return provider.ResourceKey(address, name)
+}
+
+func (m *module) resourceMetadata(b *hcl.Block, attrs hcl.Attributes) {
+	schema := resourceMeta
+	if b.Type != "resource" {
+		schema = readOnlyMeta
+	}
+	content, _, ds := b.Body.PartialContent(schema)
+	m.diags(ds)
+	var lives hcl.Blocks
+	var connection *hcl.Block
+	for _, nested := range content.Blocks {
+		switch nested.Type {
+		case "lifecycle":
+			lives = append(lives, nested)
+		case "connection":
+			if connection != nil {
+				m.add("TFCK_DUPLICATE", "error", "Duplicate connection block", nested.DefRange, connection.DefRange)
+			}
+			connection = nested
+		case "provisioner":
+			m.provisionerMetadata(nested)
+		}
+	}
+	m.lifecycleSyntax(b, attrs, lives)
+	if a := attrs["provider"]; a != nil && providerRef(a.Expr) == "" {
+		m.add("TFCK_META", "error", "Expected a provider configuration reference", a.Expr.Range())
+	}
+}
+
+func (m *module) provisionerMetadata(b *hcl.Block) {
+	attrs := attributes(b.Body)
+	for name, allowed := range map[string][]string{"when": {"create", "destroy"}, "on_failure": {"continue", "fail"}} {
+		if a := attrs[name]; a != nil {
+			keyword := hcl.ExprAsKeyword(a.Expr)
+			if keyword == "" {
+				if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
+					keyword = v.AsString() // Legacy quoted keywords are still valid.
+				}
+			}
+			if !slices.Contains(allowed, keyword) {
+				m.add("TFCK_META", "error", name+" requires one of: "+strings.Join(allowed, ", "), a.Expr.Range())
+			}
+		}
+	}
+}
+
+func (m *module) lifecycleSyntax(b *hcl.Block, attrs hcl.Attributes, lives hcl.Blocks) {
+	schema := managedLife
+	if b.Type != "resource" {
+		schema = dataLife
+	}
+	for i, life := range lives {
+		if i > 0 {
+			m.add("TFCK_DUPLICATE", "error", "Duplicate lifecycle block", life.DefRange, lives[0].DefRange)
+		}
+		content := m.languageBody(life.Body, schema)
+		for _, name := range []string{"create_before_destroy", "prevent_destroy"} {
+			m.constant(content.Attributes[name], cty.Bool, false)
+		}
+		if a := content.Attributes["ignore_changes"]; a != nil && hcl.ExprAsKeyword(a.Expr) != "all" {
+			m.ignoreChanges(a.Expr, m.Provider.Type(m.resourceSchema(b, attrs)))
+		}
+		if a := content.Attributes["replace_triggered_by"]; a != nil {
+			m.replaceTriggeredBy(a.Expr)
+		}
+		for _, nested := range content.Blocks {
+			if nested.Type == "action_trigger" {
+				m.actionTriggerSyntax(nested)
+			} else {
+				m.conditionSyntax(nested, b)
+			}
+		}
+	}
+}
+
+func (m *module) actionTriggerSyntax(b *hcl.Block) {
+	attrs := m.languageBody(b.Body, actionTrigger).Attributes
+	for _, key := range []string{"events", "actions"} {
+		if a := attrs[key]; a != nil {
+			items, ds := hcl.ExprList(a.Expr)
+			if ds.HasErrors() || len(items) == 0 {
+				m.add("TFCK_META", "error", key+" requires a nonempty static list", a.Expr.Range())
+			}
+			if key == "events" {
+				for _, expr := range items {
+					switch hcl.ExprAsKeyword(expr) {
+					case "before_create", "after_create", "before_update", "after_update":
+					default:
+						m.add("TFCK_META", "error", "Invalid action trigger event keyword", expr.Range())
+					}
+				}
+			}
+		}
+	}
+}
+
+// Terraform still accepts quoted references in a few legacy positions.
+func staticTraversal(e hcl.Expression) (hcl.Traversal, hcl.Diagnostics) {
+	if str, ok := unparen(e).(*hclsyntax.TemplateExpr); ok && str.IsStringLiteral() {
+		v, _ := str.Value(nil)
+		return hclsyntax.ParseTraversalAbs([]byte(v.AsString()), e.Range().Filename, e.Range().Start)
+	}
+	return hcl.AbsTraversalForExpr(e)
+}
+
+func (m *module) ignoreChanges(e hcl.Expression, ty cty.Type) {
+	items, ds := hcl.ExprList(e)
+	if ds.HasErrors() {
+		m.add("TFCK_LIFECYCLE_PATH", "error", "ignore_changes requires all or a static list of paths", e.Range())
+		return
+	}
+	for _, item := range items {
+		tr, ds := staticTraversal(item)
+		if ds.HasErrors() {
+			m.add("TFCK_LIFECYCLE_PATH", "error", "ignore_changes requires a static attribute path", item.Range())
+			continue
+		}
+		if !ty.IsObjectType() {
+			continue
+		}
+		path := append(hcl.Traversal{hcl.TraverseAttr{Name: tr.RootName(), SrcRange: tr[0].SourceRange()}}, tr[1:]...)
+		if _, ds := path.TraverseRel(cty.UnknownVal(ty)); ds.HasErrors() {
+			m.add("TFCK_LIFECYCLE_PATH", "error", "ignore_changes path does not exist in the resource schema", item.Range())
+		}
+	}
+}
+
+// Separate the declaration address from optional instance/attribute steps.
+func resourceReference(tr hcl.Traversal) (string, int) {
+	if len(tr) < 2 {
+		return "", 0
+	}
+	switch tr.RootName() {
+	case "var", "local", "module", "path", "terraform", "each", "count", "self", "ephemeral", "action", "list":
+		return "", 0
+	case "resource", "data":
+		if len(tr) < 3 {
+			return "", 0
+		}
+		first, okType := tr[1].(hcl.TraverseAttr)
+		second, okName := tr[2].(hcl.TraverseAttr)
+		if !okType || !okName {
+			return "", 0
+		}
+		key := first.Name + "." + second.Name
+		if tr.RootName() == "data" {
+			key = "data." + key
+		}
+		return key, 3
+	default:
+		if name, ok := tr[1].(hcl.TraverseAttr); ok {
+			return tr.RootName() + "." + name.Name, 2
+		}
+	}
+	return "", 0
+}
+
+func (m *module) replaceTriggeredBy(e hcl.Expression) {
+	items, ds := hcl.ExprList(e)
+	if ds.HasErrors() {
+		m.add("TFCK_LIFECYCLE_PATH", "error", "replace_triggered_by requires a static list", e.Range())
+		return
+	}
+	for _, item := range items {
+		original := item.Range()
+		if strings.HasSuffix(original.Filename, ".tf.json") {
+			v, ds := item.Value(nil)
+			if ds.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+				m.add("TFCK_LIFECYCLE_PATH", "error", "Expected a resource reference expression", original)
+				continue
+			}
+			expr, ds := hclsyntax.ParseExpression([]byte(v.AsString()), original.Filename, original.Start)
+			if ds.HasErrors() {
+				m.add("TFCK_LIFECYCLE_PATH", "error", "Expected a resource reference expression", original)
+				continue
+			}
+			item = expr
+		}
+		var address string
+		var path hcl.Traversal
+		valid := true
+		for _, tr := range item.Variables() {
+			if len(tr) == 2 && (tr.RootName() == "each" && traversalName(tr[1]) == "key" || tr.RootName() == "count" && traversalName(tr[1]) == "index") {
+				continue
+			}
+			key, n := resourceReference(tr)
+			if key == "" || address != "" {
+				valid = false
+				break
+			}
+			address, path = key, tr[n:]
+			if len(path) == 0 {
+				path = indexedTraversals(item)[tr.SourceRange()]
+			}
+		}
+		if !valid || address == "" {
+			m.add("TFCK_LIFECYCLE_PATH", "error", "replace_triggered_by requires a resource reference, optionally indexed by count.index or each.key", original)
+			continue
+		}
+		if len(path) != 0 {
+			if _, index := path[0].(hcl.TraverseIndex); index {
+				path = path[1:]
+			}
+		}
+		d := m.items[address]
+		if len(path) == 0 || d == nil || d.block == nil {
+			continue
+		}
+		// Unlike ignore_changes, validate may not walk this trigger until plan.
+		// Check only paths rejected by a known resource shape.
+		ty := m.Provider.Type(m.resourceSchema(d.block, attributes(d.block.Body)))
+		if ty.IsObjectType() && !validTriggerPath(ty, path) {
+			m.add("TFCK_LIFECYCLE_PATH", "error", "replace_triggered_by path does not exist in the resource schema", original)
+		}
+	}
+}
+
+func validTriggerPath(ty cty.Type, path hcl.Traversal) bool {
+	v := cty.UnknownVal(ty)
+	for _, step := range path {
+		if v.Type() == cty.DynamicPseudoType {
+			break
+		}
+		if index, ok := step.(hcl.TraverseIndex); ok && index.Key == cty.NilVal {
+			// A dynamic subscript cannot establish which field it selects.
+			break
+		}
+		next, ds := step.TraversalStep(v)
+		if ds.HasErrors() {
+			return false
+		}
+		v = next
+	}
+	return true
+}
