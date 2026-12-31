@@ -12,7 +12,14 @@ import (
 )
 
 func (m *module) instances(key string, b *hcl.Block) cty.Value {
-	a := attributes(b.Body)
+	var a hcl.Attributes
+	if b.Type == "module" {
+		a = m.moduleAttributes(b)
+		m.calls[b.Labels[0]].attrs = a
+	} else {
+		a = attributes(b.Body)
+		m.resourceMetadata(b, a)
+	}
 	m.dependsOn(a)
 	instance := 0
 	one := func(scope bindings) cty.Value {
@@ -56,7 +63,12 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		before := m.report.Errors
-		n, _ := m.eval(x.Expr, nil).Unmark()
+		raw := m.eval(x.Expr, nil)
+		if raw.HasMarkDeep("ephemeral") {
+			m.add("TFCK_EPHEMERAL", "error", "count cannot use an ephemeral value", x.Expr.Range())
+			return cty.DynamicVal
+		}
+		n, _ := raw.Unmark()
 		m.checkMetaNull(x.Expr)
 		v, err := convert.Convert(n, cty.Number)
 		if err != nil || v.IsNull() {
@@ -103,6 +115,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if size == 0 {
 			m.checkStaticReferences(a, nil)
 			m.checkNestedReferences(b.Body, nil)
+			m.emptyEphemeral(b, a, bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
 		}
 		out := make([]cty.Value, 0, size)
 		for i := range size {
@@ -127,6 +140,10 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	m.checkMetaNull(x.Expr)
 	v, marks := raw.Unmark()
 	t := v.Type()
+	if raw.HasMark("ephemeral") || t.IsSetType() && raw.HasMarkDeep("ephemeral") {
+		m.add("TFCK_EPHEMERAL", "error", "for_each keys cannot depend on an ephemeral value", x.Expr.Range())
+		return cty.DynamicVal
+	}
 	if len(marks) > 0 || t.IsSetType() && raw.ContainsMarked() {
 		m.add("TFCK_KEY", "error", "Marked instance keys are not permitted", x.Range)
 		return cty.DynamicVal
@@ -184,6 +201,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	if v.LengthInt() == 0 {
 		m.checkStaticReferences(a, nil)
 		m.checkNestedReferences(b.Body, nil)
+		m.emptyEphemeral(b, a, bindings{"each": cty.ObjectVal(bindings{"key": cty.UnknownVal(cty.String), "value": cty.DynamicVal})})
 	}
 	out := bindings{}
 	for it := v.ElementIterator(); it.Next(); {
@@ -202,6 +220,32 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		out[k.AsString()] = at(k, item)
 	}
 	return cty.ObjectVal(out)
+}
+
+// Terraform checks argument lifetime even when a managed resource or data
+// source has no instances. Do not invent a provider instance or run its rules.
+func (m *module) emptyEphemeral(b *hcl.Block, attrs hcl.Attributes, scope bindings) {
+	if b.Type != "resource" && b.Type != "data" {
+		return
+	}
+	resource := m.resourceSchema(b, attrs)
+	ty := m.Provider.Type(resource)
+	if !ty.IsObjectType() {
+		return
+	}
+	vals := bindings{}
+	// shortcut: native nested blocks in an empty expansion are not evaluated;
+	// extend this to their argument values if empty nested configs need checking.
+	for _, name := range sorted(attrs) {
+		a := attrs[name]
+		if ty.HasAttribute(name) && len(a.Expr.Variables()) > 0 {
+			vals[name] = m.valueForMarks(a.Expr, scope)
+		}
+	}
+	for _, d := range m.Provider.EphemeralDiagnostics(resource, vals, nil) {
+		r, _ := m.providerLocation(providerSource{header: b.DefRange, attrs: attrs}, &d)
+		m.add(d.Code, d.Severity, d.Message, r)
+	}
 }
 
 func nonNullSetKeys(v cty.Value) bool {
@@ -249,8 +293,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		if m.ctx.Err() != nil {
 			break
 		}
-		if block.Type == "lifecycle" {
-			m.conditions(block.Body, "precondition", scope)
+		if block.Type == "lifecycle" && depth == 1 {
 			continue
 		}
 		if (block.Type == "connection" || block.Type == "provisioner") && m.current != nil && m.current.block != nil && m.current.block.Type == "resource" && m.current.block.Body == body {
@@ -370,6 +413,13 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		if empty || coll.LengthInt() == 0 {
+			if depth == 1 {
+				resource := m.current.block
+				ty := m.Provider.Type(m.resourceSchema(resource, attributes(resource.Body)))
+				if ty.IsObjectType() && !ty.HasAttribute(name) {
+					m.unsupportedName("TFCK_BLOCK", "Unsupported dynamic block target", name, nil, block.LabelRanges[0])
+				}
+			}
 			inner := iteratorScope(scope, iter, cty.DynamicVal)
 			if labels != nil {
 				m.checkReferenceExpr(labels.Expr, inner)
@@ -486,12 +536,18 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 	}
 	nested := m.nested(b.Body, scope, vals, track, 1)
 	for _, l := range blocks(b.Body, "lifecycle") {
-		m.conditions(l.Body, "postcondition", bindings{"self": cty.DynamicVal})
+		m.conditions(l.Body, "precondition", scope)
+		post := maps.Clone(scope)
+		post["self"] = cty.DynamicVal
+		m.conditions(l.Body, "postcondition", post)
 	}
 	var diagnostics []provider.Diagnostic
 	if address != "" {
 		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
+		if b.Type != "ephemeral" {
+			diagnostics = append(diagnostics, m.Provider.EphemeralDiagnostics(resource, vals, nested)...)
+		}
 	}
 	for _, d := range diagnostics {
 		source := providerSource{b.DefRange, b.Body, attrs, scope, 0}
@@ -542,6 +598,8 @@ func (m *module) providerLocation(src providerSource, d *provider.Diagnostic) (h
 	leaf := src.depth == len(parts)-1
 	if a := src.attrs[name]; a != nil {
 		switch d.Code {
+		case "TFCK_EPHEMERAL":
+			return a.Expr.Range(), nil
 		case "TFCK-V001", "TFCK-V003", "TFCK-V004":
 			if leaf {
 				return a.NameRange, nil

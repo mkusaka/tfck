@@ -51,7 +51,8 @@ func codeActions(ctx context.Context, name string, doc *document, b buffer, vers
 			continue
 		}
 		code := ""
-		if d.Code == "TFCK_REFERENCE" {
+		switch d.Code {
+		case "TFCK_REFERENCE", "TFCK_BLOCK", "TFCK_ARGUMENT":
 			code = d.Code
 		}
 		requests = append(requests, fix.NameRequest{Span: fix.Span{Start: a, End: z}, Code: code, Suggestion: d.Data.Suggestion})

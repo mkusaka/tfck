@@ -75,11 +75,11 @@ type block struct {
 }
 
 type field struct {
-	ty                                                           cty.Type
-	required, computed, readOnly, deprecated, isBlock, sensitive bool
-	mode                                                         string
-	nested                                                       *block
-	min, max                                                     uint64
+	ty                                                                      cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive, writeOnly bool
+	mode                                                                    string
+	nested                                                                  *block
+	min, max                                                                uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -185,7 +185,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly, writeOnly: a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err

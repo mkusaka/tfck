@@ -234,7 +234,7 @@ func safeName(d analysis.Diagnostic) bool {
 	switch d.Code {
 	case "TFCK_HIDDEN_ATTRIBUTE", "TFCK_EXTRA":
 		return true
-	case "TFCK_EXPRESSION", "TFCK_REFERENCE", "TFCK-V001":
+	case "TFCK_EXPRESSION", "TFCK_REFERENCE", "TFCK-V001", "TFCK_ARGUMENT", "TFCK_BLOCK":
 		return d.Severity == "error"
 	}
 	return false
