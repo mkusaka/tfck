@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,9 @@ import (
 func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, ds hcl.Diagnostics, vars bindings, representative *hclsyntax.ForExpr) {
 	for _, d := range ds {
 		if d.Severity != hcl.DiagError || m.providerFunctionDiagnostic(d) {
+			continue
+		}
+		if m.lookupInProjection(d) {
 			continue
 		}
 		if d.Summary == "Inconsistent conditional result types" {
@@ -42,6 +46,34 @@ func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty
 		}
 		m.hclDiagnostic(d, msg, details)
 	}
+}
+
+// A for expression over an unknown collection is represented by a map, but its
+// real result is an object, where a default can have any type.
+func (m *module) lookupInProjection(d *hcl.Diagnostic) bool {
+	x, ok := d.Expression.(*hclsyntax.FunctionCallExpr)
+	return ok && strings.TrimPrefix(x.Name, "core::") == "lookup" && !x.ExpandFinal && len(x.Args) == 3 && d.Summary == "Error in function call" &&
+		diagnosticValue(x.Args[0], d.EvalContext).Type().IsMapType() && m.fromObjectFor(x.Args[0], 0)
+}
+
+func (m *module) fromObjectFor(e hcl.Expression, depth int) bool {
+	if depth > 24 {
+		return false
+	}
+	switch x := unparen(e).(type) {
+	case *hclsyntax.ForExpr:
+		return x.KeyExpr != nil
+	case *hclsyntax.ScopeTraversalExpr:
+		d := m.items[referenceKey(x.Traversal)]
+		return d != nil && x.Traversal.RootName() == "local" && m.fromObjectFor(d.expr, depth+1)
+	case *hclsyntax.ConditionalExpr:
+		return m.fromObjectFor(x.TrueResult, depth+1) || m.fromObjectFor(x.FalseResult, depth+1)
+	case *hclsyntax.FunctionCallExpr:
+		if name := strings.TrimPrefix(x.Name, "core::"); name == "merge" || name == "try" {
+			return slices.ContainsFunc(x.Args, func(a hclsyntax.Expression) bool { return m.fromObjectFor(a, depth+1) })
+		}
+	}
+	return false
 }
 
 func (m *module) fixedAttributeShape(expr hcl.Expression, d *hcl.Diagnostic, vars bindings, representative *hclsyntax.ForExpr) bool {

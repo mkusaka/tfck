@@ -154,12 +154,24 @@ func collections(m map[string]fn) {
 		}
 		return cty.NilVal, invalid
 	}, dyn, dyn)
-	m["lookup"] = function.New(&function.Spec{Params: []param{arg(dyn), arg(str)}, VarParam: new(flexible()), Type: lookupType, Impl: func(a []value, t typ) (value, error) {
-		v, k := a[0], a[1]
+	marked := func(p param) param { p.AllowMarked = true; return p }
+	object := marked(arg(dyn))
+	object.AllowUnknown = true
+	m["lookup"] = function.New(&function.Spec{Params: []param{object, marked(arg(str))}, VarParam: new(marked(flexible())), Type: lookupType, Impl: func(a []value, t typ) (out value, err error) {
+		// Only the selected value and the containers affect the result.
+		v, outer := a[0].Unmark()
+		k, keyMarks := a[1].Unmark()
+		defer func() {
+			if err == nil {
+				out = out.WithMarks(outer, keyMarks)
+			}
+		}()
 		if v.Type().IsObjectType() {
 			if v.Type().HasAttribute(k.AsString()) {
 				return v.GetAttr(k.AsString()), nil
 			}
+		} else if !v.IsKnown() {
+			return cty.UnknownVal(t), nil
 		} else if v.HasIndex(k).True() {
 			return v.Index(k), nil
 		}
@@ -295,10 +307,11 @@ func lookupType(a []value) (typ, error) {
 		return t.ElementType(), nil
 	}
 	if t.IsObjectType() {
-		if !a[1].IsKnown() {
+		key, _ := a[1].Unmark()
+		if !key.IsKnown() {
 			return dyn, nil
 		}
-		k := a[1].AsString()
+		k := key.AsString()
 		if t.HasAttribute(k) {
 			return t.AttributeType(k), nil
 		}

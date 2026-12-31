@@ -201,7 +201,7 @@ func (m *module) checkAssumptions() {
 				// A failed condition is a message from the author to the caller.
 				// An instance that may not exist can depend on the same assumption.
 				report, void := caseFinding(c.supplied, strings.HasPrefix(d.Address, "var."), d.Code == "TFCK_CONDITION",
-					d.Certainty == "definite", known[d.Range] || explained[line{d.Range.File, d.Range.Line}])
+					d.Certainty == "definite", known[d.Range] || !c.supplied && explained[line{d.Range.File, d.Range.Line}])
 				if void {
 					return
 				}

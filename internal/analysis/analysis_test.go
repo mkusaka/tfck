@@ -159,12 +159,47 @@ func FuzzAnalyze(f *testing.F) {
 	f.Add(queues)
 	f.Add("locals { a = local.a }")
 	f.Add("resource")
+	f.Add("variable \"on\" { type = bool }\nresource \"terraform_data\" \"a\" { count = var.on ? 1 : 0 }\noutput \"x\" { value = terraform_data.a[0].id } # tfck:ignore TFCK_TRY x\n")
+	f.Add("variable \"l\" {\n  type = list(string)\n  default = null\n}\noutput \"x\" { value = var.l == [] }\nlocals { l = 2 }\n")
+	f.Add("terraform {\n  required_providers {\n    a = {\n      source = \"a/b\"\n      version = \"~> 1.0, != 1.2\"\n    }\n  }\n}\nprovider \"a\" { alias = \"x\" }\nresource \"a_b\" \"c\" { provider = a.y }\n")
+	f.Add("rules {\n  TFCK_TRY = \"off\"\n  TFCK-V001 = \"warn\"\n}\n")
 	root := f.TempDir()
+	const base = "variable \"on\" { type = bool }\nvariable \"l\" { type = list(string) }\nlocals { l = 1 }\nresource \"terraform_data\" \"a\" { input = local.l }\noutput \"x\" { value = terraform_data.a.input }\n"
 	f.Fuzz(func(t *testing.T, src string) {
 		if len(src) > 4096 {
 			t.Skip()
 		}
-		check(t, Options{Root: root, Files: map[string][]byte{"main.tf": []byte(src)}})
+		// An internal panic surfaces as TFCK_EVAL.
+		run := func(opt Options) Report {
+			opt.Root = root
+			r := check(t, opt)
+			errors, deferred := 0, 0
+			for _, d := range r.Diagnostics {
+				switch d.Severity {
+				case "error":
+					errors++
+				case "deferred":
+					deferred++
+				}
+				if d.Code == "TFCK_EVAL" {
+					t.Fatal("recovered from a panic", d)
+				}
+			}
+			if errors != r.Errors || deferred != r.Deferred {
+				t.Fatal("counts differ from the findings", r)
+			}
+			return r
+		}
+		plain := run(Options{Files: map[string][]byte{"main.tf": []byte(src)}})
+		cases := run(Options{Files: map[string][]byte{"main.tf": []byte(src)}, Cases: true})
+		if plain.Errors != cases.Errors || plain.Deferred != cases.Deferred {
+			t.Fatal("cases changed the other findings")
+		}
+		run(Options{Files: map[string][]byte{"main.tf": []byte(base), "fuzz_override.tf": []byte(src)}})
+		run(Options{Files: map[string][]byte{"main.tf": []byte(base), "override.tf.json": []byte(src)}})
+		if levels, err := parseRules([]byte(src)); err == nil && len(levels) > 0 {
+			run(Options{Files: map[string][]byte{"main.tf": []byte(base)}, Rules: levels})
+		}
 	})
 }
 func BenchmarkAnalysis(b *testing.B) {

@@ -434,11 +434,11 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 				if group.AdditionalMax == 0 {
 					upper = math.MaxInt
 				} else {
-					upper = addLengths(int(group.AdditionalMax), upper)
+					upper = sumLengths(int(group.AdditionalMax), upper)
 				}
 			}
 			group.UnknownCount = true
-			group.AdditionalMin = uint64(addLengths(int(group.AdditionalMin), bounds.lower))
+			group.AdditionalMin = uint64(sumLengths(int(group.AdditionalMin), bounds.lower))
 			group.AdditionalMax = 0
 			if upper != math.MaxInt {
 				group.AdditionalMax = uint64(upper)

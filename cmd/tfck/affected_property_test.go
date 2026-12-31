@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// reaches must agree with the transitive closure of the call graph, with
+// The affected directories must agree with the transitive closure of the call graph, with
 // cycles and calls to missing directories included.
-func TestReachesProperty(t *testing.T) {
+func TestAffectedProperty(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 2000 {
 		n := 1 + r.IntN(8)
@@ -35,12 +35,16 @@ func TestReachesProperty(t *testing.T) {
 				}
 			}
 		}
+		affected := affectedDirs(dirs, dirty)
 		for i := range n {
+			if dirs[strconv.Itoa(i)] == nil {
+				continue
+			}
 			want := dirty[strconv.Itoa(i)]
 			for j := range n {
 				want = want || edge[i][j] && dirty[strconv.Itoa(j)]
 			}
-			if got := reaches(dirs, strconv.Itoa(i), dirty, map[string]bool{}); got != want {
+			if got := affected[strconv.Itoa(i)]; got != want {
 				t.Fatalf("root %d: got %v, want %v (%v, dirty %v)", i, got, want, edge, dirty)
 			}
 		}
