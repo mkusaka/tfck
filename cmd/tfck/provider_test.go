@@ -59,7 +59,7 @@ func TestProviderDiscoveryCLI(t *testing.T) {
 			if got != tc.code || tc.warning == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), tc.warning) || strings.Contains(stderr.String(), root) {
 				t.Fatalf("exit %d, stderr %q", got, stderr.String())
 			}
-			if tc.name == "zip hash only" && (!strings.Contains(stderr.String(), "terraform init") || !strings.Contains(stderr.String(), "--provider-bin")) {
+			if tc.name == "zip hash only" && (!strings.Contains(stderr.String(), "tfck init") || !strings.Contains(stderr.String(), "--provider-bin")) {
 				t.Fatal("missing remediation")
 			}
 		})
@@ -83,12 +83,12 @@ func TestEditorProviderUnavailable(t *testing.T) {
 			t.Fatalf("unavailable provider added diagnostics: %v", ds)
 		}
 	}
-	const missingHash = "Provider " + address + ": lockfile has no h1 package hash; run terraform init or pass --provider-bin"
+	const missingHash = "Provider " + address + ": lockfile has no h1 package hash; run tfck init or pass --provider-bin"
 	if len(messages) != 1 || messages[0] != missingHash {
 		t.Fatalf("unexpected provider messages: %q", messages)
 	}
 	writeProviderFixture(t, lock, fmt.Sprintf("provider %q {}", filepath.ToSlash(root)))
-	if ds := analyze(t.Context(), root, files); ds != nil || len(messages) != 2 || messages[1] != "Invalid provider lockfile; run terraform init or pass --provider-bin" {
+	if ds := analyze(t.Context(), root, files); ds != nil || len(messages) != 2 || messages[1] != "Invalid provider lockfile; run tfck init or pass --provider-bin" {
 		t.Fatalf("malformed provider address was not redacted: %q", messages)
 	}
 }

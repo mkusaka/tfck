@@ -18,7 +18,8 @@ Two principles decide most trade-offs:
 | Nullability, unreachable fallbacks, implicit conversions, duplicate and extra keys | Done | [Nullability](nullability.md), [rules](rules.md) |
 | Instance keys or counts that are only known after apply | Done | [Rules](rules.md) |
 | Language-level errors: sensitive and ephemeral values, arguments of language blocks, constant-only arguments, `ignore_changes` paths | Done; the remaining gaps are listed below | [Rules](rules.md) |
-| Local modules outside the root and modules installed by `terraform init` | Done | [Rules](rules.md#installed-modules) |
+| Installation of modules and providers without reading state (`tfck init`) | Done | [README](../README.md#start) |
+| Local modules outside the root and installed modules | Done | [Rules](rules.md#installed-modules) |
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
 | Cached schemas for static CLI and editor diagnostics | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
@@ -50,7 +51,7 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 - **An error in an instance of unknown count is an error.** It has `possible` certainty, since the instance may not exist, but every existing instance would fail.
 - **Ask the provider instead of maintaining constraint lists.** Catalogs remain for offline use. Extracting validators from provider source was considered and dropped, because probing the live validator covers the same cases without a list to maintain.
 - **Findings about installed modules are limited to errors and unchecked parts.** The reader cannot edit that code, so advice about its style or intent is dropped.
-- **A stale installation is not analyzed.** If the recorded source or version no longer matches the call, the module stays deferred until `terraform init` runs again.
+- **A stale installation is not analyzed.** If the recorded source or version no longer matches the call, the module stays deferred until `tfck init` runs again.
 - **Small decisions are pure functions with proven contracts.** Parsing, inference and transport are covered by tests instead.
 
 ## Evidence

@@ -70,7 +70,7 @@ func TestSchemaCacheCLI(t *testing.T) {
 	miss := func() {
 		t.Helper()
 		out, _ := invoke(3, static...)
-		if !strings.Contains(out, "TFCK_SCHEMA") || !strings.Contains(out, "tfck schema") {
+		if !strings.Contains(out, "TFCK_SCHEMA") || !strings.Contains(out, "tfck init") {
 			t.Fatal("missing cache remediation")
 		}
 	}
