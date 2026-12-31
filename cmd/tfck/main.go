@@ -56,6 +56,9 @@ Usage
   tfck schema [DIR]                Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV   List root modules that changes since REV can affect
   tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
+  tfck query 'SELECTOR' [DIR]      Find declarations with their position and docs, such as variable#region
+  tfck rename 'SELECTOR' NEW [DIR] Rename a declaration in all modules; use --write to apply
+  tfck move OLD NEW [DIR]          Move a file or directory and update paths; use --write to apply
   tfck lsp [options]               Start the language server on stdio
   tfck docs [ID]                   Browse the documentation of this version offline
   tfck docs search "QUERY"         Search it (JSON)
@@ -93,6 +96,10 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		fmt.Fprintln(out, docsUsage)
 		return 0
 	}
+	if len(args) > 1 && (args[0] == "query" || args[0] == "rename" || args[0] == "move") && (slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
+		fmt.Fprintln(out, queryUsage)
+		return 0
+	}
 	if len(args) == 0 || args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		fmt.Fprintln(out, usage)
 		return 0
@@ -112,6 +119,8 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return 0
 	case "docs":
 		return docs(args[1:], out, errOut)
+	case "query", "rename", "move":
+		return query(args, out, errOut)
 	case "affected":
 		return affected(args[1:], out, errOut)
 	case "repository":

@@ -136,6 +136,13 @@ func TestNavigation(t *testing.T) {
 	}
 	var p params
 	request := func(method string) any {
+		if method != "hover" && method != "completion" {
+			v, code := navigateDocs(t, map[string]*document{"a.tf": a, "b.tf": b}, t.TempDir(), "b.tf", method, p)
+			if code != 0 {
+				t.Fatalf("%s failed", method)
+			}
+			return v
+		}
 		v, code := m.request("textDocument/"+method, t.TempDir(), "b.tf", nil, p)
 		if code != 0 {
 			t.Fatalf("%s failed", method)
@@ -365,14 +372,10 @@ func TestEachAssignments(t *testing.T) {
 
 func TestRenameAvoidsStringsAndShadowing(t *testing.T) {
 	d := newDocument("locals {\n key = 1\n text = \"local.key\"\n shadow = [for local in [] : local.key]\n ref = local.key\n}")
-	s := newSnapshot().With(map[string]any{"main.tf": d})
-	m, err := loadModule(t.Context(), s, []string{"main.tf"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	docs := map[string]*document{"main.tf": d}
 	p := params{Position: position{1, 2}, NewName: "next"}
 	root := t.TempDir()
-	result, code := m.request("textDocument/rename", root, "main.tf", nil, p)
+	result, code := navigateDocs(t, docs, root, "main.tf", "rename", p)
 	if code != 0 {
 		t.Fatal(code)
 	}
@@ -380,7 +383,7 @@ func TestRenameAvoidsStringsAndShadowing(t *testing.T) {
 		t.Fatal(edits)
 	}
 	p.NewName = "ref"
-	if _, code := m.request("textDocument/rename", root, "main.tf", nil, p); code != -32602 {
+	if _, code := navigateDocs(t, docs, root, "main.tf", "rename", p); code != -32602 {
 		t.Fatal(code)
 	}
 }
@@ -453,4 +456,10 @@ func TestNullableFlagConversions(t *testing.T) {
 			t.Errorf("nullable = %s: %s", tc.raw, detail)
 		}
 	}
+}
+
+func navigateDocs(t *testing.T, docs map[string]*document, root, name, method string, p params) (any, int) {
+	t.Helper()
+	view := &project{ctx: t.Context(), folders: []string{root}, open: map[string]map[string]*document{root: docs}, uris: map[string]string{}, modules: map[string]*module{}}
+	return view.navigate("textDocument/"+method, root, name, p)
 }

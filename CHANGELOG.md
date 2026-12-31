@@ -36,6 +36,8 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Compare replacements for each variable file, and say when `prevent_destroy` makes the plan fail.
 - Read attributes of blocks that can appear only once, such as `timeouts`, without a false error.
 - With `--base`, warn when a provider upgrade changes the default of an argument that a resource leaves out (`TFCK_PROVIDER_DEFAULT`).
+- Find declarations with `tfck query` and esquery-like selectors, with positions, docs and references. Rename symbols and move files with `tfck rename` and `tfck move`.
+- In the editor, follow and rename module arguments and outputs across modules, update sources when files move, add `moved` blocks to renames, and offer formatting, workspace symbols, highlights, links and signature help.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

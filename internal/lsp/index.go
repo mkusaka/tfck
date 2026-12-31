@@ -26,6 +26,11 @@ type symbol struct {
 type index struct {
 	*document
 	symbols      []symbol
+	calls        []moduleCall
+	outputs      []outputRef
+	paths        []pathRef
+	state        []extentRange // moved and removed blocks, which name old addresses.
+	counts       []eachScope
 	scopes       []eachScope
 	input        bool
 	override     bool
@@ -75,6 +80,10 @@ func newSnapshot() *snapshot {
 }
 func (idx *index) references(e hcl.Expression) {
 	for _, t := range e.Variables() {
+		if t.RootName() == "resource" && len(t) > 2 {
+			t = append(hcl.Traversal{hcl.TraverseRoot{Name: traversalName(t[1])}}, t[2:]...)
+		}
+		idx.outputReference(t)
 		name := t.RootName()
 		n := 1
 		switch name {

@@ -15,6 +15,8 @@ func IsInput(name string) bool {
 	return strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tfvars.json")
 }
 
+func isTest(name string) bool { return strings.HasSuffix(name, ".tftest.hcl") }
+
 func isConfig(name string) bool {
 	return strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")
 }
@@ -43,6 +45,9 @@ var headers = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 
 func parse(name string, d *document) *index {
 	idx := &index{document: d, input: IsInput(name), override: analysis.IsOverrideFile(name)}
+	if isTest(name) {
+		return idx.parseTest(name)
+	}
 	if !idx.input && !isConfig(name) {
 		return idx
 	}
@@ -80,8 +85,23 @@ func parse(name string, d *document) *index {
 				continue
 			case "variable":
 				prefix = "var."
+			case "moved", "removed":
+				if body, ok := b.Body.(*hclsyntax.Body); ok {
+					idx.state = append(idx.state, extentRange{body.SrcRange.Start.Byte, body.SrcRange.End.Byte})
+				} else {
+					for _, a := range attrs {
+						idx.state = append(idx.state, extentRange{a.Range.Start.Byte, a.Range.End.Byte})
+					}
+				}
+				continue
+			case "provider":
+				idx.provider(b, attrs)
+				continue
 			case "module", "output":
 				prefix = b.Type + "."
+				if b.Type == "module" {
+					idx.call(b.Labels[0], attrs)
+				}
 			case "resource", "data", "ephemeral", "action":
 				n = 1
 				if !hclsyntax.ValidIdentifier(b.Labels[0]) {
@@ -100,6 +120,11 @@ func parse(name string, d *document) *index {
 			}
 			s.attrs = attrs
 			s.contractFromAttrs()
+			if a := attrs["count"]; a != nil && attrs["for_each"] == nil {
+				if body, ok := b.Body.(*hclsyntax.Body); ok {
+					idx.counts = append(idx.counts, eachScope{body.SrcRange.Start.Byte, body.SrcRange.End.Byte, a, s.name})
+				}
+			}
 			if a := attrs["for_each"]; a != nil {
 				start, end := a.Range.Start.Byte, a.Range.End.Byte
 				for _, attr := range attrs {
@@ -114,8 +139,15 @@ func parse(name string, d *document) *index {
 		}
 		if body, ok := f.Body.(*hclsyntax.Body); ok {
 			hclsyntax.VisitAll(body, func(node hclsyntax.Node) hcl.Diagnostics {
-				if a, ok := node.(*hclsyntax.Attribute); ok {
-					idx.references(a.Expr)
+				switch x := node.(type) {
+				case *hclsyntax.Attribute:
+					if !idx.providerReference(x) {
+						idx.references(x.Expr)
+					}
+				case *hclsyntax.FunctionCallExpr:
+					idx.filePath(x)
+				case *hclsyntax.SplatExpr:
+					idx.splat(x)
 				}
 				return nil
 			})
@@ -127,17 +159,23 @@ func parse(name string, d *document) *index {
 // Never issue an edit against a decoded JSON offset that does not match
 // the raw source, for example after an escape in an interpolated string.
 func (idx *index) named(prefix, name string, r hcl.Range, decl bool, e hcl.Expression) *symbol {
-	a, z := r.Start.Byte, r.End.Byte
-	if !hclsyntax.ValidIdentifier(name) || a < 0 || z <= a || z > len(idx.text) {
+	a, z, ok := idx.raw(name, r)
+	if !ok || !hclsyntax.ValidIdentifier(name) {
 		return nil
+	}
+	idx.symbols = append(idx.symbols, symbol{name: prefix + name, start: a, end: z, decl: decl, expr: e})
+	return &idx.symbols[len(idx.symbols)-1]
+}
+
+// raw finds the source span of a decoded name or string, without quotes.
+func (idx *index) raw(text string, r hcl.Range) (start, end int, ok bool) {
+	a, z := r.Start.Byte, r.End.Byte
+	if a < 0 || z <= a || z > len(idx.text) {
+		return 0, 0, false
 	}
 	if z-a >= 2 && idx.text[a] == '"' && idx.text[z-1] == '"' {
 		a++
 		z--
 	}
-	if idx.text[a:z] != name {
-		return nil
-	}
-	idx.symbols = append(idx.symbols, symbol{name: prefix + name, start: a, end: z, decl: decl, expr: e})
-	return &idx.symbols[len(idx.symbols)-1]
+	return a, z, idx.text[a:z] == text
 }
