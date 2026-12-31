@@ -113,6 +113,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		if size == 0 {
+			m.incompleteIgnoreBody(b.Body)
 			m.checkStaticReferences(a, nil)
 			m.checkNestedReferences(b.Body, nil)
 			m.emptyEphemeral(b, a, bindings{"count": cty.ObjectVal(bindings{"index": cty.UnknownVal(cty.Number)})})
@@ -199,6 +200,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
 	if v.LengthInt() == 0 {
+		m.incompleteIgnoreBody(b.Body)
 		m.checkStaticReferences(a, nil)
 		m.checkNestedReferences(b.Body, nil)
 		m.emptyEphemeral(b, a, bindings{"each": cty.ObjectVal(bindings{"key": cty.UnknownVal(cty.String), "value": cty.DynamicVal})})
@@ -413,6 +415,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		if empty || coll.LengthInt() == 0 {
+			m.incompleteIgnoreBody(contents[0].Body)
 			if depth == 1 {
 				resource := m.current.block
 				ty := m.Provider.Type(m.resourceSchema(resource, attributes(resource.Body)))
@@ -549,12 +552,21 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 			diagnostics = append(diagnostics, m.Provider.EphemeralDiagnostics(resource, vals, nested)...)
 		}
 	}
+	m.noteIgnoreProvider(resource, attrs, t.IsObjectType(), diagnostics)
 	for _, d := range diagnostics {
 		source := providerSource{b.DefRange, b.Body, attrs, scope, 0}
 		if d.Source != 0 {
 			source = sources[d.Source-1]
 		}
 		r, rel := m.providerLocation(source, &d)
+		if m.environment != nil && d.Attribute != "" {
+			// A nested argument path can contain an evaluated object key.
+			if d.Code == "TFCK-V001" {
+				d.Message = "Unsupported provider argument or block."
+			} else if msg, ok := strings.CutSuffix(d.Message, " ("+d.Attribute+")."); ok {
+				d.Message = msg + "."
+			}
+		}
 		m.ruleSource = resource
 		if d.Possible {
 			m.possible++
@@ -581,7 +593,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		if address != "" {
 			message += " for " + address
 		}
-		m.add("TFCK_SCHEMA", "deferred", message, b.DefRange)
+		m.add("TFCK_SCHEMA", "deferred", message+". Run terraform init and tfck schema DIR to fill the schema cache, or pass --schema FILE.", b.DefRange)
 	}
 	if b.Type == "ephemeral" {
 		result = result.Mark("ephemeral")

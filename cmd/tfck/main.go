@@ -35,6 +35,7 @@ Usage
   tfck explain EXPR [options]      Include dependencies and diagnostics
   tfck constraints TYPE.FIELD --catalog FILE
   tfck catalog MANIFEST...
+  tfck schema DIR                  Run verified providers to fill the schema cache
   tfck lsp [options]               Start the language server on stdio
 
 Options
@@ -75,6 +76,10 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail("Invalid constraint manifest")
 		}
 		return 0
+	case "schema":
+		if len(args) != 2 || args[1] == "" || strings.HasPrefix(args[1], "-") {
+			return fail(usage)
+		}
 	case "diagnose", "check", "fix", "debug", "type", "explain", "constraints", "lsp":
 	default:
 		return fail(usage)
@@ -125,7 +130,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug") {
+	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug" || command == "schema") {
 		*root = target
 	}
 	signals := []os.Signal{os.Interrupt}
@@ -139,18 +144,33 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return fail("Cannot load schema or catalog")
 	}
 	defer reg.Close()
-	if rpc && command != "lsp" {
+	if command == "schema" || rpc && command != "lsp" {
 		if len(binaries) == 0 {
-			warnings, err := reg.AttachDiscovered(ctx, *root)
+			cached, warnings, err := reg.AttachDiscovered(ctx, *root)
 			if err != nil {
-				return fail(err.Error())
+				return fail(provider.DiscoveryMessage(err))
 			}
 			for _, warning := range warnings {
 				fmt.Fprintln(errOut, warning)
 			}
+			if command == "schema" {
+				for _, entry := range cached {
+					if _, err := fmt.Fprintln(out, "Cached", entry); err != nil {
+						return fail("Cannot print cached providers")
+					}
+				}
+				if len(warnings) > 0 {
+					return 2
+				}
+				return 0
+			}
 		} else if err := reg.Attach(ctx, binaries...); err != nil {
 			return fail("Provider unavailable")
 		}
+	} else if !rpc && command != "lsp" && command != "constraints" {
+		view, closeCache := reg.WithCachedSchemas(ctx, *root)
+		defer closeCache()
+		reg = view
 	}
 	opt := analysis.Options{Trace: command == "debug" || command == "explain" || command == "type", Root: *root, Provider: reg, Vars: vars, Strict: *profile == "strict", Concrete: *mode == "concrete" || len(vars) > 0}
 	enc := json.NewEncoder(out)
@@ -263,7 +283,7 @@ type obj = map[string]any
 
 func sarif(r analysis.Report) obj {
 	results := []obj{}
-	for _, d := range r.Diagnostics {
+	add := func(d analysis.Diagnostic, inSource bool) {
 		level := d.Severity
 		if level == "deferred" {
 			level = "note"
@@ -274,7 +294,16 @@ func sarif(r analysis.Report) obj {
 		if d.Details != (provider.Details{}) {
 			result["properties"] = d.Details
 		}
+		if inSource {
+			result["suppressions"] = []obj{{"kind": "inSource"}}
+		}
 		results = append(results, result)
+	}
+	for _, d := range r.Diagnostics {
+		add(d, false)
+	}
+	for _, d := range r.InSource {
+		add(d, true)
 	}
 	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck"}}, "columnKind": "unicodeCodePoints", "results": results}}}
 }

@@ -28,7 +28,7 @@ func editorRPC(opt analysis.Options, schema, catalog string, binaries []string) 
 				messages = append(messages, "Explicit provider unavailable: startup or schema setup failed")
 			}
 		} else {
-			warnings, err := reg.AttachDiscovered(ctx, root)
+			_, warnings, err := reg.AttachDiscovered(ctx, root)
 			if err != nil {
 				return nil, reg.Close, []string{provider.DiscoveryMessage(err)}
 			}
@@ -142,6 +142,10 @@ func editorProviderSession(explicit bool, attach func(context.Context, string) (
 // diagnostics belong in the preview; sibling files keep the selected context.
 func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, files map[string][]byte) []lsp.Diagnostic {
 	opt.Root, opt.Files = root, files
+	opt.IgnoreEnvironment = opt.IgnoreEnvironment || !opt.Concrete
+	view, closeCache := opt.Provider.WithCachedSchemas(ctx, root)
+	defer closeCache()
+	opt.Provider = view
 	// A successful empty result replaces the static set; nil means no pass.
 	ds := []lsp.Diagnostic{}
 	duplicate := false

@@ -16,7 +16,6 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	tfjson "github.com/hashicorp/terraform-json"
 	v5 "github.com/hashicorp/terraform-plugin-go/tfprotov5"
 	v6 "github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -37,7 +36,7 @@ var errAttach = errors.New("provider startup or schema retrieval failed")
 
 var ErrDuplicateProvider = errors.New("duplicate provider executable identity")
 
-type providerBinary struct{ path, address, typ string }
+type providerBinary struct{ path, address, typ, version, verifiedHash string }
 
 // Attach starts trusted providers concurrently with ambient permissions. It
 // retains successful connections and reports the first failure, if any.
@@ -66,7 +65,8 @@ func (r *Registry) Attach(ctx context.Context, binaries ...string) error {
 		}
 		providers = append(providers, p)
 	}
-	for _, err := range r.attach(ctx, providers) {
+	_, failures := r.attach(ctx, providers)
+	for _, err := range failures {
 		if err != nil {
 			return err
 		}
@@ -74,16 +74,21 @@ func (r *Registry) Attach(ctx context.Context, binaries ...string) error {
 	return nil
 }
 
-func (r *Registry) attach(ctx context.Context, binaries []providerBinary) []error {
+func (r *Registry) attach(ctx context.Context, binaries []providerBinary) (cached []string, errs []error) {
 	results := make([]struct {
 		client *connection
 		types  map[string]*block
+		schema *typ.GetProviderSchemaResponse
 	}, len(binaries))
-	errs := make([]error, len(binaries))
+	errs = make([]error, len(binaries))
 	var wg sync.WaitGroup
 	for i, binary := range binaries {
 		wg.Go(func() {
-			results[i].client, results[i].types, errs[i] = startProvider(ctx, binary.path)
+			result := &results[i]
+			result.client, result.types, result.schema, errs[i] = startProvider(ctx, binary.path)
+			if binary.verifiedHash == "" {
+				result.schema = nil
+			}
 		})
 	}
 	wg.Wait()
@@ -133,20 +138,26 @@ func (r *Registry) attach(ctx context.Context, binaries []providerBinary) []erro
 			r.attached[identity] = true
 		}
 		r.clients = append(r.clients, result.client)
+		if result.schema != nil {
+			id := cacheIdentity{binary.address, binary.version, binary.verifiedHash, schemaCacheFormat}
+			if errs[i] = writeSchemaCache(ctx, id, result.schema); errs[i] == nil {
+				cached = append(cached, id.Address+" "+id.Version)
+			}
+		}
 	}
-	return errs
+	return cached, errs
 }
 
-func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, err error) {
+func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, schema *typ.GetProviderSchemaResponse, err error) {
 	path, err := filepath.Abs(binaryPath)
 	if err != nil || binaryPath == "" || ctx.Err() != nil {
-		return nil, nil, errAttach
+		return nil, nil, nil, errAttach
 	}
 	lifetime, cancel := context.WithCancel(ctx)
 	var raw *tfclient.RawClient
 	defer func() {
 		if recover() != nil {
-			c, types, err = nil, nil, errAttach
+			c, types, schema, err = nil, nil, nil, errAttach
 		}
 		if c == nil {
 			cancel()
@@ -168,43 +179,43 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 		SyncStderr:   io.Discard,
 	})
 	if err != nil {
-		return nil, nil, errAttach
+		return nil, nil, nil, errAttach
 	}
 	c = &connection{raw, cancel}
-	types, err = c.discover()
-	if err != nil || !deadline.Stop() || lifetime.Err() != nil {
-		return nil, nil, errAttach
+	schema, err = c.discover()
+	if err != nil || schema == nil {
+		return nil, nil, nil, errAttach
 	}
-	return c, types, nil
+	types = make(map[string]*block, len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
+	for name, raw := range schemaBlocks(schema) {
+		b, err := compile(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		b.rpc = c.validate
+		types[name] = b
+	}
+	if !deadline.Stop() || lifetime.Err() != nil {
+		return nil, nil, nil, errAttach
+	}
+	return c, types, schema, nil
 }
 
-func (c *connection) discover() (map[string]*block, error) {
-	var schema *typ.GetProviderSchemaResponse
+func (c *connection) discover() (*typ.GetProviderSchemaResponse, error) {
 	if client := c.raw.AsV5Client(); client != nil {
 		x, err := tf5client.New(nil, client, nil)
 		if err != nil {
 			return nil, errAttach
 		}
-		schema, _ = x.GetProviderSchema()
-	} else {
-		x, err := tf6client.New(nil, c.raw.AsV6Client(), nil)
-		if err != nil {
-			return nil, errAttach
-		}
-		schema, _ = x.GetProviderSchema()
+		schema, _ := x.GetProviderSchema()
+		return schema, nil
 	}
-	types := make(map[string]*block, len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
-	for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes} {
-		for name, s := range group {
-			b, err := compile(s.Block)
-			if err != nil {
-				return nil, err
-			}
-			b.rpc = c.validate
-			types[prefix+name] = b
-		}
+	x, err := tf6client.New(nil, c.raw.AsV6Client(), nil)
+	if err != nil {
+		return nil, errAttach
 	}
-	return types, nil
+	schema, _ := x.GetProviderSchema()
+	return schema, nil
 }
 
 func (c *connection) close() {

@@ -84,6 +84,9 @@ func (r *Registry) schema(resource string) *block {
 			}
 		}
 	}
+	if b == nil {
+		b = r.cached.lookup(key, address, name)
+	}
 	return b
 }
 
