@@ -125,6 +125,8 @@ type session struct {
 	environment    map[string]string
 	ignores        map[string][]inlineIgnore
 	ignoreProvider *providerCoverage
+	static         []staticFinding
+	misused        map[string]bool // Lines with a wrong call.
 }
 
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
@@ -272,7 +274,7 @@ func (s *session) hclDiagnostic(d *hcl.Diagnostic, msg string, details provider.
 	if msg == "" {
 		msg = "Invalid configuration"
 		switch d.Summary {
-		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call", "Incorrect condition type", "Invalid 'for' condition", "Iteration over non-iterable value":
+		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Not enough function arguments", "Too many function arguments", "Variables not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call", "Incorrect condition type", "Invalid 'for' condition", "Iteration over non-iterable value":
 			msg = d.Summary
 		}
 	}

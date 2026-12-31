@@ -156,6 +156,7 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	}
 	m.readEnvironment()
 	m.run()
+	m.reportStatic()
 	if opt.assume != nil && opt.assume.test != nil {
 		m.checkTestRun(opt.assume.test)
 	}
@@ -626,6 +627,10 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 		real = filepath.Join(root, dir)
 		err = nil
 	}
+	if !installed && errors.Is(err, os.ErrNotExist) && !m.overlaid(root, dir) {
+		m.addDetails(provider.Details{Suggestion: m.nearbyDir(root, dir)}, "TFCK_MODULE", "error", "The directory of this module does not exist", src.Expr.Range())
+		return nil
+	}
 	if err != nil || real != filepath.Join(root, dir) {
 		m.add("TFCK_MODULE", "deferred", "Module directory unavailable", b.DefRange)
 		return nil
@@ -648,6 +653,39 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 		return nil
 	}
 	return child
+}
+
+// overlaid reports whether an editor has files in a directory.
+func (m *module) overlaid(root, dir string) bool {
+	for name := range m.Files {
+		if filepath.Join(root, filepath.Dir(filepath.FromSlash(name))) == filepath.Join(root, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// nearbyDir suggests a source for a missing directory from its siblings.
+func (m *module) nearbyDir(root, dir string) string {
+	entries, _ := os.ReadDir(filepath.Join(root, filepath.Dir(dir)))
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	name := closestName(filepath.Base(dir), names)
+	if name == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(m.dir, filepath.Join(filepath.Dir(dir), name))
+	if err != nil {
+		return ""
+	}
+	if rel = filepath.ToSlash(rel); !strings.HasPrefix(rel, "../") {
+		rel = "./" + rel
+	}
+	return rel
 }
 
 func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *module {

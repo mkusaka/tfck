@@ -17,7 +17,9 @@ var backendTypes = []string{"azurerm", "consul", "cos", "gcs", "http", "inmem", 
 // terraformSettings checks what terraform init rejects in a terraform block.
 func (m *module) terraformSettings(attrs hcl.Attributes, blocks hcl.Blocks) {
 	if a := attrs["required_version"]; a != nil {
-		if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
+		if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.Type() != cty.String {
+			m.addDetails(provider.Details{Expected: "string", Actual: provider.TypeName(v.Type())}, "TFCK_META", "error", "required_version must be a string", a.Expr.Range())
+		} else if !ds.HasErrors() && v.IsKnown() && !v.IsNull() {
 			if _, err := version.NewConstraint(v.AsString()); err != nil {
 				m.add("TFCK_META", "error", "Invalid version constraint", a.Expr.Range())
 			}

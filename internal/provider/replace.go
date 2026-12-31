@@ -13,11 +13,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	replacementFormat   = 5
+	replacementFormat   = 6
 	maxReplacementsFile = 16 << 20
 	publicRegistry      = "registry.terraform.io"
 )
@@ -38,8 +39,26 @@ func replacementPath(address, version string) string {
 	return filepath.Join(dir, "replacements", fmt.Sprintf("%x.json", sha256.Sum256(fmt.Appendf(nil, "%d %s %s", replacementFormat, address, version))))
 }
 
+// Roots of one repository share providers, so a run decodes each file once.
+var decodedReplacements sync.Map
+
 func readReplacements(address, version string) (types map[string]ArgumentFacts, partial bool) {
-	f, err := os.Open(replacementPath(address, version))
+	path := replacementPath(address, version)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false
+	}
+	type key struct {
+		path     string
+		size     int64
+		modified time.Time
+	}
+	id := key{path, info.Size(), info.ModTime()}
+	if known, ok := decodedReplacements.Load(id); ok {
+		file := known.(replacementFile)
+		return file.Types, file.Partial
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, false
 	}
@@ -48,6 +67,7 @@ func readReplacements(address, version string) (types map[string]ArgumentFacts, 
 	if json.NewDecoder(io.LimitReader(f, maxReplacementsFile)).Decode(&got) != nil || got.Address != address || got.Version != version || got.Format != replacementFormat {
 		return nil, false
 	}
+	decodedReplacements.Store(id, got)
 	return got.Types, got.Partial
 }
 
@@ -156,7 +176,7 @@ func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (
 	arguments := map[string][]string{}
 	if archive := view.cached.archive(p.address); archive != nil {
 		for typ := range archive.types {
-			if strings.ContainsAny(typ, ".@") {
+			if strings.ContainsAny(strings.TrimPrefix(typ, "data."), ".@") {
 				continue
 			}
 			if b := view.schema(ResourceKey(p.address, typ)); b != nil {

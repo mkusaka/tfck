@@ -317,6 +317,14 @@ func (m *module) replaceTriggeredBy(e hcl.Expression) {
 			}
 		}
 		d := m.items[address]
+		if d == nil && !strings.HasPrefix(address, "data.") && identifier(strings.SplitN(address, ".", 2)[0]) {
+			var names []string
+			for name := range m.items {
+				names = append(names, name)
+			}
+			m.addDetails(provider.Details{Suggestion: closestName(address, names)}, "TFCK_REFERENCE", "error", "Undeclared reference "+address+". Terraform reports it only in the plan.", original)
+			continue
+		}
 		if len(path) == 0 || d == nil || d.deferred || d.block == nil {
 			continue
 		}
