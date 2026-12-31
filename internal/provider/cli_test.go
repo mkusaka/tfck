@@ -63,13 +63,14 @@ resource "fixture_item" "sample" {
 				t.Fatal(err)
 			}
 			for _, format := range []string{"text", "json", "sarif", "debug"} {
-				args := []string{dir, "--format", format}
+				args := []string{".", "--format", format}
 				if format == "debug" {
 					args = []string{"debug", dir}
 				}
 				args = append(args, "--mode", tc.mode, "--provider-validation", "rpc", "--provider-bin", binary)
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 				cmd := exec.CommandContext(ctx, cli, args...)
+				cmd.Dir = dir // Names in the output are relative to it.
 				out, err := cmd.CombinedOutput()
 				cancel()
 				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || err == nil || !bytes.Contains(out, []byte("TFCK-V010")) {
