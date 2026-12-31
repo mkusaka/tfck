@@ -116,3 +116,44 @@ variable "x" {
 		}
 	}
 }
+
+func TestOptionalUse(t *testing.T) {
+	const inputs = `variable "x" {
+  type = object({
+    net  = optional(object({ id = string, sub = optional(object({ n = number })) }))
+    def  = optional(object({ id = optional(string) }), {})
+    must = object({ id = string })
+  })
+}
+variable "checked" {
+  type = object({ net = optional(object({ id = string })) })
+  validation {
+    condition     = var.checked.net != null
+    error_message = "Required."
+  }
+}
+`
+	for _, tc := range []struct {
+		source string
+		want   int
+	}{
+		{`output "x" { value = var.x.net.id }`, 1},
+		{`output "x" { value = "x-${var.x.net.sub.n}" }`, 1},
+		{`resource "terraform_data" "x" { input = var.x.net.id }`, 1},
+		{`output "x" { value = [var.x.def.id, var.x.must.id, var.x.net, var.checked.net.id] }`, 0},
+		{`output "x" { value = [try(var.x.net.id, null), var.x.net != null ? var.x.net.id : "", var.x.net[*].id] }`, 0},
+		{`output "x" { value = var.x.net != null && var.x.net.id == "a" }`, 0},
+		{"resource \"terraform_data\" \"x\" {\n  count = var.x.net != null ? 1 : 0\n  input = var.x.net.id\n}", 0},
+		{"resource \"example\" \"x\" {\n  dynamic \"net\" {\n    for_each = var.x.net != null ? [1] : []\n    content {\n      id = var.x.net.id\n    }\n  }\n}", 0},
+	} {
+		got := 0
+		for _, d := range check(t, snapshot(t, inputs+tc.source+"\n")).Diagnostics {
+			if d.Code == "TFCK_OPTIONAL_USE" && d.Severity == "warning" {
+				got++
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %d warnings, want %d", tc.source, got, tc.want)
+		}
+	}
+}

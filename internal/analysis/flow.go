@@ -61,6 +61,10 @@ func (w *flowWalker) Enter(n hclsyntax.Node) hcl.Diagnostics {
 		if w.guards == 0 {
 			w.m.checkKeyCoverage(x, w.ctx)
 		}
+	case *hclsyntax.ScopeTraversalExpr:
+		if w.guards == 0 {
+			w.m.checkOptionalUse(x)
+		}
 	}
 	if flowGuard(n) {
 		w.guards++
@@ -291,6 +295,89 @@ func (m *module) checkKeyCoverage(x *hclsyntax.IndexExpr, ctx *hcl.EvalContext) 
 		m.possible--
 		return
 	}
+}
+
+// checkOptionalUse reports an attribute read from an optional object that has
+// no default: the read fails for every caller that omits the object. A block
+// with instances or dynamic content can depend on the same condition through
+// any path, so only expressions that Terraform always evaluates are reported.
+func (m *module) checkOptionalUse(x *hclsyntax.ScopeTraversalExpr) {
+	if len(x.Traversal) < 4 || x.Traversal.RootName() != "var" {
+		return
+	}
+	name := traversalName(x.Traversal[1])
+	d := m.items["var."+name]
+	if d == nil || d.block == nil || d.origin != "symbolic_input" || d.invalid || d.optional == cty.NilType || m.conditionalBlock(x.Range()) {
+		return
+	}
+	t, defaults := d.optional, d.defaults
+	for i, step := range x.Traversal[2 : len(x.Traversal)-1] {
+		attr := traversalName(step)
+		if attr == "" || !t.IsObjectType() || !t.HasAttribute(attr) {
+			return
+		}
+		optional := t.AttributeOptional(attr)
+		t = t.AttributeType(attr)
+		if defaults != nil {
+			if value, ok := defaults.DefaultValues[attr]; ok && !value.IsNull() {
+				optional = false
+			}
+			defaults = defaults.Children[attr]
+		}
+		if !optional {
+			continue
+		}
+		path := traversalPath(x.Traversal[:3+i])
+		for _, v := range blocks(d.block.Body, "validation") {
+			if cond := attributes(v.Body)["condition"]; cond != nil && mentions(cond.Expr, path) {
+				return // The input's own contract may exclude null.
+			}
+		}
+		m.possible++
+		m.addDetails(provider.Details{Expected: "a non-null object", Actual: "null when omitted"}, "TFCK_OPTIONAL_USE", "warning",
+			path+" is optional and has no default. Reading an attribute of it fails for callers that omit it.", x.Range())
+		m.possible--
+		return
+	}
+}
+
+func traversalPath(tr hcl.Traversal) string {
+	names := []string{tr.RootName()}
+	for _, step := range tr[1:] {
+		names = append(names, traversalName(step))
+	}
+	return strings.Join(names, ".")
+}
+
+func mentions(e hcl.Expression, path string) bool {
+	for _, tr := range e.Variables() {
+		if got := traversalPath(tr); got == path || strings.HasPrefix(got, path+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// conditionalBlock reports whether the expression belongs to a block that may
+// have no instance, or to dynamic content.
+func (m *module) conditionalBlock(r hcl.Range) bool {
+	if m.current == nil || m.current.block == nil {
+		return false
+	}
+	body, ok := m.current.block.Body.(*hclsyntax.Body)
+	if !ok || body.Attributes["count"] != nil || body.Attributes["for_each"] != nil {
+		return true
+	}
+	var dynamic func(*hclsyntax.Body) bool
+	dynamic = func(body *hclsyntax.Body) bool {
+		for _, b := range body.Blocks {
+			if b.Range().Overlaps(r) && (b.Type == "dynamic" || dynamic(b.Body)) {
+				return true
+			}
+		}
+		return false
+	}
+	return dynamic(body)
 }
 
 // checkDefault evaluates the validations of an input with its own default.
