@@ -10,16 +10,9 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-type Span struct{ Start, End int }
-
 type NameRequest struct {
 	Span
 	Code, Suggestion string
-}
-
-type change struct {
-	Span
-	text string
 }
 
 type target struct {

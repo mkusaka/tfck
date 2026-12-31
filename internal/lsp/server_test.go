@@ -32,6 +32,24 @@ func TestUTF16(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestByteRangesInsideRunes(t *testing.T) {
+	d := newDocument("a😀é\r\nb")
+	for _, tc := range []struct {
+		a, b int
+		want span
+	}{
+		{2, 4, span{position{0, 1}, position{0, 1}}},
+		{5, 6, span{position{0, 3}, position{0, 3}}},
+		{5, 7, span{position{0, 3}, position{0, 4}}},
+		{8, 6, span{position{0, 4}, position{0, 4}}},
+		{-1, 30, span{position{0, 0}, position{1, 1}}},
+	} {
+		if got := d.extent(tc.a, tc.b); got != tc.want {
+			t.Errorf("extent(%d, %d) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
 func FuzzPosition(f *testing.F) {
 	f.Add("🐧a\r\nb")
 	f.Add("a\rb\nc")
@@ -54,6 +72,53 @@ func FuzzPosition(f *testing.F) {
 		}
 	})
 }
+func TestEditorDoesNotExposeMarkedTypeKeys(t *testing.T) {
+	const source = `variable "once" {
+  ephemeral = true
+  default = "hidden_ephemeral_key"
+}
+variable "secret" {
+  sensitive = true
+  default = "hidden_sensitive_key"
+}
+locals {
+  marked = sensitive({ ("hidden_marked_key") = true })
+  ephemeral = { (var.once) = true }
+  protected = { (var.secret) = true }
+  ordinary = { visible_key = true }
+}
+output "one" { value = local.marked }
+output "two" { value = local.ephemeral }
+output "three" { value = local.protected }
+output "four" { value = local.ordinary }
+`
+	d := newDocument(source)
+	s := newSnapshot().With(map[string]any{"main.tf": d})
+	m, err := loadModule(t.Context(), s, []string{"main.tf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"local.marked", "local.ephemeral", "local.protected", "local.ordinary"} {
+		i := strings.Index(source, name)
+		hover, _ := m.request("textDocument/hover", ".", "main.tf", nil, params{Position: d.pos(i + len(name))})
+		// Request member completion at the same expression with a trailing dot.
+		completion, _ := m.request("textDocument/completion", ".", "main.tf", nil, params{Position: d.pos(i + len(name))})
+		members := m.completion(parse("main.tf", newDocument(name+".")), len(name)+1)
+		for _, result := range []any{hover, completion, members} {
+			encoded, err := json.Marshal(result)
+			if err != nil || strings.Contains(string(encoded), "hidden_") {
+				t.Fatalf("editor exposed marked keys for %s: %s (%v)", name, encoded, err)
+			}
+		}
+		if name == "local.ordinary" {
+			encoded, _ := json.Marshal(members)
+			if !strings.Contains(string(encoded), "visible_key") {
+				t.Fatal("unmarked member missing from completion")
+			}
+		}
+	}
+}
+
 func TestNavigation(t *testing.T) {
 	a := newDocument("variable \"items\" { type = map(object({ port = number })) }\nlocals { alias = var.items }")
 	b := newDocument("resource \"demo\" \"example\" {\n for_each = local.alias\n name = each.value.port\n}")
