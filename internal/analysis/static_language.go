@@ -44,7 +44,7 @@ var (
 	managedLife     = languageSchema("create_before_destroy prevent_destroy ignore_changes replace_triggered_by destroy", "precondition postcondition action_trigger")
 	dataLife        = languageSchema("", "precondition postcondition")
 	removedLife     = languageSchema("destroy", "")
-	actionTrigger   = languageSchema("events! actions! condition", "")
+	actionTrigger   = languageSchema("events! actions! condition on_failure", "")
 	moduleMeta      = languageSchema("source! version providers count for_each depends_on", "_ lifecycle locals provider")
 	providerMeta    = languageSchema("alias version count for_each depends_on source", "lifecycle _")
 	resourceMeta    = languageSchema("count for_each provider depends_on", "lifecycle connection provisioner:type locals _")

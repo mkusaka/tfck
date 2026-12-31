@@ -32,6 +32,9 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Follow values through conditionals, maps, locals, input defaults and module arguments, and warn when one that can arrive is outside the provider's limits (`TFCK_VALUE`).
 - Warn when a null written by a caller, or an omitted optional attribute, reaches an operation that fails on null.
 - With `--base`, warn about changed arguments that force a replacement (`TFCK_REPLACE`). `tfck init --provider-source` learns them from the providers' source.
+- Accept syntax of Terraform 1.16 and 1.17: the `store` block of `terraform_data`, `on_failure` in `action_trigger`, and locals in `required_providers`. Warn about import blocks in modules whose target does not exist.
+- Compare replacements for each variable file, and say when `prevent_destroy` makes the plan fail.
+- Read attributes of blocks that can appear only once, such as `timeouts`, without a false error.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

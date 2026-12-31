@@ -16,6 +16,7 @@ func (r *Registry) ResultValue(resource, attribute string, v cty.Value) cty.Valu
 	if !ok {
 		return v
 	}
+	v = f.withoutWriteOnly(v)
 	if out, err := convert.Convert(v, f.ty); err == nil {
 		return f.computedNulls(out)
 	}
@@ -94,6 +95,15 @@ func (f field) sparseResult(v cty.Value) cty.Value {
 		return v
 	}
 	// Block evaluation builds tuples and objects; keep typed collections intact.
+	if v.Type().IsTupleType() && (f.mode == "single" || f.mode == "group") {
+		switch v.LengthInt() {
+		case 0:
+			return f.absent()
+		case 1:
+			return f.sparseResult(v.Index(cty.Zero))
+		}
+		return cty.UnknownVal(f.ty) // Reported as too many blocks.
+	}
 	if v.Type().IsTupleType() && f.mode != "map" {
 		f.mode = "single"
 		items := v.AsValueSlice()
@@ -127,4 +137,32 @@ func (f field) sparseResult(v cty.Value) cty.Value {
 		}
 	}
 	return cty.ObjectVal(attrs)
+}
+
+// withoutWriteOnly replaces write-only values, which a result never contains.
+// Otherwise their marks would spread to the block around them.
+func (f field) withoutWriteOnly(v cty.Value) cty.Value {
+	if f.writeOnly {
+		return cty.NullVal(f.ty)
+	}
+	if f.nested == nil || !f.nested.sensitive || v == cty.NilVal || v.IsMarked() || !v.IsKnown() || v.IsNull() {
+		return v
+	}
+	switch t := v.Type(); {
+	case t.IsTupleType():
+		items := v.AsValueSlice()
+		for i := range items {
+			items[i] = f.withoutWriteOnly(items[i])
+		}
+		return cty.TupleVal(items)
+	case t.IsObjectType() && f.mode != "map":
+		attrs := v.AsValueMap()
+		for name, item := range attrs {
+			if child, ok := f.nested.fields[name]; ok {
+				attrs[name] = child.withoutWriteOnly(item)
+			}
+		}
+		return cty.ObjectVal(attrs)
+	}
+	return v
 }
