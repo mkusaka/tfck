@@ -79,23 +79,31 @@ func (m *module) assumptions() []assumption {
 // Terraform loads by itself, and with each other variable file in the root,
 // which usually holds the inputs of one environment.
 func (m *module) variableFileAssumptions(defaults map[string]input) []assumption {
-	entries, err := os.ReadDir(m.rootDir)
-	if err != nil {
-		return nil
-	}
 	base := assumption{label: "Terraform loads its automatic variable files", values: defaults, supplied: true, sources: map[string][]byte{}}
 	var auto, selected []string
-	for _, e := range entries {
-		name := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".tfvars") && !strings.HasSuffix(name, ".tfvars.json") {
-			continue
+	// Below the root, only directories without configuration of their own
+	// belong to it, such as envs/prod.tfvars.
+	var visit func(dir string, depth int)
+	visit = func(dir string, depth int) {
+		entries, err := os.ReadDir(filepath.Join(m.rootDir, dir))
+		if err != nil || depth > 0 && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) }) {
+			return
 		}
-		if strings.HasSuffix(name, ".auto.tfvars") || strings.HasSuffix(name, ".auto.tfvars.json") {
-			auto = append(auto, name)
-		} else if !automatic(name) {
-			selected = append(selected, name)
+		for _, e := range entries {
+			name := e.Name()
+			switch {
+			case strings.HasPrefix(name, "."):
+			case e.IsDir() && depth < 2:
+				visit(filepath.Join(dir, name), depth+1)
+			case !e.Type().IsRegular() || !strings.HasSuffix(name, ".tfvars") && !strings.HasSuffix(name, ".tfvars.json"):
+			case depth > 0 || !automatic(name):
+				selected = append(selected, filepath.ToSlash(filepath.Join(dir, name)))
+			case name != "terraform.tfvars" && name != "terraform.tfvars.json":
+				auto = append(auto, name)
+			}
 		}
 	}
+	visit("", 0)
 	loaded := false
 	for _, name := range append([]string{"terraform.tfvars", "terraform.tfvars.json"}, auto...) {
 		next, ok := m.withVariableFile(base, name)
@@ -115,7 +123,7 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 }
 
 func (m *module) withVariableFile(a assumption, name string) (assumption, bool) {
-	src, err := os.ReadFile(filepath.Join(m.rootDir, name))
+	src, err := os.ReadFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
 	if err != nil {
 		return a, false
 	}
@@ -190,12 +198,14 @@ func (m *module) checkAssumptions() {
 				if d.Severity != "error" {
 					continue
 				}
-				if !c.supplied && strings.HasPrefix(d.Address, "var.") {
-					return // The input's own contract rejects the value.
-				}
 				// A failed condition is a message from the author to the caller.
 				// An instance that may not exist can depend on the same assumption.
-				if (c.supplied || d.Code != "TFCK_CONDITION") && d.Certainty == "definite" && !known[d.Range] && !explained[line{d.Range.File, d.Range.Line}] {
+				report, void := caseFinding(c.supplied, strings.HasPrefix(d.Address, "var."), d.Code == "TFCK_CONDITION",
+					d.Certainty == "definite", known[d.Range] || explained[line{d.Range.File, d.Range.Line}])
+				if void {
+					return
+				}
+				if report {
 					found = append(found, d)
 				}
 			}

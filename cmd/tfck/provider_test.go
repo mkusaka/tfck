@@ -195,6 +195,7 @@ func TestOverlappingProviderCLI(t *testing.T) {
   next = { source = "registry.example/test/preview" }
  }
 }
+provider "next" { alias = "test" }
 `
 	const config = sources + `resource "fixture_item" "stable" { label = "ok" }
 resource "fixture_item" "preview" {

@@ -66,10 +66,11 @@ output "port" { value = local.ports[var.env] }
 		{"omitted inputs only in strict", `output "x" { value = var.names[0] }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\""}},
 		{"variable files", `output "x" { value = var.names[0] }`, "", map[string]string{
 			"prod.tfvars": "env = \"prod\"\nnames = [\"a\"]\n", "dev.tfvars": "env = \"dev\"\n", "odd.tfvars.json": `{"env":"qa","names":["a"]}`, "broken.tfvars": "env = ",
+			"envs/eu/dev.tfvars": "env = \"dev\"\n", "other/main.tf": "", "other/x.tfvars": "env = \"dev\"\n",
 		}, []string{
 			"m/main.tf:3 Invalid index, when var.env is \"prod\", or when using odd.tfvars.json, or when using prod.tfvars",
 			"main.tf:8 Failed validation, when using odd.tfvars.json",
-			"main.tf:37 Invalid index, when using dev.tfvars",
+			"main.tf:37 Invalid index, when using dev.tfvars, or when using envs/eu/dev.tfvars",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,6 +78,9 @@ output "port" { value = local.ports[var.env] }
 			opt.Files["m/main.tf"] = []byte(child)
 			opt.Cases = true
 			for name, text := range tc.files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(opt.Root, name)), 0700); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(filepath.Join(opt.Root, name), []byte(text), 0600); err != nil {
 					t.Fatal(err)
 				}

@@ -66,6 +66,7 @@ type module struct {
 	unknownRequirements bool
 	providerVersions    map[string][]versionRequirement
 	providerRemaps      map[string]string
+	expectedAliases     []string // configuration_aliases of required_providers
 	providerConfigs     hcl.Blocks
 	stateBlocks         hcl.Blocks
 	instancePath        stateAddress
@@ -426,6 +427,7 @@ func (m *module) run() {
 		}
 	}
 	m.checkScopedBlocks()
+	m.checkProviderAliases()
 	for _, child := range m.children {
 		child.run()
 	}

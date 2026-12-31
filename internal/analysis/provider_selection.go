@@ -23,6 +23,14 @@ func (m *module) readProviderRequirements(body hcl.Body) {
 				if !ds.HasErrors() && key.RawEquals(cty.StringVal("version")) {
 					requirement = pair.Value
 				}
+				if !ds.HasErrors() && key.RawEquals(cty.StringVal("configuration_aliases")) {
+					aliases, _ := hcl.ExprList(pair.Value)
+					for _, alias := range aliases {
+						if ref := providerRef(alias); ref != "" {
+							m.expectedAliases = append(m.expectedAliases, ref)
+						}
+					}
+				}
 				if ds.HasErrors() || !key.RawEquals(cty.StringVal("source")) {
 					continue
 				}

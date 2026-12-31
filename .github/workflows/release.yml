@@ -1,21 +1,6 @@
 name: Release candidate
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'cmd/**'
-      - 'internal/**'
-      - 'scripts/release.sh'
-      - 'scripts/reproduce.sh'
-      - 'scripts/lsp_queue.py'
-      - 'scripts/trials.*'
-      - 'scripts/verify_archives.py'
-      - 'examples/queues/**'
-      - '.github/workflows/release.yml'
-      - 'go.*'
-      - 'README.md'
-      - 'LICENSE'
 
 permissions:
   contents: read

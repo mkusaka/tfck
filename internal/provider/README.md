@@ -94,12 +94,14 @@ The verifier image is pinned by its manifest digest from [the upstream build](ht
 | `keysExpansionDecision` | Same classification for keys; silence requires plan-known keys and a proven map, object or string-set type | The caller classifies dependencies and types, and handles known or invalid keys separately |
 
 | `rpcCountFinding`, `findingCertainty`, `expansionSlot` | Unknown-count collection errors defer; element findings keep their severity with possible certainty. Other deferred findings have unknown certainty. Each allowed expansion spends one slot and exhaustion stays at zero. | Callers identify paths, conditional findings and the shared budget |
+| `caseFinding`, `applyLevel` | An error found under an assumed value is reported only if it is definite and new, never for a value that the input rejects. A configured level never changes a syntax error or turns a check that was not performed into a result. | The caller classifies findings and validates the level |
 | `reportExit` | Output failure takes precedence over blocking diagnostics, then over required completeness | The caller counts unsuppressed findings and detects output errors |
 | `overlaps`, `changesConflict`, `keepGap` | Edits at the same start conflict even for insertions. The terminating scan finds a conflict exactly when a pair conflicts. Copying a gap preserves the output prefix and each untouched byte in that gap. | Each scan input is sorted by start with valid spans. The copy has valid bounds and separate read/write permissions. Sorting, whole-patch composition and rebasing are not proved. |
 | `clampByteRange`, `consumeColumn` | Ordered byte ranges stay in bounds. A full code point consumes its width and a split surrogate position is rejected. | The caller supplies UTF-8 decoding and the code point's UTF-16 width |
 
 | Other evidence | Scope |
 | --- | --- |
+| Compared with brute force | Affected root modules against the transitive closure of random call graphs, and joint satisfiability of random version constraints against a grid of versions. |
 | Generated and fuzzed | Definite symbolic findings persist at the same site for sampled partial and concrete inputs. Reports are compared across cold and warm evaluation; marked inputs exercise text, JSON, SARIF, traces, type queries and editor diagnostics. Edit batches are compared to right-to-left application, and Unicode positions are round-tripped. These tests are finite. |
 | Example-tested | Input precedence, cty numeric conversion, schema-aware path redaction and source selection, rebasing, filesystem containment and LSP message handling. External checks cover provider execution and public modules. HCL evaluation, filesystem behavior and RPC transport are not proved. |
 

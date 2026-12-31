@@ -46,11 +46,13 @@ extract details_policy.go 1 rpcDetailsAllowed
 extract ../analysis/expansion_policy.go 6 countExpansionDecision keysExpansionDecision
 extract rpc_count_policy.go 5 rpcCountFinding
 extract ../analysis/finding_policy.go 7 findingCertainty expansionSlot
+extract ../analysis/case_policy.go 5 caseFinding
+extract ../analysis/rules_policy.go 4 applyLevel
 extract ../fix/edit_policy.go 10 overlaps changesConflict keepGap
 extract ../lsp/text_policy.go 10 clampByteRange consumeColumn
 extract ../../cmd/tfck/exit_policy.go 4 reportExit
 verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra cache_policy.gobra details_policy.gobra rpc_count_policy.gobra
-verify default_policy.gobra refine_policy.gobra expansion_policy.gobra finding_policy.gobra
+verify default_policy.gobra refine_policy.gobra expansion_policy.gobra finding_policy.gobra case_policy.gobra rules_policy.gobra
 verify edit_policy.gobra
 verify text_policy.gobra
 verify exit_policy.gobra
