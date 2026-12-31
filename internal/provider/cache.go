@@ -13,11 +13,14 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
+	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/magodo/terraform-client-go/tfclient/typ"
@@ -336,6 +339,11 @@ type schemaCache struct {
 	ctx       context.Context
 	providers map[string]*cachedProvider
 	blocks    map[string]*block
+	// Of a provider that the lockfile does not list, the newest cached version
+	// is used that permits accepts.
+	available map[string][]cacheIdentity
+	permits   func(address, version string) bool
+	assumed   map[string]string // Versions chosen like this.
 }
 
 // WithCachedSchemas returns a registry view for one static pass. Close the
@@ -346,7 +354,7 @@ func (r *Registry) WithCachedSchemas(ctx context.Context, root string) (*Registr
 		return r, func() {}
 	}
 	locked, _, err := readLockedProviders(ctx, root)
-	if err != nil || len(locked) == 0 {
+	if _, missing := os.Lstat(filepath.Join(root, ".terraform.lock.hcl")); err != nil && !errors.Is(missing, os.ErrNotExist) {
 		return r, func() {}
 	}
 	cache := &schemaCache{dir: dir, ctx: ctx, providers: make(map[string]*cachedProvider), blocks: make(map[string]*block)}
@@ -390,7 +398,10 @@ func (c *schemaCache) archive(address string) *providerSchemaCache {
 	defer c.mu.Unlock()
 	p := c.providers[address]
 	if p == nil {
-		return nil
+		if p = c.assume(address); p == nil {
+			return nil
+		}
+		c.providers[address] = p
 	}
 	if !p.looked {
 		p.looked = true
@@ -408,6 +419,89 @@ func (c *schemaCache) archive(address string) *providerSchemaCache {
 		}
 	}
 	return p.archive
+}
+
+// assume picks a version for a provider without a lockfile entry.
+func (c *schemaCache) assume(address string) *cachedProvider {
+	if c.permits == nil {
+		return nil // Nobody has read the version constraints.
+	}
+	if c.available == nil {
+		c.available = availableSchemas(c.dir)
+	}
+	for _, id := range c.available[address] {
+		if c.permits(address, id.Version) {
+			if c.assumed == nil {
+				c.assumed = map[string]string{}
+			}
+			c.assumed[address] = id.Version
+			return &cachedProvider{lockedProvider: lockedProvider{address, id.Version, []string{id.Hash}}}
+		}
+	}
+	return &cachedProvider{looked: true}
+}
+
+// availableSchemas lists the cached releases, the newest first.
+func availableSchemas(dir string) map[string][]cacheIdentity {
+	out := map[string][]cacheIdentity{}
+	paths, _ := filepath.Glob(filepath.Join(dir, fmt.Sprintf("format-%d", schemaCacheFormat), "*.zip"))
+	versions := map[string]*version.Version{}
+	for _, path := range paths {
+		id, ok := archiveIdentity(path)
+		if !ok || id.Format != schemaCacheFormat || id.path(dir) != path {
+			continue
+		}
+		v, err := version.NewVersion(id.Version)
+		if err != nil || v.Prerelease() != "" {
+			continue
+		}
+		versions[id.Version] = v
+		out[id.Address] = append(out[id.Address], id)
+	}
+	for _, ids := range out {
+		slices.SortFunc(ids, func(a, b cacheIdentity) int { return versions[b.Version].Compare(versions[a.Version]) })
+	}
+	return out
+}
+
+func archiveIdentity(path string) (id cacheIdentity, ok bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return id, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSchemaArchive {
+		return id, false
+	}
+	z, err := zip.NewReader(&schemaArchiveReader{ReaderAt: f}, info.Size())
+	if err != nil || len(z.Comment) > maxCacheIdentity {
+		return id, false
+	}
+	return id, jsonv2.Unmarshal([]byte(z.Comment), &id, jsonv2.RejectUnknownMembers(true)) == nil
+}
+
+// AssumeVersions lets the registry use cached schemas of providers that the
+// lockfile does not list, in the newest version that permits accepts.
+func (r *Registry) AssumeVersions(permits func(address, version string) bool) {
+	if r.cached == nil {
+		return
+	}
+	r.cached.mu.Lock()
+	defer r.cached.mu.Unlock()
+	if r.cached.permits == nil {
+		r.cached.permits = permits
+	}
+}
+
+// AssumedVersions returns the versions in use that no lockfile selects.
+func (r *Registry) AssumedVersions() map[string]string {
+	if r == nil || r.cached == nil {
+		return nil
+	}
+	r.cached.mu.Lock()
+	defer r.cached.mu.Unlock()
+	return maps.Clone(r.cached.assumed)
 }
 
 func validH1(hash string) bool {

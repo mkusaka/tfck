@@ -39,7 +39,7 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 	if b == nil {
 		return nil
 	}
-	source := r.source[qualifiedResource(resource)]
+	source := r.facts(qualifiedResource(resource))
 	var out []Field
 	for name, f := range b.fields {
 		if f.readOnly || f.deprecated {
@@ -70,6 +70,24 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 	return out
 }
 
+func (c *schemaCache) addresses() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := map[string]bool{}
+	for address := range c.providers {
+		seen[address] = true
+	}
+	if c.permits != nil {
+		if c.available == nil {
+			c.available = availableSchemas(c.dir)
+		}
+		for address := range c.available {
+			seen[address] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
 // TypeNames lists the types with a schema: resources for an empty kind, or
 // data or ephemeral.
 func (r *Registry) TypeNames(kind string) []string {
@@ -88,7 +106,7 @@ func (r *Registry) TypeNames(kind string) []string {
 		add(name)
 	}
 	if r.cached != nil {
-		for address := range r.cached.providers {
+		for _, address := range r.cached.addresses() {
 			if archive := r.cached.archive(address); archive != nil {
 				for name := range archive.types {
 					add(name)

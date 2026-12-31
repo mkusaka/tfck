@@ -153,6 +153,12 @@ func (m *module) reportStatic() {
 	}
 	for _, f := range m.static {
 		at := m.loc(f.at)
+		if f.code == "TFCK_EXPRESSION" && f.level == "error" { // An attribute of a schema.
+			if m.schemaRefs == nil {
+				m.schemaRefs = map[string]bool{}
+			}
+			m.schemaRefs[fmt.Sprint(at.File, ":", at.Line)] = true
+		}
 		if slices.ContainsFunc(errors[line{at.File, at.Line}], func(r Location) bool {
 			return r.EndLine > r.Line || r.Column <= at.EndColumn && at.Column <= r.EndColumn
 		}) {
