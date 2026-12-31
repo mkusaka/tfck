@@ -474,16 +474,17 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 				dir = filepath.Join(m.dir, path)
 			} else {
 				var manifest struct {
-					Modules []struct{ Key, Dir, Source string }
+					Modules []struct{ Key, Dir, Source, Version string }
 				}
 				var data []byte
 				if root, err := os.OpenRoot(m.Root); err == nil {
-					data, _ = root.ReadFile(".terraform/modules/modules.json")
+					data, _ = root.ReadFile(installedModules + "modules.json")
 					root.Close()
 				}
 				if json.Unmarshal(data, &manifest) == nil {
 					for _, entry := range manifest.Modules {
-						if entry.Key == strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0] && entry.Source == path {
+						if entry.Key == strings.ReplaceAll(m.prefix, "module.", "")+b.Labels[0] &&
+							installedSource(entry.Source) == installedSource(path) && installedVersion(attrs["version"], entry.Version) {
 							dir = entry.Dir
 						}
 					}
@@ -492,7 +493,7 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 		}
 	}
 	if !filepath.IsLocal(dir) || !safeFile(filepath.ToSlash(dir)) || strings.Count(m.prefix, ".") > 64 {
-		m.add("TFCK_MODULE", "deferred", "Module source is unavailable", b.DefRange)
+		m.add("TFCK_MODULE", "deferred", "Module source is unavailable. Run terraform init to install it.", b.DefRange)
 		return nil
 	}
 	for p := m; p != nil; p = p.parent {
