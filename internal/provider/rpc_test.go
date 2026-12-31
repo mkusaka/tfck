@@ -13,6 +13,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/mkusaka/tfck/internal/testutil"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -27,7 +28,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("invalid handshake with private data")
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(testutil.WithSchemaCache(m.Run))
 }
 
 func TestFailedPluginStartup(t *testing.T) {

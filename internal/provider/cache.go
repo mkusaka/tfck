@@ -1,0 +1,346 @@
+package provider
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/magodo/terraform-client-go/tfclient/typ"
+	"github.com/zclconf/go-cty/cty"
+)
+
+const (
+	maxSchemaArchive = 32 << 20
+	maxArchiveIndex  = 2 << 20
+	maxCachedBlock   = 2 << 20
+	maxCachedTypes   = 16_000
+	maxCacheIdentity = 4 << 10
+)
+
+var errSchemaCacheWrite = errors.New("cannot write schema cache")
+
+type cacheIdentity struct {
+	Address, Version, Hash string
+	Format                 int
+}
+
+func (id cacheIdentity) path(dir string) string {
+	data, _ := json.Marshal(id)
+	return filepath.Join(dir, fmt.Sprintf("format-%d", id.Format), fmt.Sprintf("%x.zip", sha256.Sum256(data)))
+}
+
+func schemaCacheDir() string {
+	if dir := os.Getenv("TFCK_CACHE_DIR"); dir != "" {
+		return dir
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "tfck", "schemas")
+}
+
+func schemaBlocks(schema *typ.GetProviderSchemaResponse) iter.Seq2[string, *tfjson.SchemaBlock] {
+	return func(yield func(string, *tfjson.SchemaBlock) bool) {
+		for prefix, group := range map[string]map[string]tfjson.Schema{"": schema.ResourceTypes, "data.": schema.DataSources, "ephemeral.": schema.EphemeralResourceTypes} {
+			for name, s := range group {
+				if !yield(prefix+name, s.Block) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func writeSchemaCache(ctx context.Context, id cacheIdentity, schema *typ.GetProviderSchemaResponse) error {
+	dir := schemaCacheDir()
+	if dir == "" || ctx.Err() != nil {
+		return errSchemaCacheWrite
+	}
+	path := id.path(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return errSchemaCacheWrite
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".schema-*")
+	if err != nil {
+		return errSchemaCacheWrite
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	z := zip.NewWriter(f)
+	metadata, _ := json.Marshal(id)
+	if len(metadata) > maxCacheIdentity || z.SetComment(string(metadata)) != nil {
+		return errSchemaCacheWrite
+	}
+	n := 0
+	for name, block := range schemaBlocks(schema) {
+		n++
+		if ctx.Err() != nil || n > maxCachedTypes || !validCachedResource(name) {
+			return errSchemaCacheWrite
+		}
+		data, err := json.Marshal(block)
+		if err != nil || len(data) > maxCachedBlock {
+			return errSchemaCacheWrite
+		}
+		w, err := z.Create(name)
+		if err != nil {
+			return errSchemaCacheWrite
+		}
+		if _, err := w.Write(data); err != nil {
+			return errSchemaCacheWrite
+		}
+	}
+	if z.Close() != nil {
+		return errSchemaCacheWrite
+	}
+	info, err := f.Stat()
+	if err != nil || decodeSchemaArchive(f, info.Size(), id) == nil || f.Close() != nil || ctx.Err() != nil || os.Rename(f.Name(), path) != nil {
+		return errSchemaCacheWrite
+	}
+	return nil
+}
+
+type providerSchemaCache struct {
+	file  *os.File
+	types map[string]*zip.File
+}
+
+func openSchemaCache(dir string, id cacheIdentity) *providerSchemaCache {
+	path := id.path(dir)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSchemaArchive {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
+		if archive := decodeSchemaArchive(f, info.Size(), id); archive != nil {
+			archive.file = f
+			return archive
+		}
+	}
+	f.Close()
+	return nil
+}
+
+// Bound ZIP index reads before archive/zip can allocate entries for them.
+// Once the directory is validated, individual entry reads have their own limits.
+type schemaArchiveReader struct {
+	io.ReaderAt
+	indexBytes int
+	indexed    bool
+}
+
+func (r *schemaArchiveReader) ReadAt(p []byte, off int64) (int, error) {
+	if !r.indexed {
+		if len(p) > maxArchiveIndex-r.indexBytes {
+			return 0, invalidSchema
+		}
+		r.indexBytes += len(p)
+	}
+	return r.ReaderAt.ReadAt(p, off)
+}
+
+func decodeSchemaArchive(r io.ReaderAt, size int64, want cacheIdentity) *providerSchemaCache {
+	if size <= 0 || size > maxSchemaArchive {
+		return nil
+	}
+	reader := &schemaArchiveReader{ReaderAt: r}
+	z, err := zip.NewReader(reader, size)
+	if err != nil || len(z.Comment) > maxCacheIdentity || len(z.File) > maxCachedTypes {
+		return nil
+	}
+	var got cacheIdentity
+	if jsonv2.Unmarshal([]byte(z.Comment), &got, jsonv2.RejectUnknownMembers(true)) != nil ||
+		!cacheEntryMatches(want.Address, want.Version, want.Hash, got.Address, got.Version, got.Hash, got.Format) {
+		return nil
+	}
+	archive := &providerSchemaCache{types: make(map[string]*zip.File, len(z.File))}
+	for _, f := range z.File {
+		if !validCachedResource(f.Name) || archive.types[f.Name] != nil || !f.Mode().IsRegular() ||
+			f.UncompressedSize64 > maxCachedBlock || f.CompressedSize64 > uint64(size) {
+			return nil
+		}
+		archive.types[f.Name] = f
+	}
+	reader.indexed = true
+	return archive
+}
+
+func validCachedResource(name string) bool {
+	if mode, kind, ok := strings.Cut(name, "."); ok {
+		return (mode == "data" || mode == "ephemeral") && hclsyntax.ValidIdentifier(kind)
+	}
+	return hclsyntax.ValidIdentifier(name)
+}
+
+func (a *providerSchemaCache) block(name string) *block {
+	f := a.types[name]
+	if f == nil {
+		return nil
+	}
+	r, err := f.Open()
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	data, err := io.ReadAll(io.LimitReader(r, maxCachedBlock+1))
+	if err != nil {
+		return nil
+	}
+	return decodeCachedBlock(data)
+}
+
+func decodeCachedBlock(data []byte) (b *block) {
+	if len(data) > maxCachedBlock {
+		return nil
+	}
+	// cty's JSON type decoder can panic on inconsistent optional attributes.
+	defer func() {
+		if recover() != nil {
+			b = nil
+		}
+	}()
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	for {
+		_, err := dec.ReadToken()
+		if err == io.EOF {
+			break
+		}
+		if err != nil || dec.StackDepth() > 128 {
+			return nil
+		}
+	}
+	var raw *tfjson.SchemaBlock
+	ty := jsonv2.UnmarshalFunc(func(data []byte, t *cty.Type) error {
+		if t.UnmarshalJSON(data) != nil || !validCachedType(*t) {
+			return invalidSchema
+		}
+		return nil
+	})
+	if jsonv2.Unmarshal(data, &raw, jsonv2.WithUnmarshalers(ty), jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil
+	}
+	b, _ = compile(raw)
+	return b
+}
+
+func validCachedType(t cty.Type) bool {
+	switch {
+	case t == cty.NilType:
+		return false
+	case t.IsCollectionType():
+		return validCachedType(t.ElementType())
+	case t.IsObjectType():
+		for _, child := range t.AttributeTypes() {
+			if !validCachedType(child) {
+				return false
+			}
+		}
+	case t.IsTupleType():
+		for _, child := range t.TupleElementTypes() {
+			if !validCachedType(child) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type cachedProvider struct {
+	lockedProvider
+	archive *providerSchemaCache
+	looked  bool
+}
+
+type schemaCache struct {
+	dir       string
+	ctx       context.Context
+	providers map[string]*cachedProvider
+	blocks    map[string]*block
+}
+
+// WithCachedSchemas returns a registry view for one static pass. Close the
+// view when finished. Only requested resource types are decoded.
+func (r *Registry) WithCachedSchemas(ctx context.Context, root string) (*Registry, func()) {
+	dir := schemaCacheDir()
+	if r == nil || len(r.clients) != 0 || dir == "" {
+		return r, func() {}
+	}
+	locked, _, err := readLockedProviders(ctx, root)
+	if err != nil || len(locked) == 0 {
+		return r, func() {}
+	}
+	cache := &schemaCache{dir: dir, ctx: ctx, providers: make(map[string]*cachedProvider), blocks: make(map[string]*block)}
+	for _, p := range locked {
+		cache.providers[p.address] = &cachedProvider{lockedProvider: p}
+	}
+	view := *r
+	view.cached = cache
+	return &view, func() {
+		for _, p := range cache.providers {
+			if p.archive != nil {
+				p.archive.file.Close()
+			}
+		}
+	}
+}
+
+func (c *schemaCache) lookup(key, address, name string) *block {
+	if c == nil || c.ctx.Err() != nil {
+		return nil
+	}
+	p := c.providers[address]
+	if p == nil {
+		return nil
+	}
+	if !p.looked {
+		p.looked = true
+		for _, hash := range p.hashes {
+			if c.ctx.Err() != nil {
+				return nil
+			}
+			if !validH1(hash) {
+				continue
+			}
+			p.archive = openSchemaCache(c.dir, cacheIdentity{p.address, p.version, hash, schemaCacheFormat})
+			if p.archive != nil {
+				break
+			}
+		}
+	}
+	if p.archive == nil {
+		return nil
+	}
+	b, known := c.blocks[key]
+	if !known {
+		b = p.archive.block(name)
+		c.blocks[key] = b
+	}
+	return b
+}
+
+func validH1(hash string) bool {
+	const prefix = "h1:"
+	if len(hash) != len(prefix)+base64.StdEncoding.EncodedLen(sha256.Size) || !strings.HasPrefix(hash, prefix) {
+		return false
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(hash[len(prefix):])
+	return err == nil && len(data) == sha256.Size
+}

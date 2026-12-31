@@ -23,6 +23,7 @@ import (
 )
 
 type Registry struct {
+	cached     *schemaCache
 	types      map[string]*block
 	plain      map[string][]map[string]*block
 	bindings   map[string]string
@@ -187,6 +188,9 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		}
 		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
+			if f.ty != cty.NilType {
+				return nil, invalidSchema
+			}
 			if err := f.nest(&tfjson.SchemaBlock{Attributes: n.Attributes}, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 				return nil, err
 			}
