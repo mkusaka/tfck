@@ -63,7 +63,7 @@ resource "fixture_item" "sample" {
 				t.Fatal(err)
 			}
 			for _, format := range []string{"text", "json", "sarif", "debug"} {
-				args := []string{"diagnose", dir, "--format", format}
+				args := []string{dir, "--format", format}
 				if format == "debug" {
 					args = []string{"debug", dir}
 				}
@@ -123,7 +123,7 @@ func TestProviderCLI(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, cli, "diagnose", dir, "--provider-validation", "rpc", "--provider-bin", tc.binary, "--format", "json", "--require-complete")
+			cmd := exec.CommandContext(ctx, cli, dir, "--provider-validation", "rpc", "--provider-bin", tc.binary, "--format", "json", "--require-complete")
 			cmd.Dir = dir
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr

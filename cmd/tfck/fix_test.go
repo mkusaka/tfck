@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
@@ -31,10 +32,39 @@ func fixFixture(t *testing.T, root string, files map[string]string) {
 	}
 }
 
+// fixOutput returns the diff or the edits of --fix. With --write it applies
+// them, and leaves out what the report finds afterwards.
 func fixOutput(root string, flags ...string) (int, string, string) {
 	var out, stderr bytes.Buffer
-	code := run(append([]string{"fix", root}, flags...), &out, &stderr)
-	return code, out.String(), stderr.String()
+	args := []string{root, "--fix"}
+	write, text := slices.Contains(flags, "--write"), !slices.Contains(flags, "json")
+	for _, flag := range flags {
+		if flag != "--write" {
+			args = append(args, flag)
+		}
+	}
+	if !write {
+		code := runIn(append(args, "--dry-run"), &out, &stderr)
+		return code, out.String(), stderr.String()
+	}
+	if text {
+		args = append(args, "--format", "json")
+	}
+	code := runIn(args, &out, &stderr)
+	if code == 2 {
+		return code, "", stderr.String()
+	}
+	var report struct{ Fixed json.RawMessage }
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		return 2, out.String(), err.Error()
+	}
+	if text {
+		return 0, "", stderr.String()
+	}
+	if report.Fixed == nil {
+		report.Fixed = json.RawMessage("[]")
+	}
+	return 0, string(report.Fixed) + "\n", stderr.String()
 }
 
 func fixRead(t *testing.T, root, file string) string {
@@ -147,17 +177,17 @@ resource "fixture_probe" "example" { vaule = true }
 		"values.tfvars": `item = { name = 1 }`,
 		"catalog.json":  `{"version":1,"resources":{}}`,
 	})
-	flags := []string{"--root", root, "--offline", "--mode", "concrete", "--var-file", "values.tfvars",
+	flags := []string{root, "--offline", "--mode", "concrete", "--var-file", "values.tfvars",
 		"--profile", "strict", "--schema", "testdata/acceptance/schema.json", "--catalog", filepath.Join(root, "catalog.json"),
-		"--fail-on", "warning", "--require-complete", "--format", "json"}
+		"--fail-on", "warn", "--require-complete", "--format", "json"}
 	var out, stderr bytes.Buffer
 	var report analysis.Report
-	if code := run(append([]string{"diagnose"}, flags...), &out, &stderr); code != 1 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &report) != nil || report.Errors != 2 {
+	if code := runIn(flags, &out, &stderr); code != 1 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &report) != nil || report.Errors != 2 {
 		t.Fatalf("diagnose exit %d: %s %s", code, out.String(), stderr.String())
 	}
 	out.Reset()
 	var edits []map[string]json.RawMessage
-	if code := run(append([]string{"fix"}, flags...), &out, &stderr); code != 1 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &edits) != nil || len(edits) != 2 {
+	if code := runIn(append(flags, "--fix", "--dry-run"), &out, &stderr); code != 1 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &edits) != nil || len(edits) != 2 {
 		t.Fatalf("fix exit %d: %s %s", code, out.String(), stderr.String())
 	}
 	for i, edit := range edits {
@@ -397,7 +427,7 @@ resource "terraform_data" "example" { input = var.duration }
 	})
 	catalog := filepath.Join(root, "catalog.json")
 	var diagnostics, messages bytes.Buffer
-	run([]string{"diagnose", root, "--catalog", catalog}, &diagnostics, &messages)
+	runIn([]string{root, "--catalog", catalog}, &diagnostics, &messages)
 	for _, code := range []string{"TFCK_DEFAULT_NON_NULL", "TFCK_RANGE"} {
 		if !strings.Contains(diagnostics.String(), code) {
 			t.Fatalf("fixture must exercise %s: %s", code, diagnostics.String())
@@ -659,7 +689,7 @@ output "result" { value = true ? 1 : var.alternative }
 	fixFixture(t, root, map[string]string{"main.tf": source, "sample.tfvars": `alternative = "sample"`})
 	args := []string{"--profile", "strict", "--var-file", "sample.tfvars"}
 	var findings, stderr bytes.Buffer
-	run(append([]string{"diagnose", root}, args...), &findings, &stderr)
+	runIn(append([]string{root}, args...), &findings, &stderr)
 	if !strings.Contains(findings.String(), "TFCK_COERCE") {
 		t.Fatal("fixture must report the conditional coercion for the selected input")
 	}

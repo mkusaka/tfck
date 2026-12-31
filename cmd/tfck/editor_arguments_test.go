@@ -82,7 +82,7 @@ output "c" { value = var.names == ["a"] }
 		t.Fatal(err)
 	}
 	var out, errOut strings.Builder
-	if code := run([]string{"fix", root, "--write", "--unsafe"}, &out, &errOut); code != 0 {
+	if code := runIn([]string{root, "--fix", "--unsafe"}, &out, &errOut); code != 0 {
 		t.Fatal(code, out.String(), errOut.String())
 	}
 	got, err := os.ReadFile(path)

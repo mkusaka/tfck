@@ -2,7 +2,7 @@ package analysis
 
 // applyLevel decides the severity of a finding under a configured rule level.
 // The level is empty for a rule that is not configured.
-// @ requires severity == "error" || severity == "warning" || severity == "deferred"
+// @ requires severity == "error" || severity == "warning" || severity == "info" || severity == "deferred"
 // @ requires level == "" || level == "off" || level == "warning" || level == "error"
 // @ ensures syntaxError || level == "" ==> result == severity && !hidden
 // @ ensures hidden == (!syntaxError && level == "off")

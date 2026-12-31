@@ -168,6 +168,8 @@ func (s *session) ignoreCheckAvailable(code string, deferred map[string]bool) bo
 		return s.Concrete
 	case "TFCK_INPUT_UNAVAILABLE":
 		return false
+	case "TFCK_UNUSED":
+		return s.Unused != nil
 	case "TFCK_RANGE", "TFCK_ENUM":
 		return !s.Concrete && p != nil && (p.catalog || p.rpc) && !deferred["TFCK-V011"]
 	case "TFCK-V001", "TFCK-V002", "TFCK-V003", "TFCK-V004", "TFCK-V006", "TFCK-V012":

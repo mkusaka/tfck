@@ -1,4 +1,4 @@
-// Command tfck diagnoses Terraform configurations without state.
+// Command tfck checks, finds and changes Terraform configurations without state.
 package main
 
 import (
@@ -10,14 +10,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/mkusaka/tfck/internal/analysis"
-	"github.com/mkusaka/tfck/internal/fix"
 	"github.com/mkusaka/tfck/internal/lsp"
 	"github.com/mkusaka/tfck/internal/provider"
 )
@@ -39,53 +37,68 @@ func main() {
 
 const usage = `Agents: start with tfck docs, or tfck docs search "QUERY" with an English query or a diagnostic code.
 
-tfck checks Terraform configurations without state.
+tfck checks, finds and changes Terraform configurations without state.
 
 Usage
-  tfck diagnose [DIR] [options]    Check a root module (alias: check); -p, -k or FILE:LINE:COL limits the report
-  tfck fix [DIR] [options]         Preview fixes; use --write to apply them
-  tfck debug [DIR] [options]       Print redacted intermediate results
-  tfck type EXPR [options]         Inspect the type of an expression
-  tfck explain EXPR [options]      Include dependencies and diagnostics
-  tfck constraints TYPE.FIELD --catalog FILE
-  tfck catalog MANIFEST...
+  tfck [PLACE...] [-p PATTERN | -k SELECTOR] [options]
+  tfck [PLACE...] [-p PATTERN | -k SELECTOR] ACTION [--dry-run]
+
+Places (default: the current directory)
+  modules/app  main.tf  'modules/**'  A directory with all below it, a file, or a pattern
+  modules/app/main.tf:12:9           The declaration of the name there, or the block around it
+  The root modules that call a place are analyzed as well.
+
+Code in these places
+  -p 'instance_type = $TYPE'         An ast-grep pattern: $X is one node, $$$ any number
+  -p 'resource "aws_instance" $N { $$$ count = $C $$$ }'
+  -k 'variable#size'                 An esquery-like selector: a kind and a name
+  -k 'aws_instance[instance_type="t3.micro"]'  -k ':unused'  -k 'aws_security_group > ingress'
+  --strictness relaxed               With -p, match nothing that the pattern leaves out
+
+Output
+  --level info|warn|error            info adds docs, types and references of the symbols, and unused code.
+                                     Default: warn, or info with -p, -k or a position
+  --format text|json|sarif|github    JSON lists the matches in the format of ast-grep
+
+Actions change files at once. --dry-run prints the changes instead
+  --fix [--unsafe]                   Apply verified repairs, or also opt-in rewrites
+  --rewrite, -r TEMPLATE             Replace each match of -p: -p 'lookup($M, $K)' -r '$M[$K]'
+  --rename NAME                      Rename declarations with all references and callers, and add moved blocks:
+                                     -p 'variable $N { $$$ }' --rename 'app_$N'
+  --delete                           Remove blocks and arguments, unless something still refers to them
+  --move PATH                        Move a file or module directory and update the paths that lead there
+
+Analysis
+  --base REV                         Also report renames without moved blocks and changes that break callers
+  --mode symbolic|concrete           Use symbolic inputs or concrete values
+  --var-file FILE                    Add concrete inputs for one root module (repeatable)
+  --profile compatible|strict        Enable additional checks in strict mode
+  --schema FILE                      Provider schema snapshot
+  --catalog FILE                     Reviewed constraint catalog
+  --provider-validation rpc          Run trusted providers with process permissions
+  --provider-bin [ADDRESS=]FILE      Use an explicit executable instead of discovery (repeatable)
+  --offline                          Forbid provider execution
+  --suppress FILE                    Apply reviewed diagnostic IDs
+  --fail-on error|warn               Select the blocking severity
+  --require-complete                 Exit 3 on deferred checks
+
+Other commands
   tfck init [DIR] [--provider-source [--base REV]]
-                                   Install modules and providers without reading state, then cache schemas.
-                                   The flag also downloads provider sources, including the versions locked at REV,
-                                   to learn which changes replace a resource and which defaults change
-  tfck schema [DIR]                Run verified providers to fill the schema cache
-  tfck affected [DIR] --base REV   List root modules that changes since REV can affect
-  tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
-  tfck query -p PATTERN [DIR]      Find code with an ast-grep pattern, or declarations with -k 'variable#region';
-                                   --info adds docs and references, -r rewrites
-  tfck rename -p PATTERN -r NEW    Rename declarations in all modules; -U applies
-  tfck delete -p PATTERN [DIR]     Remove blocks and arguments that nothing refers to; -U applies
-  tfck move OLD NEW [DIR]          Move a file or directory and update paths; -U applies
-  tfck lsp [options]               Start the language server on stdio
-  tfck docs [ID]                   Browse the documentation of this version offline
-  tfck docs search "QUERY"         Search it (JSON)
-  tfck version                     Print the version
+                                     Install modules and providers without reading state, then cache schemas.
+                                     The flag also downloads provider sources, including the versions locked at
+                                     REV, to learn which changes replace a resource and which defaults change
+  tfck schema [DIR]                  Run verified providers to fill the schema cache
+  tfck affected [DIR] --base REV     List root modules that changes since REV can affect
+  tfck debug [DIR]                   Print redacted intermediate results
+  tfck type EXPR, tfck explain EXPR  Inspect an expression in the module of --root DIR
+  tfck constraints TYPE.FIELD --catalog FILE, tfck catalog MANIFEST...
+  tfck lsp                           Start the language server on stdio
+  tfck docs [ID], tfck docs search "QUERY"
+                                     Browse the documentation of this version offline
+  tfck version
+  A directory with such a name needs ./ in front.
 
-Options
-  --root DIR                     Module for expression queries
-  --offline                      Forbid provider execution
-  --format text|json|sarif|github  Diagnostic output
-  --mode symbolic|concrete       Use symbolic inputs or concrete values
-  --var-file FILE                Add concrete inputs (repeatable)
-  --profile compatible|strict    Enable additional checks in strict mode
-  --schema FILE                  Provider schema snapshot
-  --catalog FILE                 Reviewed constraint catalog
-  --provider-validation rpc      Run trusted providers with process permissions
-  --provider-bin [ADDRESS=]FILE  Use an explicit executable instead of discovery (repeatable)
-  --base REV                     Also report renames without moved blocks and changes that break callers
-  --require-complete             Exit 3 on deferred checks
-  --fail-on error|warning        Select the blocking severity
-  --suppress FILE                Apply reviewed diagnostic IDs
-  --write                        Apply verified fixes (fix only)
-  --unsafe                       Include opt-in rewrites (fix only)
-
-Exit codes: 0 clean, 1 findings, 2 invocation failure, 3 incomplete.
-For fix: 0 no edits or written, 1 previewed edits, 2 failure.`
+Exit codes: 0 clean or changed, 1 findings, or changes that --dry-run held back, 2 failure or nothing matched, 3 incomplete.`
 
 func run(args []string, out, errOut io.Writer) (exit int) {
 	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
@@ -98,13 +111,12 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		fmt.Fprintln(out, docsUsage)
 		return 0
 	}
-	if len(args) > 1 && (args[0] == "query" || args[0] == "rename" || args[0] == "delete" || args[0] == "move") && (slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
-		fmt.Fprintln(out, queryUsage)
-		return 0
-	}
-	if len(args) == 0 || args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+	if len(args) > 0 && args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		fmt.Fprintln(out, usage)
 		return 0
+	}
+	if len(args) == 0 {
+		return check(args, out, errOut)
 	}
 	command := args[0]
 	providerSource, sourceBase := false, ""
@@ -121,12 +133,8 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return 0
 	case "docs":
 		return docs(args[1:], out, errOut)
-	case "query", "rename", "delete", "move":
-		return query(args, out, errOut)
 	case "affected":
 		return affected(args[1:], out, errOut)
-	case "repository":
-		return repository(args[1:], out, errOut)
 	case "schema", "init":
 		if i := slices.Index(args, "--provider-source"); command == "init" && i > 0 {
 			args, providerSource = slices.Delete(slices.Clone(args), i, i+1), true
@@ -138,22 +146,12 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		if len(args) > 2 || len(args) == 2 && (args[1] == "" || strings.HasPrefix(args[1], "-")) {
 			return fail(usage)
 		}
-	case "diagnose", "check", "fix", "debug", "type", "explain", "constraints", "lsp":
+	case "debug", "type", "explain", "constraints", "lsp":
 	default:
-		return fail(usage)
+		return check(args, out, errOut)
 	}
 	args = args[1:]
 	target := ""
-	positions := []string{}
-	if command == "diagnose" || command == "check" {
-		args = slices.DeleteFunc(slices.Clone(args), func(s string) bool {
-			_, ok := lsp.ParsePosition(s)
-			if ok {
-				positions = append(positions, s)
-			}
-			return ok
-		})
-	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		target = args[0]
 		args = args[1:]
@@ -168,21 +166,8 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	catalog := fs.String("catalog", "", "constraint catalog")
 	validation := fs.String("provider-validation", "static", "static or rpc")
 	offline := fs.Bool("offline", false, "forbid provider execution")
-	suppress := fs.String("suppress", "", "reviewed diagnostic waivers")
 	failOn := fs.String("fail-on", "error", "failure threshold")
-	base := fs.String("base", "", "base revision to compare with")
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
-	var write, unsafe bool
-	if command == "fix" {
-		fs.BoolVar(&write, "write", false, "write verified fixes")
-		fs.BoolVar(&unsafe, "unsafe", false, "include opt-in rewrites")
-	}
-	only := map[string]string{}
-	if command == "diagnose" || command == "check" {
-		for name, key := range map[string]string{"p": "-p", "pattern": "-p", "k": "-k", "kind": "-k", "strictness": "--strictness"} {
-			fs.Func(name, "limit the report", func(s string) error { only[key] = s; return nil })
-		}
-	}
 	var vars, binaries files
 	fs.Var(&vars, "var-file", "concrete input file")
 	fs.Var(&binaries, "provider-bin", "trusted executable, optionally prefixed with ADDRESS=")
@@ -195,28 +180,17 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if command == "lsp" && target != "" {
 		return fail("LSP uses document URIs to select modules")
 	}
-	if *base != "" && command != "diagnose" && command != "check" {
-		return fail("--base applies to diagnose")
-	}
-	var selected lsp.Query
-	limited := len(only)+len(positions) > 0
-	if limited {
-		var err error
-		if selected, positions, err = selection(only, positions); err != nil || len(positions) > 0 {
-			return fail("Give one of -p, -k and FILE:LINE:COLUMN\nSee tfck query --help")
-		}
-	}
-	if *failOn != "warning" && *failOn != "error" {
+	if *failOn != "warn" && *failOn != "error" {
 		return fail(usage)
 	}
-	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" && (*format != "sarif" && *format != "github" || command == "fix") {
+	if *profile != "compatible" && *profile != "strict" || *mode != "symbolic" && *mode != "concrete" || *format != "text" && *format != "json" {
 		return fail(usage)
 	}
 	rpc := *validation == "rpc"
 	if !rpc && (*validation != "static" || len(binaries) != 0) || rpc && *offline {
 		return fail("RPC requires explicit --provider-validation rpc without --offline")
 	}
-	if target != "" && (command == "diagnose" || command == "check" || command == "fix" || command == "debug" || command == "schema" || command == "init") {
+	if target != "" && (command == "debug" || command == "schema" || command == "init") {
 		*root = target
 	}
 	signals := []os.Signal{os.Interrupt}
@@ -286,32 +260,6 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	enc := json.NewEncoder(out)
 	switch command {
-	case "fix":
-		suppressed, err := readWaivers(*suppress)
-		if err != nil {
-			return fail("Invalid suppression file")
-		}
-		result, err := fix.Plan(ctx, opt, unsafe, suppressed, errOut)
-		if err != nil {
-			return fail("Fix analysis unavailable. Check input files.")
-		}
-		if write {
-			if err := result.Write(ctx, opt.Root); err != nil {
-				return fail(err.Error())
-			}
-		}
-		if *format == "json" {
-			err = enc.Encode(result.Edits)
-		} else if !write {
-			err = result.Diff(out)
-		}
-		if err != nil {
-			return fail("Cannot print fixes")
-		}
-		if !write && len(result.Edits) > 0 {
-			return 1
-		}
-		return 0
 	case "lsp":
 		opt.Cache = new(analysis.SyntaxCache)
 		var start lsp.ProviderSession
@@ -346,17 +294,6 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail(usage)
 		}
 		opt.Query = target
-	case "diagnose", "check":
-		opt.Cases = true
-		if *base != "" {
-			dir, cleanup, err := baseRoot(ctx, *root, *base)
-			defer cleanup()
-			if err != nil {
-				return fail(err.Error())
-			}
-			opt.Base = dir
-			opt.Source, opt.BaseSource = provider.LockedSourceFacts(ctx, *root), provider.LockedSourceFacts(ctx, dir)
-		}
 	case "debug":
 	default:
 		return fail(usage)
@@ -368,74 +305,37 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if err != nil {
 		return fail("Analysis unavailable. Check input files.")
 	}
-	if *suppress != "" && waive(&r, *suppress) != nil {
-		return fail("Invalid suppression file")
-	}
-	if limited {
-		if err := limit(ctx, &r, *root, selected); err != nil {
-			return fail(err.Error())
-		}
-	}
 	switch {
 	case command == "debug" || command == "explain":
 		err = enc.Encode(map[string]any{"schema_version": r.Version, "nodes": r.Nodes, "query": r.Answer, "report": r})
 	case command == "type":
 		err = enc.Encode(r.Answer)
-	default:
-		err = printReport(out, *format, *root, r)
 	}
-	failOnWarning := *failOn == "warning"
+	failOnWarning := *failOn == "warn"
 	warnings := failOnWarning && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" })
 	return reportExit(err != nil, r.Errors > 0, warnings, failOnWarning, r.Deferred > 0, *complete)
 }
 
-// limit keeps what concerns the selected code.
-func limit(ctx context.Context, r *analysis.Report, root string, selected lsp.Query) error {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return err
-	}
-	dirs := []string{root}
-	for dir := range r.LocalDirs {
-		if dir = filepath.Join(root, dir); !slices.Contains(dirs, dir) {
-			dirs = append(dirs, dir)
-		}
-	}
-	slices.Sort(dirs[1:])
-	area, err := lsp.Locate(ctx, dirs, selected)
-	if err != nil {
-		return err
-	}
-	outside := func(d analysis.Diagnostic) bool {
-		at := d.Range
-		return !area.Overlaps(filepath.Join(root, filepath.FromSlash(at.File)), at.Line, at.Column, at.EndLine, at.EndColumn)
-	}
-	r.Diagnostics = slices.DeleteFunc(r.Diagnostics, outside)
-	r.InSource = slices.DeleteFunc(r.InSource, outside)
-	r.Errors, r.Deferred = 0, 0
-	for _, d := range r.Diagnostics {
-		switch d.Severity {
-		case "error":
-			r.Errors++
-		case "deferred":
-			r.Deferred++
-		}
-	}
-	return nil
-}
-
-func printReport(out io.Writer, format, root string, r analysis.Report) error {
+func printReport(out io.Writer, format string, r jsonReport) error {
 	enc := json.NewEncoder(out)
 	switch format {
 	case "json":
 		return enc.Encode(r)
 	case "sarif":
-		return enc.Encode(sarif(r))
+		return enc.Encode(sarif(r.Report))
 	case "github":
-		if err := githubAnnotations(out, root, r); err != nil {
+		if err := githubAnnotations(out, r.Report); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(out, "%s: %d errors, %d deferred, %d suppressed\n", filepath.ToSlash(root), r.Errors, r.Deferred, len(r.Suppressed))
+		_, err := fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
+		return err
+	}
+	var head strings.Builder
+	for _, e := range r.Fixed {
+		fmt.Fprintf(&head, "%s:%d:%d fixed [%s] %s\n", e.File, e.Range.Line, e.Range.Column, e.Code, strings.ReplaceAll(e.Replacement, "\n", " "))
+	}
+	printHits(&head, r.Matches)
+	if _, err := io.WriteString(out, head.String()); err != nil {
 		return err
 	}
 	for _, d := range r.Diagnostics {
@@ -458,7 +358,7 @@ func sarif(r analysis.Report) obj {
 	results := []obj{}
 	add := func(d analysis.Diagnostic, inSource bool) {
 		level := d.Severity
-		if level == "deferred" {
+		if level == "deferred" || level == "info" {
 			level = "note"
 		}
 		loc := d.Range

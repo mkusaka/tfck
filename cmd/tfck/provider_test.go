@@ -36,17 +36,18 @@ func TestProviderDiscoveryCLI(t *testing.T) {
 		code          int
 		warning       string
 	}{
-		{"static", "diagnose", nil, 0, ""},
-		{"offline", "diagnose", []string{"--provider-validation", "rpc", "--offline"}, 2, "--offline"},
-		{"explicit opt-in", "diagnose", []string{"--provider-bin", lock}, 2, "--provider-validation rpc"},
-		{"zip hash only", "diagnose", []string{"--provider-validation", "rpc"}, 0, address + ": lockfile has no h1 package hash"},
+		{"static", "", nil, 0, ""},
+		{"offline", "", []string{"--provider-validation", "rpc", "--offline"}, 2, "--offline"},
+		{"explicit opt-in", "", []string{"--provider-bin", lock}, 2, "--provider-validation rpc"},
+		{"zip hash only", "", []string{"--provider-validation", "rpc"}, 0, address + ": lockfile has no h1 package hash"},
 		{"editor", "lsp", []string{"--provider-validation", "rpc"}, 0, ""},
 		{"editor offline", "lsp", []string{"--provider-validation", "rpc", "--offline"}, 2, "--offline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr bytes.Buffer
-			args := append([]string{tc.command, "--root", root}, tc.args...)
+			args := append([]string{root}, tc.args...)
 			if tc.command == "lsp" {
+				args = append([]string{"lsp", "--root", root}, tc.args...)
 				empty, err := os.Open(os.DevNull)
 				if err != nil {
 					t.Fatal(err)
@@ -55,7 +56,7 @@ func TestProviderDiscoveryCLI(t *testing.T) {
 				os.Stdin = empty
 				t.Cleanup(func() { os.Stdin = stdin; empty.Close() })
 			}
-			got := run(args, &out, &stderr)
+			got := runIn(args, &out, &stderr)
 			if got != tc.code || tc.warning == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), tc.warning) || strings.Contains(stderr.String(), root) {
 				t.Fatalf("exit %d, stderr %q", got, stderr.String())
 			}
@@ -156,17 +157,17 @@ output "state" { value = data.terraform_remote_state.test.outputs.a }
   "backend":{"type":"string","required":true},"workspace":{"type":"string","optional":true},"outputs":{"type":"dynamic","computed":true},"config":{"type":"dynamic","optional":true},"defaults":{"type":"dynamic","optional":true}
  }}}}
 }}}`)
-	args := []string{"diagnose", root, "--offline", "--require-complete"}
+	args := []string{root, "--offline", "--require-complete"}
 	for _, extra := range [][]string{nil, {"--schema", schema}} {
 		var out, stderr bytes.Buffer
-		if got := run(append(args, extra...), &out, &stderr); got != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") {
+		if got := runIn(append(args, extra...), &out, &stderr); got != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") {
 			t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 		}
 	}
 	writeProviderFixture(t, main, `resource "terraform_data" "test" { output = "not configurable" }
 data "terraform_remote_state" "test" {}`)
 	var out, stderr bytes.Buffer
-	if got := run(args, &out, &stderr); got != 1 || !strings.Contains(out.String(), "[TFCK-V003]") || !strings.Contains(out.String(), "[TFCK-V002]") || strings.Contains(out.String(), "TFCK_SCHEMA") {
+	if got := runIn(args, &out, &stderr); got != 1 || !strings.Contains(out.String(), "[TFCK-V003]") || !strings.Contains(out.String(), "[TFCK-V002]") || strings.Contains(out.String(), "TFCK_SCHEMA") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 	}
 }
@@ -232,7 +233,7 @@ resource "fixture_item" "test" {
  preview = true
 }
 `)
-	base := []string{"diagnose", root, "--provider-validation", "rpc", "--require-complete"}
+	base := []string{root, "--provider-validation", "rpc", "--require-complete"}
 	for _, tc := range []struct {
 		name string
 		bins []string
@@ -252,7 +253,7 @@ resource "fixture_item" "test" {
 				args = append(args, "--provider-bin", bin)
 			}
 			var out, stderr bytes.Buffer
-			got := run(args, &out, &stderr)
+			got := runIn(args, &out, &stderr)
 			if got != tc.exit || !strings.Contains(out.String()+stderr.String(), tc.want) ||
 				strings.Contains(out.String(), "TFCK-V001") || strings.Contains(out.String(), "TFCK-V010") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
@@ -283,7 +284,7 @@ resource "fixture_probe" "next" {
 		writeProviderFixture(t, filepath.Join(root, "main.tf"), main)
 		var out, stderr bytes.Buffer
 		args := append(append([]string(nil), base...), "--provider-bin", stable, "--provider-bin", preview)
-		if got := run(args, &out, &stderr); got != 3 || stderr.Len() != 0 || strings.Count(out.String(), "[TFCK_RANGE]") != 2 {
+		if got := runIn(args, &out, &stderr); got != 3 || stderr.Len() != 0 || strings.Count(out.String(), "[TFCK_RANGE]") != 2 {
 			t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 		}
 	})
@@ -328,7 +329,7 @@ resource "fixture_item" "second" {
 `)
 		var out, stderr bytes.Buffer
 		args := append(append([]string(nil), base...), "--provider-bin", stable)
-		if got := run(args, &out, &stderr); got != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") {
+		if got := runIn(args, &out, &stderr); got != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") {
 			t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 		}
 	})
@@ -358,7 +359,7 @@ resource "fixture_probe" "second" { gate = "relaxed" }
 			t.Run(tc.name, func(t *testing.T) {
 				writeProviderFixture(t, filepath.Join(root, "main.tf"), tc.declarations+config)
 				var out, stderr bytes.Buffer
-				if got := run(args, &out, &stderr); got != tc.exit || tc.exit == 0 && (stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred")) {
+				if got := runIn(args, &out, &stderr); got != tc.exit || tc.exit == 0 && (stderr.Len() != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred")) {
 					t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 				}
 			})
@@ -420,12 +421,12 @@ resource "google_compute_network" "test" { name = "sample" }
 	}
 	writeProviderFixture(t, filepath.Join(root, ".terraform.lock.hcl"), lock.String())
 	var catalog, stderr bytes.Buffer
-	if run([]string{"catalog", "../../internal/provider/testdata/aws-manifest.json"}, &catalog, &stderr) != 0 {
+	if runIn([]string{"catalog", "../../internal/provider/testdata/aws-manifest.json"}, &catalog, &stderr) != 0 {
 		t.Fatal(stderr.String())
 	}
 	catalogPath := filepath.Join(root, "catalog.json")
 	writeProviderFixture(t, catalogPath, catalog.String())
-	base := []string{"diagnose", root, "--provider-validation", "rpc", "--catalog", catalogPath}
+	base := []string{root, "--provider-validation", "rpc", "--catalog", catalogPath}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -437,7 +438,7 @@ resource "google_compute_network" "test" { name = "sample" }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr bytes.Buffer
-			got := run(append(base, tc.args...), &out, &stderr)
+			got := runIn(append(base, tc.args...), &out, &stderr)
 			if got != tc.code || strings.Contains(stderr.String(), root) || strings.Contains(stderr.String(), cache) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 			}

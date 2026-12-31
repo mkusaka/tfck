@@ -71,7 +71,7 @@ func TestDiagnoseBase(t *testing.T) {
 			git("commit", "-q", "-m", "base")
 			fill(tc.head)
 			var out, errOut bytes.Buffer
-			if code := run([]string{"diagnose", dir, "--base", "main"}, &out, &errOut); code != 0 {
+			if code := runIn([]string{dir, "--base", "main"}, &out, &errOut); code != 0 {
 				t.Fatal(code, out.String(), errOut.String())
 			}
 			var got []string
@@ -85,7 +85,7 @@ func TestDiagnoseBase(t *testing.T) {
 		})
 	}
 	var out, errOut bytes.Buffer
-	if code := run([]string{"diagnose", t.TempDir(), "--base", "main"}, &out, &errOut); code != 2 {
+	if code := runIn([]string{t.TempDir(), "--base", "main"}, &out, &errOut); code != 2 {
 		t.Fatal("a base outside a repository was accepted")
 	}
 }

@@ -31,7 +31,7 @@ Only debug and expression queries collect the full declaration graph. The output
 
 Symbolic diagnosis analyzes the module once in general and once per [case](rules.md#cases), in parallel. The cases dominate the cost, so they share source files, syntax trees and facts derived from syntax, and each case evaluates only the root declarations that depend on the assumed inputs. A property test compares this with evaluating everything. The command sets a garbage collection target of 400 percent, which trades memory for time in a short process. Above 512 MiB it collects more often. Set `GOGC` and `GOMEMLIMIT` to choose other values.
 
-Median wall time and processor time of `tfck diagnose` with cached provider schemas, on an 18-core Apple silicon laptop, before and after this sharing:
+Median wall time and processor time for one root module with cached provider schemas, on an 18-core Apple silicon laptop, before and after this sharing:
 
 | Module | Before | After |
 | --- | --- | --- |

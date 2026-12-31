@@ -171,7 +171,6 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	}
 	m.checkProviderVersions(pins)
 	if opt.assume == nil {
-		m.checkUnused()
 		m.checkConventions()
 	}
 	if opt.Base != "" && opt.assume == nil {
@@ -409,6 +408,7 @@ func (m *module) read() error {
 			m.report.LocalDirs = make(map[string]bool)
 		}
 		m.report.LocalDirs[m.dir] = true
+		m.reportUnused()
 	}
 	return nil
 }

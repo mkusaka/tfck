@@ -66,7 +66,7 @@ func lineChanges(src []byte, edits []change) ([]string, []lineChange) {
 }
 
 // Diff writes source text verbatim, including CRLF and missing final newlines.
-func (r Result) Diff(w io.Writer) error {
+func (r Result) Diff(w io.Writer, display func(string) string) error {
 	const contextLines = 3
 	for _, name := range slices.Sorted(maps.Keys(r.changes)) {
 		lines, edits := lineChanges(r.original[name], r.changes[name])
@@ -74,8 +74,8 @@ func (r Result) Diff(w io.Writer) error {
 			continue
 		}
 		var out strings.Builder
-		label := name
-		if strings.ContainsRune(name, ' ') {
+		label := display(name)
+		if strings.ContainsRune(label, ' ') {
 			label += "\t"
 		}
 		fmt.Fprintf(&out, "--- a/%s\n+++ b/%s\n", label, label)

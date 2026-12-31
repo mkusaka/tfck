@@ -24,24 +24,24 @@ output "private" { value = sensitive("fixture-secret") }
 		args []string
 		want string
 	}{
-		{[]string{"diagnose", root, "--format", "json"}, `"file":"` + file + `"`},
-		{[]string{"diagnose", root, "--format", "sarif"}, `"uri":"../../modules/child%20%231/main.tf"`},
+		{[]string{root, "--format", "json"}, `"file":"` + file + `"`},
+		{[]string{root, "--format", "sarif"}, `"uri":"../../modules/child%20%231/main.tf"`},
 		{[]string{"debug", root}, `"file":"` + file + `"`},
 		{[]string{"explain", "module.child.ok", "--root", root}, `"file":"` + file + `"`},
 	} {
 		var out, stderr bytes.Buffer
-		if code := run(append(test.args, "--offline"), &out, &stderr); code != 1 || stderr.Len() > 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), test.want) || strings.Contains(out.String(), root) || strings.Contains(out.String(), "fixture-secret") {
+		if code := runIn(append(test.args, "--offline"), &out, &stderr); code != 1 || stderr.Len() > 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), test.want) || strings.Contains(out.String(), root) || strings.Contains(out.String(), "fixture-secret") {
 			t.Fatalf("%s exit %d: %s %s", test.args[0], code, out.String(), stderr.String())
 		}
 	}
 	for _, flags := range [][]string{nil, {"--write", "--unsafe"}} {
-		if code, out, stderr := fixOutput(root, flags...); code != 0 || out != "" || !strings.Contains(stderr, file+":2:") || !strings.Contains(stderr, "outside the analysis root") || !strings.Contains(stderr, `use "../../modules/child #1" (relative to that root) as the root for tfck fix`) || strings.Contains(stderr, root) {
+		if code, out, stderr := fixOutput(root, flags...); code != 0 || out != "" || !strings.Contains(stderr, file+":2:") || !strings.Contains(stderr, "outside the selected places") || !strings.Contains(stderr, `add "../../modules/child #1"`) || strings.Contains(stderr, root) {
 			t.Fatalf("fix exit %d: %s %s", code, out, stderr)
 		}
 	}
 	fixFixture(t, root, map[string]string{"local.tf": `locals { sample = { name = "fixture" } }
 output "local" { value = local.sample.nmae }`})
-	if code, out, stderr := fixOutput(root, "--write", "--format", "json"); code != 0 || !strings.Contains(out, `"file":"local.tf"`) || !strings.Contains(stderr, "outside the analysis root") {
+	if code, out, stderr := fixOutput(root, "--write", "--format", "json"); code != 0 || !strings.Contains(out, `"file":"local.tf"`) || !strings.Contains(stderr, "outside the selected places") {
 		t.Fatalf("fix exit %d: %s %s", code, out, stderr)
 	}
 	if got := fixRead(t, root, "local.tf"); !strings.Contains(got, "local.sample.name") {

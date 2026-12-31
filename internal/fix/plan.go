@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mkusaka/tfck/internal/analysis"
@@ -50,18 +51,21 @@ type Result struct {
 
 const maxRounds = 3
 
+// Limit restricts a plan. The zero value repairs everything below the root.
+type Limit struct {
+	Keep func(analysis.Diagnostic) bool
+	Name func(string) string // How to display a file.
+	// Once stops after one round, for a Keep that depends on positions.
+	Once bool
+}
+
 // Plan only returns edits in the original snapshot, never in intermediate overlays.
-func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map[string]string, stderr io.Writer) (Result, error) {
+func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, stderr io.Writer) (Result, error) {
 	opt.FixSources = true
 	// Verify edits against the original severities, but do not repair a rule that is off.
-	suppressed = maps.Clone(suppressed)
-	for code, level := range opt.Rules {
-		if level == "off" {
-			if suppressed == nil {
-				suppressed = map[string]string{}
-			}
-			suppressed[code] = level
-		}
+	rules := opt.Rules
+	skip := func(d analysis.Diagnostic) bool {
+		return rules[d.Code] == "off" || limit.Keep != nil && !limit.Keep(d)
 	}
 	opt.Rules = nil
 	if opt.Cache == nil {
@@ -96,9 +100,13 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 		}
 	}
 	var accepted []repair
-	notes := &skipNotes{stderr: stderr, applied: result.changes}
-	for range maxRounds {
-		candidates, err := collect(ctx, baseline, unsafe, inputs, suppressed, notes)
+	notes := &skipNotes{stderr: stderr, applied: result.changes, name: limit.Name}
+	rounds := maxRounds
+	if limit.Once {
+		rounds = 1
+	}
+	for range rounds {
+		candidates, err := collect(ctx, baseline, unsafe, inputs, skip, notes)
 		if err != nil {
 			return result, err
 		}
@@ -120,7 +128,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 			break
 		}
 		kept, after, overlays, err := verify(ctx, opt, baseline, ready, notes, func(v verification) ([]*repair, error) {
-			return revealedRepairs(ctx, v, inputs, suppressed, result.changes, ready)
+			return revealedRepairs(ctx, v, inputs, skip, result.changes, ready)
 		})
 		if err != nil {
 			return result, err
@@ -166,12 +174,12 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, suppressed map
 	return result, ctx.Err()
 }
 
-func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, suppressed map[string]string, notes *skipNotes) ([]*repair, error) {
+func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, skip func(analysis.Diagnostic) bool, notes *skipNotes) ([]*repair, error) {
 	byFile := map[string][]analysis.Diagnostic{}
 	for _, d := range report.Diagnostics {
 		file := d.Range.File
 		tail := configTail(file)
-		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && suppressed[d.ID] == "" && suppressed[d.Code] == "" && (safeName(d) || unsafe && unsafeCode(d.Code)) {
+		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && (safeName(d) || unsafe && unsafeCode(d.Code)) && !skip(d) {
 			byFile[file] = append(byFile[file], d)
 		}
 	}
@@ -228,7 +236,7 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 			}
 			r := &repair{name, safety, report.Sources[name], f.changes, []finding{f}}
 			if outside {
-				notes.add(r, fmt.Sprintf("outside the analysis root; use %q (relative to that root) as the root for tfck fix", path.Dir(name)))
+				notes.add(r, "outside the selected places; add "+strconv.Quote(path.Dir(notes.display(name))))
 			} else {
 				repairs = append(repairs, r)
 			}
@@ -260,6 +268,14 @@ type skipNotes struct {
 	stderr  io.Writer
 	applied map[string][]change
 	seen    map[skippedEdit]bool
+	name    func(string) string
+}
+
+func (n *skipNotes) display(file string) string {
+	if n == nil || n.name == nil {
+		return file
+	}
+	return n.name(file)
 }
 
 func (n *skipNotes) add(r *repair, reason string) {
@@ -279,7 +295,7 @@ func (n *skipNotes) add(r *repair, reason string) {
 		n.seen = map[skippedEdit]bool{}
 	}
 	n.seen[key] = true
-	fmt.Fprintf(n.stderr, "%s:%d:%d [%s] skipped fix: %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Code, reason)
+	fmt.Fprintf(n.stderr, "%s:%d:%d [%s] skipped fix: %s\n", n.display(d.Range.File), d.Range.Line, d.Range.Column, d.Code, reason)
 }
 
 func withoutConflicts(candidates []*repair, notes *skipNotes) []*repair {

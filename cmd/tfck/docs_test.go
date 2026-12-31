@@ -12,7 +12,7 @@ import (
 func runDocs(t *testing.T, exit int, args ...string) (string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	if got := run(append([]string{"docs"}, args...), &out, &errOut); got != exit {
+	if got := runIn(append([]string{"docs"}, args...), &out, &errOut); got != exit {
 		t.Fatalf("docs %v: exit %d, want %d: %s", args, got, exit, errOut.String())
 	}
 	return out.String(), errOut.String()

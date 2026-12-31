@@ -37,6 +37,9 @@ type Options struct {
 	Base       string               // Directory of the same root in a base revision to compare with.
 	Source     provider.SourceFacts // About the locked providers, and those of the base revision.
 	BaseSource provider.SourceFacts
+	// Unused holds what nothing in the repository uses: reasons by absolute
+	// directory without symlinks and by address. It is nil if that was not checked.
+	Unused     map[string]map[string]string
 	assume     *assumption
 	wholeCases bool // Tests compare this with skipping unaffected declarations.
 	disk       *diskFiles

@@ -25,6 +25,11 @@ type project struct {
 	uris    map[string]string               // Of open buffers, by path.
 	modules map[string]*module
 	dirs    []string
+
+	// For the command line.
+	scan   []string
+	within func(string) bool
+	idle   map[string]map[string]idleness
 }
 
 func (all projects) project(ctx context.Context, folders []string) *project {

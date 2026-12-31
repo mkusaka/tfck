@@ -36,7 +36,7 @@ cold, edits, diagnostics = [], [], []
 for _ in range(count):
     start = time.perf_counter()
     result = subprocess.run(
-        [binary, "diagnose", project, "--format", "json"],
+        [binary, project, "--format", "json"],
         stdout=subprocess.PIPE, check=True, timeout=30,
     )
     cold.append(1000 * (time.perf_counter() - start))

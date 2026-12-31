@@ -1,6 +1,9 @@
 package analysis
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 // Terraform 1.15.0 rejects every row with a code and accepts the others.
 func TestLanguageGaps(t *testing.T) {
@@ -101,8 +104,13 @@ locals {
 }
 output "o" { value = local.a }
 `
-	for level, want := range map[string]int{"": 0, "off": 0, "warn": 2, "error": 2} {
+	for level, want := range map[string]int{"": 2, "off": 0, "warn": 2, "error": 2} {
 		opt := snapshot(t, source)
+		root, err := filepath.EvalSymlinks(opt.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt.Unused = map[string]map[string]string{root: {"var.unused": "a", "local.b": "b", "var.gone": "c"}}
 		if level != "" {
 			levels, err := parseRules([]byte("rules {\n  TFCK_UNUSED = \"" + level + "\"\n}\n"))
 			if err != nil {

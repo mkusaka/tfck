@@ -91,7 +91,7 @@ func TestWritePreservesModeAndRejectsChangedFile(t *testing.T) {
 	if err := os.WriteFile(name, []byte(text), 0640); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Plan(t.Context(), analysis.Options{Root: root}, false, nil, t.Output())
+	result, err := Plan(t.Context(), analysis.Options{Root: root}, false, Limit{}, t.Output())
 	if err != nil || len(result.Edits) != 1 {
 		t.Fatal(result.Edits, err)
 	}
@@ -127,7 +127,7 @@ func TestWriteRejectsNewSymlink(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Plan(t.Context(), analysis.Options{Root: root}, false, nil, t.Output())
+	result, err := Plan(t.Context(), analysis.Options{Root: root}, false, Limit{}, t.Output())
 	if err != nil || len(result.Edits) != 1 {
 		t.Fatal(result.Edits, err)
 	}
