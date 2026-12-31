@@ -24,6 +24,7 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 - **TFCK_COMPARE** warns about an equality test whose result never changes. Terraform does not convert the operands of `==` and `!=`: `var.names == []` is always false for a `list(string)`, even when the list is empty, and `var.port == "80"` is always false for a number. Use `length(var.names) == 0` instead. The rule needs a declared type on one side, followed through attributes, local aliases, `each.value` and `for` variables, and a constant on the other. It also warns when a string constant is outside the values that the validation of the input permits.
 - **TFCK_KEY_COVERAGE** warns when a validation permits a value that has no entry in a constant map, as with `local.size[var.env]` where `size` lacks `stg`. An index inside `try`, `can`, a conditional or a short-circuit operator is not reported.
+- **TFCK_OPTIONAL_USE** warns when an expression reads an attribute of an `optional(object(...))` input that has no default, as in `var.app.network.id`. Callers that omit `network` then fail. It is not reported behind a condition, `try` or `can`, in a block with `count` or `for_each`, in dynamic content, or if a validation mentions the object.
 - **TFCK_DEFAULT_INVALID** warns when a default does not satisfy the validation of its own input, so that every plan that omits the input fails.
 
 ## Dynamic blocks

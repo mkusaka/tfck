@@ -304,6 +304,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		m.add("TFCK_META", "error", "A const variable cannot be sensitive or ephemeral", attrs["const"].Expr.Range())
 	}
 	d.defaults = defs
+	d.optional = typ
 	d.exact = typ.WithoutOptionalAttributesDeep()
 	d.nonNull = !nullable
 	coerce := func(in input, env string) cty.Value {

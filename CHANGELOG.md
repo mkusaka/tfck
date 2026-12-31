@@ -9,7 +9,7 @@ First release. The compatibility target is Terraform 1.15.0.
 - Report conflicts that otherwise appear first in `terraform plan`: a `moved` or `removed` object that is still declared, and an `import` target that is not.
 - Validate provider blocks, provider functions, data sources in checks, provisioners and connections.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
-- Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, and defaults that fail their own validation.
+- Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, unguarded reads of optional objects, and defaults that fail their own validation.
 - Install modules and providers with `tfck init`, which reads no state.
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.

@@ -29,6 +29,7 @@ type decl struct {
 	nonEmpty     bool
 	nonNull      bool
 	defaults     *typeexpr.Defaults
+	optional     cty.Type // an input's declared type, including optional attributes
 	exact        cty.Type // shape from syntax or a type constraint, independent of val
 	eachType     cty.Type // shared by all instances of a for_each expansion
 	invalid      bool
