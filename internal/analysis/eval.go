@@ -367,6 +367,11 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		m.inputs[name] = in
 		ok = true
 	}
+	if m.parent == nil && m.assume != nil {
+		if v, assumed := m.assume.values[name]; assumed {
+			in, ok = v, true
+		}
+	}
 	if ok && in.v.IsNull() && def != nil && !fallback.IsNull() && fallback.IsKnown() {
 		if nullable {
 			m.add("TFCK_OVERRIDE_DEFAULT", "warning", "Explicit null overrides the declared default", in.r, def.Expr.Range())

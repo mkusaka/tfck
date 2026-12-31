@@ -2,11 +2,11 @@
 
 Inspect Terraform before planning. tfck reads configuration and optional input files. Normal analysis needs no state, backend, cloud credentials, network, Terraform executable or installed providers.
 
-**Status**: early releases; flags and diagnostic codes can still change. The compatibility target is Terraform 1.15.0. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
+**Status**: pre-release; flags and diagnostic codes can still change. The compatibility target is Terraform 1.15.0. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
 
 ## Start
 
-Download an archive for your platform from [Releases](https://github.com/mkusaka/tfck/releases), compare it with `SHA256SUMS`, and put `tfck` on your PATH. In a Terraform root:
+There is no release yet; [build from source](#build) and put `tfck` on your PATH. In a Terraform root:
 
 ```sh
 tfck init .       # once per provider or module version; needs terraform on PATH
@@ -14,7 +14,9 @@ tfck diagnose .   # static, starts no provider
 tfck diagnose . --provider-validation rpc   # also asks the installed providers
 ```
 
-To build from source, install the Go version recorded in go.mod. From the repository root:
+### Build
+
+Install the Go version recorded in go.mod. From the repository root:
 
 ```sh
 go build -trimpath -o tfck ./cmd/tfck
@@ -43,7 +45,7 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `affected [DIR] --base REV` | List the root modules that changes can affect |
 | `lsp` | Start the language server over standard input/output |
 
-Symbolic mode is the default. It keeps variables unknown even with defaults and ignores `TF_VAR_*`, so CI results do not depend on those environment variables. Concrete mode reads defaults, `TF_VAR_name`, `terraform.tfvars`, `terraform.tfvars.json`, auto variable files in filename order, then explicit variable files in argument order (later sources win). An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions. See [input rules](docs/rules.md#input-recovery-and-provider-selection) for parsing and privacy.
+Symbolic mode is the default. It keeps variables unknown even with defaults, tries permitted values and each `.tfvars` file in the root as separate [cases](docs/rules.md#cases), and ignores `TF_VAR_*`, so CI results do not depend on those environment variables. Concrete mode reads defaults, `TF_VAR_name`, `terraform.tfvars`, `terraform.tfvars.json`, auto variable files in filename order, then explicit variable files in argument order (later sources win). An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions. See [input rules](docs/rules.md#input-recovery-and-provider-selection) for parsing and privacy.
 
 The [JSON contract](docs/diagnostics.schema.json) uses slash-separated filenames relative to the analysis root, 1-based Unicode code point columns and exclusive ends. Local module paths can start with `../`, such as `../../modules/worker/main.tf`. Diagnostics have stable IDs for identical inputs. Exit status 2 means invocation or processing failure, 1 means errors, 3 means unresolved checks with `--require-complete`, and 0 means no blocking diagnostics. Use `--fail-on warning` to block on review findings as well. Inspect deferred counts even on success. Findings can include the offending value, the expected contract, a suggested replacement and the provider message. SARIF puts these details in result properties. Values marked sensitive or ephemeral are omitted. RPC findings also omit both the value and provider message if any configuration value is marked or a non-null schema-sensitive or write-only input is supplied. Source snippets are omitted; relative filenames, declaration identifiers and valid identifiers in unmarked object types can be visible. Treat reports as project data.
 
@@ -71,7 +73,7 @@ jobs:
         with:
           fetch-depth: 0 # to compare with the base
       - uses: hashicorp/setup-terraform@v4
-      - uses: mkusaka/tfck@v0.1.0
+      - uses: mkusaka/tfck@main # pin a commit
         with:
           directory: envs
 ```

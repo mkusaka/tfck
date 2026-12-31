@@ -256,7 +256,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail(usage)
 		}
 		opt.Query = target
-	case "debug", "diagnose", "check":
+	case "diagnose", "check":
+		opt.Cases = true
+	case "debug":
 	default:
 		return fail(usage)
 	}

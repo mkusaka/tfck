@@ -95,6 +95,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		root = canonical
 	}
 	s := &session{Options: opt, rootDir: root, ctx: ctx, sources: map[string][]byte{}, seen: map[string]bool{}, report: Report{Version: "1.0", Diagnostics: []Diagnostic{}}, budget: 50000}
+	if opt.assume != nil {
+		maps.Copy(s.sources, opt.assume.sources)
+	}
 	s.applyCatalogLock()
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if err := m.read(); err != nil {
@@ -135,6 +138,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		pins = s.catalogPins(data)
 	}
 	m.checkProviderVersions(pins)
+	if opt.Cases && !opt.Concrete && opt.Query == "" {
+		m.checkAssumptions()
+	}
 	if opt.Query != "" {
 		e, ds := hclsyntax.ParseExpression([]byte(opt.Query), "<query>", hcl.InitialPos)
 		s.syntaxDiags(ds)
