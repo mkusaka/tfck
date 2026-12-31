@@ -18,6 +18,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
 - Accept the long form `resource.TYPE.NAME`, and evaluate `lookup` on objects as Terraform does: a default can have any type, and only the selected value passes on its sensitive mark.
 - Diagnose large modules three to five times faster by sharing syntax between cases and skipping declarations that a case cannot affect.
+- Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

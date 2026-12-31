@@ -42,6 +42,17 @@ Symbolic analysis keeps inputs unknown, so it misses errors that need one partic
 
 A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
 
+## Test files
+
+`tfck diagnose` in symbolic mode also reads `*.tftest.hcl` and `*.tftest.json` files, in the root, in `tests` and in directories up to two levels below the root that have no configuration of their own. Nothing is executed. Each `run` is a [case](#cases): the module that it selects is analyzed with the variables of the file and the run, and its assertions are evaluated in that module.
+
+- References to undeclared variables, resources, outputs and runs, a value of the wrong type, invalid arguments and an `expect_failures` entry without custom conditions are errors, as in `terraform test`. Runs execute in order, so a run can only read earlier ones unless the file uses `parallel`.
+- **TFCK_TEST** reports an assertion that fails with the values in the file. Only a condition, or a part of one joined with `&&`, whose references are all known is decided. Assertions are not decided when the run overrides a module, limits the plan with `target` or expects failures.
+- TFCK_TEST warns about a required variable that the file does not supply, since `terraform test -var` or the environment can, about a variable that the module does not declare, and about an override of a resource that does not exist.
+- An error in the module that needs the inputs of a run is a warning that names the run.
+
+A run of an installed module is not evaluated.
+
 ## Dynamic blocks
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. It preserves element types through supported comprehensions, conditionals and collection functions. Expression and schema errors inside the representative have possible certainty. `TFCK_DYNAMIC` remains deferred if no single element type is known.

@@ -32,6 +32,7 @@ type assumption struct {
 	// unaffected holds the root declarations that do not depend on values. The
 	// general analysis has already checked them.
 	unaffected map[string]bool
+	test       *testRun
 }
 
 const maxAssumptions = 512
@@ -67,8 +68,10 @@ func (m *module) assumptions() []assumption {
 		}
 	}
 	out = out[:min(len(out), maxAssumptions)]
-	if files := m.variableFileAssumptions(defaults); len(files) > 0 {
-		return append(out, files...)
+	files := m.variableFileAssumptions(defaults)
+	out = append(append(out, files...), m.testCases[:min(len(m.testCases), maxAssumptions)]...)
+	if len(files) > 0 {
+		return out
 	}
 	// Published modules often declare an input as optional that they need. That
 	// is a contract to review rather than a failing plan.
@@ -86,27 +89,16 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 	var auto, selected []string
 	// Below the root, only directories without configuration of their own
 	// belong to it, such as envs/prod.tfvars.
-	var visit func(dir string, depth int)
-	visit = func(dir string, depth int) {
-		entries, err := m.disk.readDir(filepath.Join(m.rootDir, dir))
-		if err != nil || depth > 0 && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) }) {
-			return
+	m.ownFiles(func(dir string, depth int, entry os.DirEntry) {
+		name := entry.Name()
+		switch {
+		case !strings.HasSuffix(name, ".tfvars") && !strings.HasSuffix(name, ".tfvars.json"):
+		case depth > 0 || !automatic(name):
+			selected = append(selected, filepath.ToSlash(filepath.Join(dir, name)))
+		case name != "terraform.tfvars" && name != "terraform.tfvars.json":
+			auto = append(auto, name)
 		}
-		for _, e := range entries {
-			name := e.Name()
-			switch {
-			case strings.HasPrefix(name, "."):
-			case e.IsDir() && depth < 2:
-				visit(filepath.Join(dir, name), depth+1)
-			case !e.Type().IsRegular() || !strings.HasSuffix(name, ".tfvars") && !strings.HasSuffix(name, ".tfvars.json"):
-			case depth > 0 || !automatic(name):
-				selected = append(selected, filepath.ToSlash(filepath.Join(dir, name)))
-			case name != "terraform.tfvars" && name != "terraform.tfvars.json":
-				auto = append(auto, name)
-			}
-		}
-	}
-	visit("", 0)
+	})
 	loaded := false
 	for _, name := range append([]string{"terraform.tfvars", "terraform.tfvars.json"}, auto...) {
 		next, ok := m.withVariableFile(base, name)
@@ -122,6 +114,11 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 	if loaded {
 		out = append(out, base)
 	}
+	automatic := map[string]input{}
+	if loaded {
+		automatic = base.values
+	}
+	m.testCases = m.testAssumptions(automatic)
 	return out[:min(len(out), maxAssumptions)]
 }
 
@@ -264,12 +261,25 @@ func (m *module) checkAssumptions() {
 			defer func() { <-slots }()
 			opt := opt
 			opt.assume = &c
+			if c.test != nil && c.test.root != "" {
+				opt.Root = c.test.root
+				c.unaffected = nil
+			}
 			r, err := Analyze(m.ctx, opt)
 			if err != nil {
 				return
 			}
 			var found []Diagnostic
 			for _, d := range r.Diagnostics {
+				if c.test != nil && d.Range.File == c.test.file {
+					if d.Severity == "warning" && d.Code == "TFCK_TEST" || d.Severity == "error" && d.Certainty == "definite" {
+						found = append(found, d)
+					}
+					continue
+				}
+				if c.test != nil && (c.test.root != "" || c.test.replaced || c.test.content.Attributes["expect_failures"] != nil) {
+					continue
+				}
 				if d.Severity != "error" {
 					continue
 				}
@@ -302,6 +312,13 @@ func (m *module) checkAssumptions() {
 	}
 	for _, k := range order {
 		d, when := first[k], slices.Compact(labels[k])
+		if testFileName(filepath.Base(d.Range.File)) {
+			m.report.Diagnostics = append(m.report.Diagnostics, d)
+			if d.Severity == "error" {
+				m.report.Errors++
+			}
+			continue
+		}
 		text := strings.Join(when[:min(len(when), 3)], ", or when ")
 		if len(when) > 3 {
 			text += fmt.Sprintf(", and in %d more cases", len(when)-3)

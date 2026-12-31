@@ -23,7 +23,11 @@ func (r *Registry) ResultValue(resource, attribute string, v cty.Value) cty.Valu
 	if f.nested == nil {
 		return cty.UnknownVal(f.ty).WithMarks(marks)
 	}
-	return f.computedNulls(f.sparseResult(raw)).WithMarks(marks)
+	sparse := f.sparseResult(raw)
+	if out, err := convert.Convert(sparse, f.ty); err == nil && (out.IsKnown() || !sparse.IsKnown()) {
+		sparse = out // A set with unknown elements would lose their known parts.
+	}
+	return f.computedNulls(sparse).WithMarks(marks)
 }
 
 func (f field) computedNulls(v cty.Value) cty.Value {
@@ -63,8 +67,30 @@ func (f field) computedNulls(v cty.Value) cty.Value {
 	return out
 }
 
+// absent is the value of an omitted field: null, or an empty list of blocks.
+func (f field) absent() cty.Value {
+	switch t := f.ty; {
+	case !f.isBlock:
+	case t.IsListType():
+		return cty.ListValEmpty(t.ElementType())
+	case t.IsSetType():
+		return cty.SetValEmpty(t.ElementType())
+	case t.IsMapType():
+		return cty.MapValEmpty(t.ElementType())
+	case f.mode != "single":
+		return cty.UnknownVal(t)
+	}
+	return cty.NullVal(f.ty)
+}
+
 func (f field) sparseResult(v cty.Value) cty.Value {
-	if f.nested == nil || !v.IsKnown() || v.IsNull() {
+	if f.nested == nil {
+		if out, err := convert.Convert(v, f.ty); err == nil {
+			return out
+		}
+		return v
+	}
+	if !v.IsKnown() || v.IsNull() {
 		return v
 	}
 	// Block evaluation builds tuples and objects; keep typed collections intact.
@@ -95,6 +121,8 @@ func (f field) sparseResult(v cty.Value) cty.Value {
 				attrs[name] = child.sparseResult(item)
 			} else if child.computed {
 				attrs[name] = cty.UnknownVal(child.ty)
+			} else {
+				attrs[name] = child.absent()
 			}
 		}
 	}
