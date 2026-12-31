@@ -462,6 +462,10 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		if unknown && m.report.Errors == before && bounds.lower != bounds.upper {
 			bounds = m.collectionBounds(a.Expr, scope, coll)
 		}
+		if depth == 1 && schema != "" && m.Provider.PlainAttribute(schema, name) {
+			m.unsupportedName("TFCK_BLOCK", "Unsupported dynamic block target", name, nil, block.LabelRanges[0])
+			continue
+		}
 		if unknown && bounds.upper != 0 {
 			unknownCount(bounds)
 			key, value := dynamicElement(t)

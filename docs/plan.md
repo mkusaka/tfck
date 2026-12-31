@@ -34,6 +34,7 @@ Two principles decide most trade-offs:
 | `terraform test` files: references, types and decidable assertions | Done; mocked values are not checked against schemas | [Rules](rules.md#test-files) |
 | Renames, instance keys and module interfaces compared with a base revision | Done | [Rules](rules.md#comparison-with-a-base-revision) |
 | Shared state, remote state outputs and lockfile platforms | Done for literal backend settings | [Rules](rules.md#checks-between-roots) |
+| Unused variables, locals and data sources | Done, off by default | [Rules](rules.md#rule-levels) |
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
@@ -45,14 +46,13 @@ Two principles decide most trade-offs:
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
+1. **Language-level gaps.** Terraform rejects these and tfck is still silent: action targets, provisioner plugins that are not installed, and nested values in resources without instances.
 
 ### Wider checks that need no state
 
 | Check | What it finds | What it needs |
 | --- | --- | --- |
 | Duplicate names | Two resources of one type with the same literal unique name, or `create_before_destroy` with a fixed name | A reviewed list of unique arguments, since schemas do not record uniqueness |
-| Unused variables, locals and data sources | Dead configuration; 185 surveyed directories have an unused variable | Nothing, but it is advice and would be off by default |
 
 Forced replacement cannot be read from a schema. The provider reports it only while planning against a prior object.
 

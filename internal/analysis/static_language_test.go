@@ -164,15 +164,15 @@ func TestStaticLanguageTerraformValidate(t *testing.T) {
 		{"JSON output name typo", `{"output":{"example":{"valu":1}}}`, "", true, "TFCK_ARGUMENT", "value"},
 		{"action trigger refers to undeclared action", lifecycle(block("action_trigger", "events = [before_create]\nactions = [action.fixture_missing.example]")), "", true, "TFCK_REFERENCE", ""},
 		// Explicit compatibility gaps outside these static checks.
-		{"duplicate provider configs", block(`provider "terraform"`, "") + block(`provider "terraform"`, ""), "", true, "", ""},
+		{"duplicate provider configs", block(`provider "terraform"`, "") + block(`provider "terraform"`, ""), "", true, "TFCK_DUPLICATE", ""},
 		{"unknown provisioner plugin", r(block(`provisioner "fixture_missing"`, "")), "", true, "", ""},
-		{"invalid built-in traversal under try", block(output, "value = try(path.absent, null)"), "", true, "", ""},
-		{"invalid built-in depends_on attribute", r("depends_on = [path.absent]"), "", true, "", ""},
-		{"invalid module source address", block(moduleCall, `source = "???"`), "", true, "", ""},
-		{"unavailable count binding under try", block(output, "value = try(count.index, 0)"), "", true, "", ""},
-		{"module source referencing a non-const input", block(variable, `default = "./child"`) + block(moduleCall, "source = var.value"), block(output, "value = 1"), true, "", ""},
-		{"unknown language edition", block("terraform", "language = FUTURE"), "", true, "", ""},
-		{"release build does not accept experiments", block("terraform", "experiments = []"), "", true, "", ""},
+		{"invalid built-in traversal under try", block(output, "value = try(path.absent, null)"), "", true, "TFCK_REFERENCE", ""},
+		{"invalid built-in depends_on attribute", r("depends_on = [path.absent]"), "", true, "TFCK_REFERENCE", ""},
+		{"invalid module source address", block(moduleCall, `source = "???"`), "", true, "TFCK_META", ""},
+		{"unavailable count binding under try", block(output, "value = try(count.index, 0)"), "", true, "TFCK_REFERENCE", ""},
+		{"module source referencing a non-const input", block(variable, `default = "./child"`) + block(moduleCall, "source = var.value"), block(output, "value = 1"), true, "TFCK_META", ""},
+		{"unknown language edition", block("terraform", "language = FUTURE"), "", true, "TFCK_META", ""},
+		{"release build does not accept experiments", block("terraform", "experiments = []"), "", true, "TFCK_META", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
