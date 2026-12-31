@@ -528,6 +528,34 @@ func TestRPCNestedProviderRanges(t *testing.T) {
 	}
 }
 
+func TestRPCRepresentativeArgumentMayBeNull(t *testing.T) {
+	bin := os.Getenv("TFCK_TEST_FIXTURE")
+	if bin == "" {
+		t.Skip("TFCK_TEST_FIXTURE is not set")
+	}
+	reg, _ := provider.Load("", "")
+	defer reg.Close()
+	if err := reg.Attach(t.Context(), bin); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ delay, code, severity string }{
+		{"each.value.delay", "TFCK-V008", "deferred"},
+		{"5", "TFCK-V010", "error"},
+	} {
+		opt := snapshot(t, `variable "items" { type = map(object({ delay = optional(number) })) }
+resource "fixture_probe" "test" {
+  for_each = var.items
+  gate     = "pair"
+  delay    = `+tc.delay+`
+}`)
+		opt.Provider = reg
+		r := check(t, opt)
+		if len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != tc.code || r.Diagnostics[0].Severity != tc.severity {
+			t.Fatal(tc.delay, r.Diagnostics)
+		}
+	}
+}
+
 func TestDynamicEmptyStaticReferences(t *testing.T) {
 	for _, meta := range []string{"", "count = 0", "for_each = {}"} {
 		r := check(t, snapshot(t, `resource "example" "sample" {

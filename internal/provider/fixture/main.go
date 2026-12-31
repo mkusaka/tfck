@@ -42,7 +42,11 @@ func isPreview() bool {
 
 func (fixtureProvider) GetProviderSchema(context.Context, *v6.GetProviderSchemaRequest) (*v6.GetProviderSchemaResponse, error) {
 	schema := &v6.GetProviderSchemaResponse{
-		Provider: &v6.Schema{Block: &v6.SchemaBlock{}},
+		Provider: fixtureConfig,
+		Functions: map[string]*v6.Function{"label": {
+			Parameters: []*v6.FunctionParameter{{Name: "value", Type: tftypes.String}},
+			Return:     &v6.FunctionReturn{Type: tftypes.String},
+		}},
 		ResourceSchemas: map[string]*v6.Schema{
 			"fixture_item": {Block: &v6.SchemaBlock{
 				Attributes: []*v6.SchemaAttribute{
@@ -61,6 +65,7 @@ func (fixtureProvider) GetProviderSchema(context.Context, *v6.GetProviderSchemaR
 			"fixture_probe": probeSchema,
 		},
 	}
+	schema.DataSourceSchemas = map[string]*v6.Schema{"fixture_item": schema.ResourceSchemas["fixture_item"]}
 	switch executable := filepath.Base(os.Args[0]); {
 	case strings.HasPrefix(executable, "terraform-provider-fallback_first_"):
 		delete(schema.ResourceSchemas, "fixture_rules")
@@ -71,13 +76,48 @@ func (fixtureProvider) GetProviderSchema(context.Context, *v6.GetProviderSchemaR
 	case isPreview():
 		block := schema.ResourceSchemas["fixture_item"].Block
 		block.Attributes = append(block.Attributes, &v6.SchemaAttribute{Name: "preview", Type: tftypes.Bool, Optional: true})
-		schema.DataSourceSchemas = map[string]*v6.Schema{"fixture_item": schema.ResourceSchemas["fixture_item"]}
 		schema.EphemeralResourceSchemas = schema.DataSourceSchemas
 	}
 	return schema, nil
 }
+
+var fixtureConfig = &v6.Schema{Block: &v6.SchemaBlock{Attributes: []*v6.SchemaAttribute{
+	{Name: "region", Type: tftypes.String, Required: true},
+	{Name: "left", Type: tftypes.Bool, Optional: true},
+	{Name: "right", Type: tftypes.Bool, Optional: true},
+	{Name: "secret", Type: tftypes.String, Sensitive: true, Optional: true},
+}}}
+
+func (fixtureProvider) ValidateProviderConfig(_ context.Context, req *v6.ValidateProviderConfigRequest) (*v6.ValidateProviderConfigResponse, error) {
+	v, err := req.Config.Unmarshal(fixtureConfig.ValueType())
+	if err != nil {
+		return nil, err
+	}
+	var attrs map[string]tftypes.Value
+	if err := v.As(&attrs); err != nil {
+		return nil, err
+	}
+	r := &v6.ValidateProviderConfigResponse{}
+	if attrs["region"].IsKnown() && !attrs["left"].IsNull() && !attrs["right"].IsNull() {
+		r.Diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: "Conflicting fixture flags", Detail: v.String(), Attribute: tftypes.NewAttributePath().WithAttributeName("right")}}
+	}
+	return r, nil
+}
+
+func (fixtureProvider) CallFunction(_ context.Context, req *v6.CallFunctionRequest) (*v6.CallFunctionResponse, error) {
+	if req.Name != "label" || len(req.Arguments) != 1 {
+		return nil, errors.New("unexpected fixture function call")
+	}
+	return &v6.CallFunctionResponse{Result: req.Arguments[0]}, nil
+}
+
 func (fixtureProvider) GetResourceIdentitySchemas(context.Context, *v6.GetResourceIdentitySchemasRequest) (*v6.GetResourceIdentitySchemasResponse, error) {
-	return &v6.GetResourceIdentitySchemasResponse{}, nil
+	return &v6.GetResourceIdentitySchemasResponse{IdentitySchemas: map[string]*v6.ResourceIdentitySchema{
+		"fixture_item": {IdentityAttributes: []*v6.ResourceIdentitySchemaAttribute{
+			{Name: "id", Type: tftypes.String, RequiredForImport: true},
+			{Name: "region", Type: tftypes.String, OptionalForImport: true},
+		}},
+	}}, nil
 }
 func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceConfigResponse, error) {
 	switch req.TypeName {
@@ -197,6 +237,10 @@ func validateProbe(req *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceC
 	}
 	if gate == "baseline" {
 		reject("delay")
+	}
+	if gate == "pair" && (!attrs["delay"].IsKnown() || !attrs["delay"].IsNull()) && attrs["label"].IsNull() {
+		reject("delay") // An unknown argument counts as set.
+		return result, nil
 	}
 	if gate == "nested" {
 		var rules []tftypes.Value

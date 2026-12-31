@@ -66,6 +66,14 @@ func (mock6) ValidateEphemeralResourceConfig(_ context.Context, req *v6.Validate
 	return &v6.ValidateEphemeralResourceConfigResponse{}, checkPayload(req.TypeName, req.Config)
 }
 
+func (mock5) PrepareProviderConfig(_ context.Context, req *v5.PrepareProviderConfigRequest) (*v5.PrepareProviderConfigResponse, error) {
+	return &v5.PrepareProviderConfigResponse{Diagnostics: []*v5.Diagnostic{{Severity: v5.DiagnosticSeverityError, Summary: "Invalid configuration", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload("example", req.Config)
+}
+
+func (mock6) ValidateProviderConfig(_ context.Context, req *v6.ValidateProviderConfigRequest) (*v6.ValidateProviderConfigResponse, error) {
+	return &v6.ValidateProviderConfigResponse{Diagnostics: []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: "Invalid configuration", Attribute: tftypes.NewAttributePath().WithAttributeName("key")}}}, checkPayload("example", req.Config)
+}
+
 func TestProtocolAdapters(t *testing.T) {
 	obj := cty.ObjectVal(map[string]cty.Value{"key": cty.UnknownVal(cty.String), "output": cty.NullVal(cty.Bool)})
 	payload, err := msgpack.Marshal(obj, obj.Type())
@@ -89,6 +97,14 @@ func TestProtocolAdapters(t *testing.T) {
 	b := validate6(t.Context(), mock6{}, "ephemeral.example", false, &v6.DynamicValue{MsgPack: payload}, obj)
 	if len(a)+len(b) != 0 {
 		t.Fatalf("ephemeral resource errors: %v %v", a, b)
+	}
+	for _, got := range [][]Diagnostic{
+		validate5(t.Context(), mock5{}, configName, false, &v5.DynamicValue{MsgPack: payload}, obj),
+		validate6(t.Context(), mock6{}, configName, false, &v6.DynamicValue{MsgPack: payload}, cty.NilVal),
+	} {
+		if len(got) != 1 || got[0].Code != "TFCK-V010" || got[0].Attribute != "key" || got[0].Actual != "" {
+			t.Fatal(got)
+		}
 	}
 	if got := validate5(t.Context(), mock5{}, "wrong", false, &v5.DynamicValue{}, cty.NilVal); len(got) != 1 || got[0].Severity != "deferred" {
 		t.Fatal(got)

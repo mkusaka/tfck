@@ -18,27 +18,39 @@ var unknownProviderFunction = function.New(&function.Spec{
 })
 
 func (m *module) providerFunctions(e hcl.Expression, ctx *hcl.EvalContext) {
-	x, ok := e.(hclsyntax.Expression)
-	if !ok || len(m.requiredProviders) == 0 {
+	if len(m.requiredProviders) == 0 {
 		return
 	}
-	hclsyntax.VisitAll(x, func(n hclsyntax.Node) hcl.Diagnostics {
-		call, ok := n.(*hclsyntax.FunctionCallExpr)
-		if !ok {
-			return nil
-		}
+	var expanded []hcl.Expression
+	visitProviderCalls(e, func(call *hclsyntax.FunctionCallExpr) {
 		name, ok := strings.CutPrefix(call.Name, "provider::")
 		if !ok {
-			return nil
+			return
 		}
-		provider, fn, ok := strings.Cut(name, "::")
-		if _, declared := m.requiredProviders[provider]; ok && declared && identifier(fn) {
-			if ctx.Functions == nil {
-				ctx.Functions = map[string]function.Function{}
-			}
+		local, fn, ok := strings.Cut(name, "::")
+		address, declared := m.requiredProviders[local]
+		if !ok || !declared || !identifier(fn) {
+			return
+		}
+		if ctx.Functions == nil {
+			ctx.Functions = map[string]function.Function{}
+		}
+		signatures := m.Provider.Functions(address)
+		sig, found := signatures[fn]
+		switch {
+		case signatures == nil:
+			m.add("TFCK_SCOPE", "deferred", "Provider function signatures are unavailable without a schema for the required provider", call.NameRange)
 			ctx.Functions[call.Name] = unknownProviderFunction
-			m.add("TFCK_SCOPE", "deferred", "Provider function validation unavailable", call.NameRange)
+		case found:
+			ctx.Functions[call.Name] = sig
+			if call.ExpandFinal && len(call.Args) > 0 {
+				expanded = append(expanded, call.Args[len(call.Args)-1])
+			}
 		}
-		return nil
 	})
+	for _, expr := range expanded {
+		if v := diagnosticValue(expr, ctx); v != cty.NilVal && !v.IsKnown() && (v.CanIterateElements() || v.Type() == cty.DynamicPseudoType) {
+			m.add("TFCK_SCOPE", "deferred", "Provider function arguments cannot be checked until the expanded argument count is known", expr.Range())
+		}
+	}
 }

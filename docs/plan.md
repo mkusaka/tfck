@@ -21,6 +21,7 @@ Two principles decide most trade-offs:
 | Cached schemas for static CLI and editor diagnostics | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |
+| Validation of moved, removed and import targets, provider blocks and functions, check data sources, and built-in provisioners and connections | Done for configuration-only checks; unavailable schemas and runtime-only checks are deferred | [Rules](rules.md#state-migration-and-import-blocks) |
 | Editor diagnostics, provider validation, quick fixes, hover, completion, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
 | Automatic fixes, verified by analyzing the result again | Done for names, opt-in for value-preserving rewrites | [Rules](rules.md#automatic-fixes) |
 | 119 built-in functions compared with Terraform 1.15.0 | Done, six are runtime-dependent | [Function notes](../internal/builtin/README.md) |
@@ -30,9 +31,8 @@ Two principles decide most trade-offs:
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Unchecked blocks.** `TFCK_SCOPE` is the largest category that better analysis can remove: provider configuration, `check` data sources, provisioners, `import`, `moved` and `removed` blocks, and provider-defined functions. The plugin protocol can validate provider configuration, and provider schemas describe function signatures.
-2. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
-3. **Release.** Tag a version after the [release gate](release.md) passes on one commit. Exit criteria now include the acceptance table and zero unexplained errors on the public corpus.
+1. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
+2. **Release.** Tag a version after the [release gate](release.md) passes on one commit. Exit criteria now include the acceptance table and zero unexplained errors on the public corpus.
 
 Open questions: whether remote modules should be read from the Terraform module cache of another root, and whether the compatibility target should move beyond Terraform 1.15.0.
 

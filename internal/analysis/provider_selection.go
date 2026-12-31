@@ -53,6 +53,10 @@ func (m *module) providerAddress(ref string) string {
 		return address
 	}
 	local, _, _ := strings.Cut(ref, ".")
+	return m.localProviderAddress(local)
+}
+
+func (m *module) localProviderAddress(local string) string {
 	if address, ok := m.requiredProviders[local]; ok {
 		return address
 	}
@@ -97,8 +101,15 @@ func (m *module) bindPlainProviders() error {
 		for _, address := range mod.requiredProviders {
 			addresses[address] = true
 		}
-		for _, local := range mod.providerConfigs {
-			addresses[mod.providerAddress(local)] = true
+		for _, b := range mod.providerConfigs {
+			addresses[mod.localProviderAddress(b.Labels[0])] = true
+		}
+		for _, b := range mod.checks {
+			if body, _, _ := b.Body.PartialContent(&checkDataSchema); body != nil {
+				for _, data := range body.Blocks {
+					addresses[mod.resourceProvider(data.Labels[0], attributes(data.Body)["provider"])] = true
+				}
+			}
 		}
 		for _, key := range mod.pending {
 			if remaining <= 0 || mod.ctx.Err() != nil {
