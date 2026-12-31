@@ -130,7 +130,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if err := m.bindPlainProviders(); err != nil {
 		return Report{}, err
 	}
-	m.assumeProviderVersions()
+	if !opt.settled {
+		m.assumeProviderVersions()
+	}
 	for _, path := range opt.inputPaths() {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err

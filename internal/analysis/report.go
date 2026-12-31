@@ -41,6 +41,7 @@ type Options struct {
 	// directory without symlinks and by address. It is nil if that was not checked.
 	Unused     map[string]map[string]string
 	assume     *assumption
+	settled    bool // Use no schema that the lockfile does not select.
 	wholeCases bool // Tests compare this with skipping unaffected declarations.
 	disk       *diskFiles
 	*syntaxMemo
@@ -127,7 +128,6 @@ type session struct {
 	ignoreProvider *providerCoverage
 	static         []staticFinding
 	misused        map[string]bool // Lines with a wrong call.
-	schemaRefs     map[string]bool // Lines with an attribute that a schema lacks.
 }
 
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
