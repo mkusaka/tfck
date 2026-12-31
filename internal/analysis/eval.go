@@ -144,6 +144,9 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			m.add("TFCK_EVAL", "deferred", "Expression evaluation unavailable", e.Range())
 			result = cty.DynamicVal
 		}
+		if len(m.ignores) > 0 && len(m.ignores[e.Range().Filename]) > 0 && !result.IsWhollyKnown() {
+			m.incompleteIgnoreRange(e.Range())
+		}
 	}()
 	if literal, ok := e.(*hclsyntax.LiteralValueExpr); ok {
 		return literal.Val
@@ -343,10 +346,14 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	d.defaults = defs
 	d.exact = typ.WithoutOptionalAttributesDeep()
 	d.nonNull = !nullable
-	coerce := func(in input) cty.Value {
+	coerce := func(in input, env string) cty.Value {
 		v := in.v
 		if v.IsNull() && !nullable {
-			m.add("TFCK_NULL", "error", "Variable cannot be null", in.r)
+			msg := "Variable cannot be null"
+			if env != "" {
+				msg = env + " cannot be null"
+			}
+			m.add("TFCK_NULL", "error", msg, in.r)
 			return cty.UnknownVal(typ)
 		}
 		m.checkLiteralExtras(in.expr, typ)
@@ -356,6 +363,10 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		}
 		out, err := convert.Convert(v, typ)
 		if err != nil {
+			if env != "" {
+				m.add("TFCK_TYPE", "error", env+" does not match type constraint", in.r)
+				return cty.UnknownVal(typ)
+			}
 			details := provider.Details{Expected: provider.TypeName(typ)}
 			if !sensitive && !ephemeral {
 				details.Actual = diagnosticType(in.v)
@@ -363,7 +374,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			m.addDetails(details, "TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
 			return cty.UnknownVal(typ)
 		}
-		if !v.IsNull() {
+		if !v.IsNull() && env == "" {
 			m.warnCoercion(in.expr, in.r, v.Type(), out.Type())
 		}
 		return out
@@ -375,12 +386,22 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		m.checkObjectKeys(def.Expr, nil)
 		val, ds := def.Expr.Value(nil)
 		m.diags(ds)
-		fallback = coerce(input{val, def.Expr.Range(), def.Expr})
+		fallback = coerce(input{val, def.Expr.Range(), def.Expr}, "")
 		if !nullable && !val.IsNull() && !ds.HasErrors() && fallback.IsKnown() {
 			m.add("TFCK_DEFAULT_NON_NULL", "warning", "This non-nullable input has a default. Omission and explicit null both select it. Remove the default if callers must supply a value.", def.Expr.Range(), attrs["nullable"].Range)
 		}
 	}
-	in, ok := m.argument(b.Labels[0])
+	name := b.Labels[0]
+	in, ok := m.argument(name)
+	env := ""
+	if raw, fromEnv := m.environment[name]; m.parent == nil && fromEnv {
+		env = envPrefix + name
+		// Terraform 1.15 reads untyped and primitive inputs literally;
+		// explicit any and collection/structural constraints read HCL.
+		in = input{v: m.environmentValue(env, raw, attrs["type"] == nil || typ.IsPrimitiveType(), typ, b.DefRange), r: b.DefRange}
+		m.inputs[name] = in
+		ok = true
+	}
 	if ok && in.v.IsNull() && def != nil && !fallback.IsNull() && fallback.IsKnown() {
 		if nullable {
 			m.add("TFCK_OVERRIDE_DEFAULT", "warning", "Explicit null overrides the declared default", in.r, def.Expr.Range())
@@ -399,7 +420,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			v = fallback
 		case ok:
 			d.origin = "assignment"
-			v = coerce(in)
+			v = coerce(in, env)
 		default:
 			d.origin = "missing"
 			m.add("TFCK_REQUIRED", "error", "Missing required input", b.DefRange)

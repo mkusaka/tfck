@@ -101,6 +101,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		if size == 0 {
+			m.incompleteIgnoreBody(b.Body)
 			m.checkStaticReferences(a, nil)
 			m.checkNestedReferences(b.Body, nil)
 		}
@@ -182,6 +183,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		return cty.UnknownVal(cty.Map(sample.Type()))
 	}
 	if v.LengthInt() == 0 {
+		m.incompleteIgnoreBody(b.Body)
 		m.checkStaticReferences(a, nil)
 		m.checkNestedReferences(b.Body, nil)
 	}
@@ -370,6 +372,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		if empty || coll.LengthInt() == 0 {
+			m.incompleteIgnoreBody(contents[0].Body)
 			inner := iteratorScope(scope, iter, cty.DynamicVal)
 			if labels != nil {
 				m.checkReferenceExpr(labels.Expr, inner)
@@ -493,12 +496,21 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		diagnostics = m.Provider.ValidateBlocks(m.ctx, resource, vals, nested)
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
 	}
+	m.noteIgnoreProvider(resource, attrs, t.IsObjectType(), diagnostics)
 	for _, d := range diagnostics {
 		source := providerSource{b.DefRange, b.Body, attrs, scope, 0}
 		if d.Source != 0 {
 			source = sources[d.Source-1]
 		}
 		r, rel := m.providerLocation(source, &d)
+		if m.environment != nil && d.Attribute != "" {
+			// A nested argument path can contain an evaluated object key.
+			if d.Code == "TFCK-V001" {
+				d.Message = "Unsupported provider argument or block."
+			} else if msg, ok := strings.CutSuffix(d.Message, " ("+d.Attribute+")."); ok {
+				d.Message = msg + "."
+			}
+		}
 		m.ruleSource = resource
 		if d.Possible {
 			m.possible++

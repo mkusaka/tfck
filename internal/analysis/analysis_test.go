@@ -13,6 +13,18 @@ import (
 	"github.com/mkusaka/tfck/internal/provider"
 )
 
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "TF_VAR_") {
+			if err := os.Unsetenv(key); err != nil {
+				panic(err)
+			}
+		}
+	}
+	os.Exit(m.Run())
+}
+
 const queues = `variable "queues" {
  type = map(object({ delay = number }))
  validation {

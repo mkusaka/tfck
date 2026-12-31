@@ -59,6 +59,57 @@ resource "fixture_item" "test" {
 	}
 }
 
+func TestIgnoreWarningQuickFix(t *testing.T) {
+	const name = "main.tf"
+	const source = "locals {\r\n  result = try(1)\r\n}\r\n"
+	root := t.TempDir()
+	opt := analysis.Options{Root: root, Files: map[string][]byte{name: []byte(source)}}
+	r, err := analysis.Analyze(t.Context(), opt)
+	if err != nil || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_TRY" {
+		t.Fatal(r.Diagnostics, err)
+	}
+	d := r.Diagnostics[0]
+	b := buffer{uri: fileURI(filepath.Join(root, name)), version: 1}
+	doc := newDocument(source)
+	w := workspace{open: map[string]buffer{name: b}, docs: map[string]*document{name: doc}}
+	var p params
+	p.TextDocument.URI = b.uri
+	warn := Diagnostic{File: name, Code: d.Code, Severity: d.Severity,
+		Line: d.Range.Line, Column: d.Range.Column, EndLine: d.Range.EndLine, EndColumn: d.Range.EndColumn}
+	set := func(di Diagnostic) {
+		t.Helper()
+		_, item := w.render(root, di, false)
+		raw, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Context.Diagnostics = []json.RawMessage{raw}
+	}
+	set(warn)
+	got := codeActions(t.Context(), name, doc, b, true, p)
+	at := position{1, 0}
+	text := "  # tfck:ignore TFCK_TRY\r\n"
+	want := object{"documentChanges": []object{{"textDocument": object{"uri": b.uri, "version": b.version},
+		"edits": []object{{"range": span{at, at}, "newText": text}}}}}
+	if len(got) != 1 || !reflect.DeepEqual(got[0]["edit"], want) || got[0]["isPreferred"] == true {
+		t.Fatal(got)
+	}
+	start := doc.lines[at.Line]
+	opt.Files[name] = []byte(source[:start] + text + source[start:])
+	r, err = analysis.Analyze(t.Context(), opt)
+	if err != nil || len(r.Diagnostics) != 0 || len(r.Suppressed) != 1 {
+		t.Fatal(r, err)
+	}
+	if actions := codeActions(t.Context(), name, newDocument(string(opt.Files[name])), b, true, p); len(actions) != 0 {
+		t.Fatal("offered a stale action", actions)
+	}
+	warn.Severity = "error"
+	set(warn)
+	if actions := codeActions(t.Context(), name, doc, b, true, p); len(actions) != 0 {
+		t.Fatal("offered to ignore an error", actions)
+	}
+}
+
 func TestCodeActionProtocol(t *testing.T) {
 	const traversal = `locals { x = local.item.nmae }`
 	for _, tc := range []struct {

@@ -105,18 +105,22 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 			m.checkObjectKeys(a.Expr, nil)
 			v, ds := a.Expr.Value(nil)
 			s.diags(ds)
+			if prior, replaced := m.inputs[k]; replaced && len(s.ignores) > 0 {
+				s.incompleteIgnoreRange(prior.r)
+			}
 			m.inputs[k] = input{v, a.Expr.Range(), a.Expr}
 		}
 	}
+	m.readEnvironment()
 	m.run()
 	if opt.Query != "" {
 		e, ds := hclsyntax.ParseExpression([]byte(opt.Query), "<query>", hcl.InitialPos)
-		s.diags(ds)
+		s.syntaxDiags(ds)
 		if !ds.HasErrors() {
 			v := m.eval(e, nil)
 			n := s.node("query", v, e.Range(), nil)
 			n.Kind = "query"
-			if !n.Sensitive && m.fact(e, nil).NonNull {
+			if !n.Sensitive && s.environment == nil && m.fact(e, nil).NonNull {
 				n.Nullability = "non_null"
 			}
 			s.report.Answer = &n
@@ -132,6 +136,7 @@ func (s *session) newModule(parent *module, dir, prefix string, inputs map[strin
 }
 func (s *session) parse(name string, b []byte) parsed {
 	name = filepath.ToSlash(name)
+	s.readIgnores(name, b)
 	s.sources[name] = b
 	entry := s.Cache.parse(name, b, func() (*hcl.File, hcl.Diagnostics) {
 		if strings.HasSuffix(name, ".json") {
@@ -139,7 +144,7 @@ func (s *session) parse(name string, b []byte) parsed {
 		}
 		return hclsyntax.ParseConfig(b, name, hcl.InitialPos)
 	})
-	s.diags(entry.diagnostics)
+	s.syntaxDiags(entry.diagnostics)
 	return entry
 }
 
@@ -454,7 +459,7 @@ func (m *module) cycle(k string, d *decl) {
 
 func (m *module) traceDecl(k string, d *decl) {
 	node := m.node(m.prefix+k, d.val, d.pos, sorted(d.deps))
-	if !node.Sensitive {
+	if !node.Sensitive && m.environment == nil {
 		node.Origin = d.origin
 		if d.nonNull && !d.invalid {
 			node.Nullability = "non_null"

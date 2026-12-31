@@ -20,15 +20,16 @@ import (
 )
 
 type Options struct {
-	Cache            *SyntaxCache
-	Trace            bool
-	FixSources       bool
-	Root             string
-	Files            map[string][]byte
-	Vars             []string
-	Strict, Concrete bool
-	Provider         *provider.Registry
-	Query            string
+	Cache             *SyntaxCache
+	Trace             bool
+	FixSources        bool
+	Root              string
+	Files             map[string][]byte
+	Vars              []string
+	Strict, Concrete  bool
+	IgnoreEnvironment bool // Concrete editor previews need not use process inputs.
+	Provider          *provider.Registry
+	Query             string
 }
 type Location struct {
 	File      string `json:"file"`
@@ -50,7 +51,14 @@ type Diagnostic struct {
 	ID              string     `json:"id"`
 	provider.Details
 	IdentityConversion bool `json:"-"`
+	syntaxError        bool
 }
+
+// Suppressible keeps parse failures and incomplete checks visible.
+func (d Diagnostic) Suppressible() bool {
+	return !d.syntaxError && d.Severity != "deferred" && d.Code != "TFCK_EVAL"
+}
+
 type Node struct {
 	Kind     string `json:"kind"`
 	Instance int    `json:"instance,omitempty"`
@@ -74,6 +82,7 @@ type Report struct {
 	Nodes       []Node            `json:"-"`
 	Answer      *Node             `json:"-"`
 	Sources     map[string][]byte `json:"-"`
+	InSource    []Diagnostic      `json:"-"` // Suppressed results retained for SARIF.
 }
 type session struct {
 	ruleSource string
@@ -86,6 +95,11 @@ type session struct {
 	probed   map[probeKey]bool
 	possible int
 	budget   int
+	// Keep input values unmarked for evaluation. At the output boundary,
+	// redact the entire snapshot if any selected input comes from the environment.
+	environment    map[string]string
+	ignores        map[string][]inlineIgnore
+	ignoreProvider *providerCoverage
 }
 
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
@@ -168,6 +182,14 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 	}
 	s.seen[id] = true
 	d.ID = id
+	if s.environment != nil {
+		switch code {
+		case "TFCK_REFERENCE", "TFCK_HIDDEN_ATTRIBUTE", "TFCK_EXTRA", "TFCK_COERCE":
+			// These details contain only source names and statically named types.
+		default:
+			details = provider.Details{}
+		}
+	}
 	d.Details = details
 	if level == "deferred" {
 		s.report.Deferred++
@@ -184,9 +206,17 @@ func (s *session) diags(ds hcl.Diagnostics) {
 	}
 }
 
-func (s *session) hclDiagnostic(d *hcl.Diagnostic, msg string, details provider.Details) {
+func (s *session) syntaxDiags(ds hcl.Diagnostics) {
+	for _, d := range ds {
+		if finding := s.hclDiagnostic(d, "", provider.Details{}); finding != nil {
+			finding.syntaxError = true
+		}
+	}
+}
+
+func (s *session) hclDiagnostic(d *hcl.Diagnostic, msg string, details provider.Details) *Diagnostic {
 	if d.Severity != hcl.DiagError {
-		return
+		return nil
 	}
 	var r hcl.Range
 	if d.Subject != nil {
@@ -199,16 +229,17 @@ func (s *session) hclDiagnostic(d *hcl.Diagnostic, msg string, details provider.
 			msg = d.Summary
 		}
 	}
-	s.addDetails(details, "TFCK_EXPRESSION", "error", msg, r)
+	return s.addDetails(details, "TFCK_EXPRESSION", "error", msg, r)
 }
 func (s *session) node(addr string, v cty.Value, r hcl.Range, deps []string) Node {
 	u, marks := v.UnmarkDeep()
 	t := "redacted"
-	if len(marks) == 0 {
+	private := len(marks) > 0 || s.environment != nil
+	if !private {
 		t = provider.TypeName(u.Type())
 	}
 	status := "maybe_null"
-	if len(marks) > 0 {
+	if private {
 		status = "redacted"
 	} else if u.IsNull() {
 		status = "null"
@@ -224,8 +255,13 @@ func (s *session) finish() Report {
 	if s.FixSources {
 		s.report.Sources = s.sources
 	}
-	slices.SortFunc(s.report.Diagnostics, func(a, b Diagnostic) int {
+	order := func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Range.File, b.Range.File), cmp.Compare(a.Range.Line, b.Range.Line), cmp.Compare(a.Range.Column, b.Range.Column), cmp.Compare(a.ID, b.ID))
-	})
+	}
+	slices.SortFunc(s.report.Diagnostics, order)
+	if len(s.ignores) > 0 {
+		s.applyIgnores()
+		slices.SortFunc(s.report.Diagnostics, order)
+	}
 	return s.report
 }

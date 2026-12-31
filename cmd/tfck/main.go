@@ -263,7 +263,7 @@ type obj = map[string]any
 
 func sarif(r analysis.Report) obj {
 	results := []obj{}
-	for _, d := range r.Diagnostics {
+	add := func(d analysis.Diagnostic, inSource bool) {
 		level := d.Severity
 		if level == "deferred" {
 			level = "note"
@@ -274,7 +274,16 @@ func sarif(r analysis.Report) obj {
 		if d.Details != (provider.Details{}) {
 			result["properties"] = d.Details
 		}
+		if inSource {
+			result["suppressions"] = []obj{{"kind": "inSource"}}
+		}
 		results = append(results, result)
+	}
+	for _, d := range r.Diagnostics {
+		add(d, false)
+	}
+	for _, d := range r.InSource {
+		add(d, true)
 	}
 	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck"}}, "columnKind": "unicodeCodePoints", "results": results}}}
 }
