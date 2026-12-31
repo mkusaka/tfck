@@ -234,7 +234,9 @@ func FuzzConstraint(f *testing.F) {
 	f.Add("901")
 	f.Add("1.1")
 	f.Add("abc")
+	fuzzSchemaCache := seedSchemaCacheFuzz(f)
 	f.Fuzz(func(t *testing.T, s string) {
+		fuzzSchemaCache(s)
 		ds := r.Validate(t.Context(), "aws_sqs_queue", map[string]cty.Value{"delay_seconds": cty.StringVal(s)})
 		if len(ds) > 1 {
 			t.Fatal("duplicate diagnostics")

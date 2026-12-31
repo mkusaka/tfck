@@ -39,6 +39,9 @@ mutate details_policy RPCDetailsAllowed \
 mutate package_policy ProviderPackageFailure \
     's/if !hasH1/if hasH1/' 's/if !matches/if matches/' \
     's/if !unique/if unique/' 's/if !readable/if readable/'
+mutate cache_policy CacheEntryMatches \
+    '/return/s/lockedAddress == address \&\& //' '/return/s/lockedVersion == version \&\& //' \
+    '/return/s/lockedHash == hash \&\& //' '/return/s/ \&\& format == schemaCacheFormat//'
 
 cd ../analysis
 mutate default_policy DefaultPolicy \
