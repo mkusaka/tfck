@@ -12,7 +12,7 @@ import (
 func TestReplacements(t *testing.T) {
 	schema := filepath.Join(t.TempDir(), "schema.json")
 	if err := os.WriteFile(schema, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"provider":{"block":{}},"resource_schemas":{"example_db":{"block":{"attributes":{
-		"name":{"type":"string","optional":true},"port":{"type":"number","optional":true},"size":{"type":"number","optional":true}}}}}}}}`), 0600); err != nil {
+		"name":{"type":"string","optional":true},"port":{"type":"number","optional":true},"size":{"type":"number","optional":true}},"block_types":{"disk":{"nesting_mode":"list","block":{"attributes":{"kind":{"type":"string","optional":true}}}}}}}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	db := func(body string) string { return "resource \"example_db\" \"a\" {\n" + body + "\n}\n" }
@@ -28,6 +28,11 @@ func TestReplacements(t *testing.T) {
 		{"template", env + db(`name = "${var.env}-db"`), env + db(`name = "${var.env}-database"`), "", "", "example_db.a"},
 		{"module argument", child(`"a"`), child(`"b"`), module + db("name = var.name"), module + db("name = var.name"), "module.m.example_db.a"},
 
+		{"nested", db(`disk { kind = "a" }`), db(`disk { kind = "b" }`), "", "", "example_db.a"},
+
+		{"two blocks", db("disk { kind = \"a\" }\ndisk { kind = \"b\" }"), db("disk { kind = \"b\" }\ndisk { kind = \"a\" }"), "", "", ""},
+		{"dynamic block", db("dynamic \"disk\" {\n  for_each = [1]\n  content { kind = \"a\" }\n}"), db(`disk { kind = "b" }`), "", "", ""},
+		{"nested ignored", db(`disk { kind = "a" }`), db("disk { kind = \"b\" }\nlifecycle { ignore_changes = [disk[0].kind] }"), "", "", ""},
 		{"same value", db(`name = "a"`), "locals { n = \"a\" }\n" + db("name = local.n"), "", "", ""},
 		{"same number", db("port = 1"), db(`port = "1"`), "", "", ""},
 		{"updated in place", db("size = 1"), db("size = 2"), "", "", ""},
@@ -54,7 +59,7 @@ func TestReplacements(t *testing.T) {
 			write(base, tc.before, tc.childBefore)
 			write(root, tc.after, tc.childAfter)
 			got := ""
-			for _, d := range check(t, Options{Root: root, Base: base, Provider: reg, Source: provider.SourceFacts{Types: map[string]provider.ArgumentFacts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"name", "port"}}}}}).Diagnostics {
+			for _, d := range check(t, Options{Root: root, Base: base, Provider: reg, Source: provider.SourceFacts{Types: map[string]provider.ArgumentFacts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"disk.kind", "name", "port"}}}}}).Diagnostics {
 				if d.Code == "TFCK_REPLACE" {
 					_, rest, _ := strings.Cut(d.Message, "replaces ")
 					got, _, _ = strings.Cut(rest, ":")
@@ -119,8 +124,8 @@ func TestChangedProviderDefaults(t *testing.T) {
 		return provider.SourceFacts{Versions: map[string]string{key: version}, Types: map[string]provider.ArgumentFacts{key + "/example_db": {Replace: []string{"engine"}, Defaults: defaults}}}
 	}
 	db := func(name, body string) string { return "resource \"example_db\" \"" + name + "\" {\n" + body + "\n}\n" }
-	old := facts("1.0.0", map[string]string{"public": "true", "engine": "\"a\"", "size": "1", "kind": "", "mode": "\"x\""})
-	now := facts("2.0.0", map[string]string{"public": "false", "engine": "\"b\"", "size": "1", "kind": "2", "mode": ""})
+	old := facts("1.0.0", map[string]string{"public": "true", "engine": "\"a\"", "size": "1", "kind": "", "mode": "\"x\"", "disk.fast": "false"})
+	now := facts("2.0.0", map[string]string{"public": "false", "engine": "\"b\"", "size": "1", "kind": "2", "mode": "", "disk.fast": "true"})
 	const public, engine = "updates example_db.a", "replaces example_db.a"
 	for _, tc := range []struct {
 		name, before, after string
@@ -128,6 +133,8 @@ func TestChangedProviderDefaults(t *testing.T) {
 		want                string
 	}{
 		{"omitted", db("a", ""), db("a", ""), old, now, public + "," + engine},
+		{"nested", db("a", ""), db("a", "public = true\nengine = \"a\"\ndisk {}"), old, now, public},
+		{"nested set", db("a", ""), db("a", "public = true\nengine = \"a\"\ndisk { fast = false }"), old, now, ""},
 		{"set", db("a", ""), db("a", "public = true\nengine = \"a\""), old, now, ""},
 		{"null", db("a", ""), db("a", "public = null\nengine = \"a\""), old, now, public},
 		{"input", db("a", ""), db("a", "public = var.p\nengine = \"a\"") + "variable \"p\" { type = bool }\n", old, now, ""},

@@ -42,6 +42,8 @@ type sourcePackage struct {
 	funcs      map[string]*sourceFunc
 	mentions   map[string]bool // Resource types named in the package.
 	candidates []sourceSchema
+	// adjusts holds the types of files that assign Default or ForceNew.
+	adjusts map[string]map[string]bool
 }
 
 type sourceFile struct {
@@ -66,6 +68,8 @@ type sourceField struct {
 	// value is the JSON form of a literal default, "" without a default and
 	// unknownDefault if the source computes it.
 	value string
+	// nested holds the fields of a block, by path below it.
+	nested map[string]sourceField
 }
 
 const unknownDefault = "?"
@@ -189,10 +193,20 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 func (s *providerSource) declare(f *sourceFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &sourcePackage{consts: map[string]string{}, funcs: map[string]*sourceFunc{}, mentions: map[string]bool{}}
+		p = &sourcePackage{consts: map[string]string{}, funcs: map[string]*sourceFunc{}, mentions: map[string]bool{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
+	ast.Inspect(f.syntax, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok {
+			for _, left := range a.Lhs {
+				if x, ok := left.(*ast.SelectorExpr); ok && p.adjusts[x.Sel.Name] != nil {
+					maps.Copy(p.adjusts[x.Sel.Name], f.mentions)
+				}
+			}
+		}
+		return true
+	})
 	for _, d := range f.syntax.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
@@ -277,20 +291,10 @@ func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceField
 	}
 	switch x := e.(type) {
 	case *ast.CompositeLit:
-		return s.literalField(f, x)
+		return s.literalField(f, x, depth)
 	case *ast.CallExpr:
-		var callee *sourceFunc
-		switch fun := x.Fun.(type) {
-		case *ast.Ident:
-			callee = s.packages[f.dir].funcs[fun.Name]
-		case *ast.SelectorExpr:
-			if alias, ok := fun.X.(*ast.Ident); ok {
-				if p := s.imported(f, alias.Name); p != nil {
-					callee = p.funcs[fun.Sel.Name]
-				}
-			}
-		}
-		unclear := sourceField{undecided, unknownDefault}
+		callee := s.callee(f, x)
+		unclear := sourceField{fact: undecided, value: unknownDefault}
 		if callee == nil || callee.decl.Body == nil || depth > 4 {
 			return unclear
 		}
@@ -310,6 +314,7 @@ func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceField
 					if found.value != got.value {
 						found.value = unknownDefault
 					}
+					found.nested = nil // The alternatives may differ inside.
 				}
 			}
 			return true
@@ -371,8 +376,9 @@ func (s *providerSource) defaultValue(f *sourceFile, e ast.Expr) string {
 	return unknownDefault
 }
 
-func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit) sourceField {
+func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit, depth int) sourceField {
 	value := ""
+	var nested map[string]sourceField
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
@@ -388,8 +394,13 @@ func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit) source
 			isField, settable = true, true
 		case "Computed":
 			isField, computed = true, true
-		case "Type", "CustomType", "ElementType", "NestedObject", "Attributes":
+		case "Type", "CustomType", "ElementType":
 			isField = true
+		case "Elem", "NestedObject", "Attributes", "Blocks":
+			isField = isField || key.Name != "Elem"
+			if depth < 8 {
+				nested = s.nestedFields(f, kv.Value, depth+1)
+			}
 		case "Default":
 			value = s.defaultValue(f, kv.Value)
 		case "DefaultFunc":
@@ -419,7 +430,7 @@ func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit) source
 	case computed && !settable:
 		return sourceField{fact: outputField}
 	}
-	return sourceField{fact, value}
+	return sourceField{fact, value, nested}
 }
 
 // facts picks the literal that describes a type. Several resources of one
@@ -477,7 +488,7 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 			}
 			got, ok := r.schema.fields[name]
 			if !ok {
-				got = sourceField{undecided, unknownDefault}
+				got = sourceField{fact: undecided, value: unknownDefault}
 			}
 			if !known {
 				agreed, known = got, true
@@ -489,12 +500,26 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 			if agreed.value != got.value {
 				agreed.value = unknownDefault
 			}
+			agreed.nested = commonFields(agreed.nested, got.nested)
 		}
-		if known && agreed.fact == replacesResource {
-			out.Replace = append(out.Replace, name)
+		if !known {
+			continue
 		}
-		if known && agreed.value != unknownDefault {
-			out.Defaults[name] = agreed.value
+		out.add(name, agreed)
+		for path, inner := range agreed.nested {
+			if inner.value == "" {
+				inner.value = unknownDefault // Most have none, and that alone is of no use.
+			}
+			out.add(name+"."+path, inner)
+		}
+	}
+	// Some types take the schema of another and change it in a loop.
+	for _, p := range s.packages {
+		if p.adjusts["Default"][typ] {
+			out.Defaults = map[string]string{}
+		}
+		if p.adjusts["ForceNew"][typ] {
+			out.Replace = nil
 		}
 	}
 	slices.Sort(out.Replace)
@@ -511,4 +536,96 @@ func (s *providerSource) mentionedAbove(dir, typ string) bool {
 		}
 	}
 	return false
+}
+
+// nestedFields flattens the fields below a block: the Schema of an SDK
+// resource, or the Attributes and Blocks of a nested object.
+func (s *providerSource) nestedFields(f *sourceFile, e ast.Expr, depth int) map[string]sourceField {
+	if u, ok := e.(*ast.UnaryExpr); ok {
+		e = u.X
+	}
+	if call, ok := e.(*ast.CallExpr); ok && depth < 8 {
+		if callee := s.callee(f, call); callee != nil && callee.decl.Body != nil && len(callee.decl.Body.List) == 1 {
+			if ret, ok := callee.decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+				return s.nestedFields(callee.file, ret.Results[0], depth+1)
+			}
+		}
+		return nil
+	}
+	x, ok := e.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	out := map[string]sourceField{}
+	if _, isMap := x.Type.(*ast.MapType); !isMap {
+		for _, e := range x.Elts {
+			kv, ok := e.(*ast.KeyValueExpr)
+			if !ok {
+				return nil
+			}
+			if key, ok := kv.Key.(*ast.Ident); ok && (key.Name == "Schema" || key.Name == "Attributes" || key.Name == "Blocks") {
+				maps.Copy(out, s.nestedFields(f, kv.Value, depth))
+			}
+		}
+		return out
+	}
+	for _, e := range x.Elts {
+		kv, ok := e.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		name := s.name(f, kv.Key)
+		got := s.field(f, kv.Value, depth)
+		if name == "" || got.fact == noField || got.fact == outputField {
+			continue
+		}
+		out[name] = got
+		for path, inner := range got.nested {
+			out[name+"."+path] = inner
+		}
+	}
+	return out
+}
+
+func (s *providerSource) callee(f *sourceFile, x *ast.CallExpr) *sourceFunc {
+	switch fun := x.Fun.(type) {
+	case *ast.Ident:
+		return s.packages[f.dir].funcs[fun.Name]
+	case *ast.SelectorExpr:
+		if alias, ok := fun.X.(*ast.Ident); ok {
+			if p := s.imported(f, alias.Name); p != nil {
+				return p.funcs[fun.Sel.Name]
+			}
+		}
+	}
+	return nil
+}
+
+func (a *ArgumentFacts) add(name string, f sourceField) {
+	if f.fact == replacesResource {
+		a.Replace = append(a.Replace, name)
+	}
+	if f.value != unknownDefault {
+		a.Defaults[name] = f.value
+	}
+}
+
+// commonFields keeps what two candidates agree on.
+func commonFields(a, b map[string]sourceField) map[string]sourceField {
+	out := map[string]sourceField{}
+	for path, x := range a {
+		y, ok := b[path]
+		if !ok {
+			continue
+		}
+		if x.fact != y.fact {
+			x.fact = undecided
+		}
+		if x.value != y.value {
+			x.value = unknownDefault
+		}
+		x.nested = nil
+		out[path] = x
+	}
+	return out
 }

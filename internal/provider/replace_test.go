@@ -50,8 +50,16 @@ func queue() *schema.Resource {
 		"kind": {Type: schema.TypeString, Optional: true, ForceNew: forced},
 		"rule": {Type: schema.TypeList, Optional: true, Elem: &schema.Resource{Schema: map[string]*schema.Schema{
 			"delay": {Type: schema.TypeInt, Optional: true, ForceNew: true},
+			"limit": {Type: schema.TypeInt, Optional: true, Default: 3},
+			"target": targets(),
 		}}},
 	}}
+}
+func targets() *schema.Schema {
+	return &schema.Schema{Type: schema.TypeList, Optional: true, Elem: target()}
+}
+func target() *schema.Resource {
+	return &schema.Resource{Schema: map[string]*schema.Schema{"arn": helper.Location()}}
 }
 var _ = []string{"x_queue"}`,
 		"service/queue_policy.go": `package service
@@ -71,6 +79,13 @@ func (r *topic) Schema() {
 		"size": schema.Int64Attribute{Optional: true, Computed: true, Default: int64default.StaticInt64(-5)},
 	}}
 }`,
+		"other/derived.go": `package other
+var _ = "x_derived"
+func derived() map[string]*schema.Schema {
+	s := map[string]*schema.Schema{"name": {Type: schema.TypeString, Required: true, ForceNew: true}, "size": {Type: schema.TypeInt, Optional: true, Default: 1}}
+	for _, f := range s { f.Default = nil }
+	return s
+}`,
 		"service/queue_data_source.go": "package service\nvar d = map[string]*schema.Schema{\"name\": {Type: 1, Required: true}}\nvar _ = \"x_queue\"\n",
 		"service/broken.go":            "package service\nfunc {",
 	}
@@ -78,14 +93,16 @@ func (r *topic) Schema() {
 		"x_queue":        {"name", "location", "tags", "delay", "kind", "rule"},
 		"x_queue_policy": {"name", "policy"},
 		"x_topic":        {"name", "mode", "size"},
+		"x_derived":      {"name", "size"},
 		"x_unknown":      {"name"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]ArgumentFacts{
-		"x_queue":        {[]string{"location", "name"}, map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": ""}},
+		"x_queue":        {[]string{"location", "name", "rule.delay", "rule.target.arn"}, map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": "", "rule.limit": "3"}},
 		"x_queue_policy": {nil, map[string]string{"name": "", "policy": ""}},
+		"x_derived":      {[]string{"name"}, map[string]string{}},
 		"x_topic":        {[]string{"name"}, map[string]string{"name": "", "mode": "", "size": "-5"}},
 	}
 	if !reflect.DeepEqual(got, want) {
