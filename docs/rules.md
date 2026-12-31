@@ -209,6 +209,23 @@ Output existence and value precision are independent. For unknown input objects,
 
 **TFCK_VERSION** reports requirements that `terraform init` cannot satisfy, across the root and every module that tfck can read. With a `.terraform.lock.hcl`, each `required_providers` constraint must allow the locked version. Without a locked version, the constraints of all modules must have a version in common; whether that version was ever published is not checked. Prereleases are left to Terraform.
 
+## Comparison with a base revision
+
+`tfck diagnose DIR --base REV` also compares the root with its merge base with REV. The old configuration comes from Git; no state is read, so tfck cannot know whether an object exists, and every finding is a warning.
+
+- **TFCK_UNMOVED** reports a resource or module call that is gone while a new one looks like the same object: the same type and name in another module, or a similar body in the same module. Without a `moved` block the plan destroys and creates it. It also reports a change to or from `for_each`, which changes every instance key. Terraform itself moves a single instance to index 0. A plain removal is not reported.
+- **TFCK_INTERFACE** applies to modules without a backend or provider configuration, since those have callers elsewhere. It reports removed inputs and outputs, new or newly required inputs without a default, and input types that no longer accept a value of the old type. Callers in the same repository are checked directly: `tfck affected` lists their roots.
+
+Installed modules are not compared, because the base revision has no installation.
+
+## Checks between roots
+
+`tfck repository DIR` reads every root module below a directory.
+
+- **TFCK_BACKEND** warns when two roots select the same state object, and reports a read of a `terraform_remote_state` output that the producing root does not declare. Roots are matched by literal backend settings for `s3`, `gcs`, `azurerm`, `http`, `consul`, `cos`, `oss` and `kubernetes`. Settings passed with `-backend-config` cannot be seen, and a partial configuration is not matched.
+
+**TFCK_LOCK**, part of `diagnose`, warns about a locked provider with a single `h1:` hash and no `zh:` hashes. Only one platform can install it.
+
 ## Installed modules
 
 After `tfck init` or `terraform init`, tfck reads registry and Git modules through `modules.json` in `.terraform/tfck/modules` or `.terraform/modules`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.

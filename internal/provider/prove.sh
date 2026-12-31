@@ -50,6 +50,7 @@ extract ../analysis/case_policy.go 5 caseFinding
 extract ../analysis/rules_policy.go 4 applyLevel
 extract ../analysis/bounds_policy.go 11 addLengths eitherBounds distinctLower meetBounds
 extract ../../cmd/tfck/affected_policy.go 4 spreadAffected
+extract ../analysis/compare_policy.go 1 expansionLosesInstances
 extract ../fix/edit_policy.go 10 overlaps changesConflict keepGap
 extract ../lsp/text_policy.go 10 clampByteRange consumeColumn
 extract ../../cmd/tfck/exit_policy.go 4 reportExit
@@ -57,6 +58,7 @@ verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra ca
 verify default_policy.gobra refine_policy.gobra expansion_policy.gobra finding_policy.gobra case_policy.gobra rules_policy.gobra
 verify bounds_policy.gobra
 verify affected_policy.gobra
+verify compare_policy.gobra
 verify edit_policy.gobra
 verify text_policy.gobra
 verify exit_policy.gobra

@@ -47,6 +47,7 @@ Usage
   tfck init [DIR]                  Install modules and providers without reading state, then cache schemas
   tfck schema [DIR]                Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV   List root modules that changes since REV can affect
+  tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
   tfck lsp [options]               Start the language server on stdio
   tfck version                     Print the version
 
@@ -61,6 +62,7 @@ Options
   --catalog FILE                 Reviewed constraint catalog
   --provider-validation rpc      Run trusted providers with process permissions
   --provider-bin [ADDRESS=]FILE  Use an explicit executable instead of discovery (repeatable)
+  --base REV                     Also report renames without moved blocks and changes that break callers
   --require-complete             Exit 3 on deferred checks
   --fail-on error|warning        Select the blocking severity
   --suppress FILE                Apply reviewed diagnostic IDs
@@ -95,6 +97,8 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return 0
 	case "affected":
 		return affected(args[1:], out, errOut)
+	case "repository":
+		return repository(args[1:], out, errOut)
 	case "schema", "init":
 		if len(args) > 2 || len(args) == 2 && (args[1] == "" || strings.HasPrefix(args[1], "-")) {
 			return fail(usage)
@@ -121,6 +125,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	offline := fs.Bool("offline", false, "forbid provider execution")
 	suppress := fs.String("suppress", "", "reviewed diagnostic waivers")
 	failOn := fs.String("fail-on", "error", "failure threshold")
+	base := fs.String("base", "", "base revision to compare with")
 	complete := fs.Bool("require-complete", false, "fail on incomplete checks")
 	var write, unsafe bool
 	if command == "fix" {
@@ -138,6 +143,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	if command == "lsp" && target != "" {
 		return fail("LSP uses document URIs to select modules")
+	}
+	if *base != "" && command != "diagnose" && command != "check" {
+		return fail("--base applies to diagnose")
 	}
 	if *failOn != "warning" && *failOn != "error" {
 		return fail(usage)
@@ -265,6 +273,14 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		opt.Query = target
 	case "diagnose", "check":
 		opt.Cases = true
+		if *base != "" {
+			dir, cleanup, err := baseRoot(ctx, *root, *base)
+			defer cleanup()
+			if err != nil {
+				return fail(err.Error())
+			}
+			opt.Base = dir
+		}
 	case "debug":
 	default:
 		return fail(usage)
@@ -284,30 +300,40 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		err = enc.Encode(map[string]any{"schema_version": r.Version, "nodes": r.Nodes, "query": r.Answer, "report": r})
 	case command == "type":
 		err = enc.Encode(r.Answer)
-	case *format == "json":
-		err = enc.Encode(r)
-	case *format == "github":
-		if err = githubAnnotations(out, *root, r); err == nil {
-			_, err = fmt.Fprintf(out, "%s: %d errors, %d deferred, %d suppressed\n", filepath.ToSlash(*root), r.Errors, r.Deferred, len(r.Suppressed))
-		}
-	case *format == "sarif":
-		err = enc.Encode(sarif(r))
 	default:
-		for _, d := range r.Diagnostics {
-			if _, err := fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message); err != nil {
-				return 2
-			}
-			for _, extra := range detailLines(d) {
-				if _, err := fmt.Fprintln(out, " ", extra); err != nil {
-					return 2
-				}
-			}
-		}
-		_, err = fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
+		err = printReport(out, *format, *root, r)
 	}
 	failOnWarning := *failOn == "warning"
 	warnings := failOnWarning && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" })
 	return reportExit(err != nil, r.Errors > 0, warnings, failOnWarning, r.Deferred > 0, *complete)
+}
+
+func printReport(out io.Writer, format, root string, r analysis.Report) error {
+	enc := json.NewEncoder(out)
+	switch format {
+	case "json":
+		return enc.Encode(r)
+	case "sarif":
+		return enc.Encode(sarif(r))
+	case "github":
+		if err := githubAnnotations(out, root, r); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(out, "%s: %d errors, %d deferred, %d suppressed\n", filepath.ToSlash(root), r.Errors, r.Deferred, len(r.Suppressed))
+		return err
+	}
+	for _, d := range r.Diagnostics {
+		if _, err := fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message); err != nil {
+			return err
+		}
+		for _, extra := range detailLines(d) {
+			if _, err := fmt.Fprintln(out, " ", extra); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
+	return err
 }
 
 type obj = map[string]any

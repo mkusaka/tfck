@@ -18,6 +18,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
+	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -102,12 +103,7 @@ func affectedRoots(ctx context.Context, top, base string) ([]string, error) {
 		file := filepath.Join(repo[0], filepath.FromSlash(name))
 		markDirty(dirs, dirty, repo[0], file)
 	}
-	called := map[string]bool{}
-	for dir, d := range dirs {
-		for _, target := range d.calls {
-			called[target] = called[target] || target != dir
-		}
-	}
+	called := calledDirs(dirs)
 	affected := affectedDirs(dirs, dirty)
 	var roots []string
 	for dir := range dirs {
@@ -117,6 +113,61 @@ func affectedRoots(ctx context.Context, top, base string) ([]string, error) {
 	}
 	slices.Sort(roots)
 	return roots, nil
+}
+
+func calledDirs(dirs map[string]*configDir) map[string]bool {
+	called := map[string]bool{}
+	for dir, d := range dirs {
+		for _, target := range d.calls {
+			called[target] = called[target] || target != dir
+		}
+	}
+	return called
+}
+
+// repository checks the roots below a directory against each other.
+func repository(args []string, out, errOut io.Writer) int {
+	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
+	dir := "."
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		dir, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet("repository", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	format := fs.String("format", "text", "output format")
+	failOn := fs.String("fail-on", "error", "failure threshold")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || !slices.Contains([]string{"text", "json", "sarif", "github"}, *format) || *failOn != "error" && *failOn != "warning" {
+		return fail("Usage: tfck repository [DIR] [--format text|json|sarif|github] [--fail-on error|warning]")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	top, err := filepath.Abs(dir)
+	if err != nil {
+		return fail(err.Error())
+	}
+	dirs, err := configDirs(top)
+	if err != nil {
+		return fail("Cannot read the configuration files")
+	}
+	called := calledDirs(dirs)
+	var roots []string
+	for path := range dirs {
+		if rel, err := filepath.Rel(top, path); err == nil && filepath.IsLocal(rel) && !called[path] {
+			roots = append(roots, filepath.ToSlash(rel))
+		}
+	}
+	slices.Sort(roots)
+	r, err := analysis.CheckRepository(ctx, top, roots)
+	if err != nil {
+		return fail("Analysis unavailable. Check input files.")
+	}
+	if err := printReport(out, *format, dir, r); err != nil {
+		return 2
+	}
+	if r.Errors > 0 || *failOn == "warning" && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" }) {
+		return 1
+	}
+	return 0
 }
 
 func markDirty(dirs map[string]*configDir, dirty map[string]bool, repo, file string) {

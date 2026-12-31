@@ -247,6 +247,7 @@ func (m *module) checkAssumptions() {
 	}
 	opt := m.Options
 	opt.Cases, opt.Trace, opt.FixSources, opt.Rules, opt.Query = false, false, false, nil, ""
+	opt.Base = ""
 	results := make([][]Diagnostic, len(cases))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))

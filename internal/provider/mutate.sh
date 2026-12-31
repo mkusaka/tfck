@@ -76,6 +76,8 @@ mutate bounds_policy BoundsOperations \
     's/bLower < lower/bLower > lower/' 's/bUpper > upper/bUpper < upper/' 's/bLower > lower/bLower < lower/' 's/if lower > upper/if lower < upper/'
 mutate bounds_policy DistinctLower \
     's/lower > 0/lower > 1/' 's/result = 1/result = 0/'
+mutate compare_policy ExpansionLosesInstances \
+    's/from != to/from == to/' 's/from == "for_each" || to/from == "for_each" \&\& to/'
 mutate case_policy CaseFinding \
     's/if !supplied \&\& inputError/if inputError/' 's/if !supplied \&\& inputError/if !supplied/' \
     's/(supplied || !condition)/!condition/' 's/(supplied || !condition) \&\& //' 's/ \&\& definite//' 's/ \&\& !known, false/, false/'

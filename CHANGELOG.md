@@ -19,6 +19,8 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Accept the long form `resource.TYPE.NAME`, and evaluate `lookup` on objects as Terraform does: a default can have any type, and only the selected value passes on its sensitive mark.
 - Diagnose large modules three to five times faster by sharing syntax between cases and skipping declarations that a case cannot affect.
 - Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
+- Compare with a base revision (`diagnose --base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.
+- Check roots against each other with `tfck repository`: shared state and missing remote state outputs. Warn about lockfiles for a single platform.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

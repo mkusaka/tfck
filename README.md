@@ -43,6 +43,7 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `catalog MANIFEST...` | Merge reviewed provider manifests, including version and digest |
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
 | `affected [DIR] --base REV` | List the root modules that changes can affect |
+| `repository [DIR]` | Check root modules against each other: shared state and remote state outputs |
 | `lsp` | Start the language server over standard input/output |
 
 Symbolic mode is the default. It keeps variables unknown even with defaults, tries permitted values and each `.tfvars` file in the root as separate [cases](docs/rules.md#cases), and ignores `TF_VAR_*`, so CI results do not depend on those environment variables. Concrete mode reads defaults, `TF_VAR_name`, `terraform.tfvars`, `terraform.tfvars.json`, auto variable files in filename order, then explicit variable files in argument order (later sources win). An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions. See [input rules](docs/rules.md#input-recovery-and-provider-selection) for parsing and privacy.
@@ -59,7 +60,7 @@ An explicit `--schema FILE` snapshot from `terraform providers schema -json` tak
 
 ## Pull requests
 
-`tfck affected DIR --base REV` lists the root modules below a directory that the changes since a revision can affect: their own files, the local modules they call, directly or not, and files next to or named in that configuration. A root module is a directory that no other directory calls. The action checks exactly those and annotates the pull request:
+`tfck affected DIR --base REV` lists the root modules below a directory that the changes since a revision can affect: their own files, the local modules they call, directly or not, and files next to or named in that configuration. A root module is a directory that no other directory calls. `tfck diagnose ROOT --base REV` also reports [renames without `moved` blocks and changes that break callers](docs/rules.md#comparison-with-a-base-revision). The action checks the affected roots this way, runs `tfck repository`, and annotates the pull request:
 
 ```yaml
 on: pull_request
