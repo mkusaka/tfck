@@ -239,6 +239,10 @@ Output existence and value precision are independent. For unknown input objects,
 
 Installed modules are not compared, because the base revision has no installation.
 
+- **TFCK_REPLACE** warns about a changed argument that the provider can only apply by destroying the object and creating another, such as the name of a database. It compares known values, and templates that differ only in their literal parts. Arguments under `ignore_changes`, new arguments and values that depend on inputs are skipped, as are arguments inside nested blocks.
+
+A provider reports such arguments only while planning, not in its schema. `tfck init DIR --provider-source` therefore downloads the source of each locked provider of the public registry from GitHub, at the locked version, and records the arguments declared with `ForceNew: true` or `RequiresReplace()`. It parses the source and does not build or run it. Without this step the check does not run. Replacements that depend on values, or that the source declares in a form tfck does not recognize, are not reported.
+
 ## Checks between roots
 
 `tfck repository DIR` reads every root module below a directory.

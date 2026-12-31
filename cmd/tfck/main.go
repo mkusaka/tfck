@@ -49,7 +49,9 @@ Usage
   tfck explain EXPR [options]      Include dependencies and diagnostics
   tfck constraints TYPE.FIELD --catalog FILE
   tfck catalog MANIFEST...
-  tfck init [DIR]                  Install modules and providers without reading state, then cache schemas
+  tfck init [DIR] [--provider-source]
+                                   Install modules and providers without reading state, then cache schemas.
+                                   The flag also downloads provider sources to learn which changes replace a resource
   tfck schema [DIR]                Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV   List root modules that changes since REV can affect
   tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
@@ -95,6 +97,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		return 0
 	}
 	command := args[0]
+	providerSource := false
 	switch command {
 	case "version", "--version":
 		if _, err := fmt.Fprintln(out, "tfck", version); err != nil {
@@ -113,6 +116,9 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	case "repository":
 		return repository(args[1:], out, errOut)
 	case "schema", "init":
+		if i := slices.Index(args, "--provider-source"); command == "init" && i > 0 {
+			args, providerSource = slices.Delete(slices.Clone(args), i, i+1), true
+		}
 		if len(args) > 2 || len(args) == 2 && (args[1] == "" || strings.HasPrefix(args[1], "-")) {
 			return fail(usage)
 		}
@@ -205,6 +211,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 						return fail("Cannot print cached providers")
 					}
 				}
+				if providerSource {
+					if err := provider.ReadProviderSources(ctx, *root, errOut); err != nil {
+						return fail(provider.DiscoveryMessage(err))
+					}
+				}
 				if len(warnings) > 0 {
 					return 2
 				}
@@ -295,6 +306,7 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 				return fail(err.Error())
 			}
 			opt.Base = dir
+			opt.Replacing = provider.Replacements(ctx, *root)
 		}
 	case "debug":
 	default:
