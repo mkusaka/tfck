@@ -11,6 +11,15 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 - **TFCK_CONDITION** stays deferred when a condition cannot be decided. For a validation using only boolean operators, literals and its own symbolic boolean input, tfck checks both booleans (and null if allowed). It decides the validation only if every case evaluates to the same boolean. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
 - A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
 
+## Terraform language checks
+
+- **TFCK_ARGUMENT**, **TFCK_BLOCK** and **TFCK_REQUIRED** check names and required items in language blocks, including conditions and provider requirements. Module inputs are checked against a loaded child; backend, cloud and provider-specific bodies are not treated as fixed argument lists. Reserved provider meta-arguments are errors. **TFCK_META** covers invalid forms such as nonconstant lifecycle flags and nonstatic dependency lists. tfck does not check `required_version` or resolve expressions used to install modules.
+- **TFCK_SENSITIVE** reports a root output that returns a sensitive value, including a marked member of a collection, without `sensitive = true`. Child outputs pass sensitivity to their callers. `nonsensitive()` clears sensitivity on its argument, not on separately marked members.
+- **TFCK_EPHEMERAL** reports ephemeral root outputs, child outputs and inputs missing `ephemeral = true`, and ephemeral `count` values or `for_each` keys. An ephemeral map value need not affect the keys. Managed and data arguments can receive ephemeral values only at schema-declared write-only attributes; without a schema this check is skipped. `terraform_data` uses its built-in schema. Provider, provisioner, connection and ephemeral resource arguments, locals and lifecycle conditions can accept ephemeral values. For a known-empty expansion tfck checks top-level argument lifetimes without running provider validation; it does not evaluate native nested block values.
+- **TFCK_LIFECYCLE_PATH** checks `ignore_changes` traversal syntax and paths against a known schema. `all`, constant indices and map keys are supported. For `replace_triggered_by`, tfck also checks attribute paths on referenced resources when their schemas are known. Terraform can leave those paths unchecked until plan.
+
+`TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison.
+
 ## Dynamic blocks
 
 When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. It preserves element types through supported comprehensions, conditionals and collection functions. Expression and schema errors inside the representative have possible certainty. `TFCK_DYNAMIC` remains deferred if no single element type is known.
@@ -27,6 +36,14 @@ A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
+## Inline suppressions
+
+Use `# tfck:ignore CODE[,CODE...] reason` in a native `.tf` or `.tfvars` file. `//` and single-line `/* ... */` comments also work. List at least one public `TFCK_*` or `TFCK-V*` code; wildcards are not supported and the reason is optional. A trailing comment matches findings that start on its line. A comment on its own line matches the next line that is not blank or a comment. Before a block, it covers only findings anchored at the header. Text inside strings, heredocs or JSON is not a comment.
+
+Suppressed findings do not block `diagnose`, appear in editor diagnostics or get repaired by `fix`. The editor can add an ignore for a warning as a quick fix. Text counts suppressions, JSON lists their diagnostic IDs under `suppressed`, and SARIF retains inline-suppressed results with `suppressions[].kind` set to `inSource`. Reasons are not copied into diagnostic reports. Syntax errors, `TFCK_EVAL` and other deferred findings remain visible.
+
+`TFCK_IGNORE` warns when a comment is malformed, names an unknown code or suppresses nothing. An otherwise valid comment does not warn when tfck cannot tell whether it is stale, for example when an input is unknown, an instance was skipped, a provider check did not run, or the current mode or profile disables that check.
+
 ## Automatic fixes
 
 `tfck fix` previews verified edits in native `.tf` files in the root and its local modules. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
@@ -35,6 +52,7 @@ Unsupported object attributes name the requested attribute and list up to eight 
 | --- | --- | --- |
 | `TFCK_EXPRESSION`, `TFCK_REFERENCE` | Safe | Misspelled object attribute or declaration reference; only one identifier is replaced |
 | `TFCK-V001` | Safe | Unsupported provider argument at its name in native HCL, including in static or dynamic nested blocks, not a block type |
+| `TFCK_ARGUMENT`, `TFCK_BLOCK` | Safe | Close language argument or block name when the range identifies that name in native HCL |
 | `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
 | `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
 | `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |
@@ -48,7 +66,7 @@ Unsupported object attributes name the requested attribute and list up to eight 
 
 These guards leave out cases such as `tolist(var.items)` (element marks can move to the whole list) and `lookup` with a marked fallback. Rewrites preserve grouping and do not delete comments. There are no automatic repairs for range mismatches, default/nullable combinations, or other decisions about intent.
 
-The command reanalyzes candidate edits together in memory. If the only remaining problems are newly revealed errors with safe name repairs, it tries those repairs in the same batch, including across local modules. It accepts the batch only once each targeted finding is gone and no new error remains compared with the original analysis. Conflicts and unverified edits are skipped. Each skipped edit is reported once, with the code and location in the attempted text if it would reveal an error. Analysis is bounded, so review skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
+The command reanalyzes candidate edits together in memory. If the only remaining problems are newly revealed errors with safe name repairs, it tries those repairs in the same batch, including across local modules. It accepts the batch only once each targeted finding is gone and no new error, including one covered by an inline suppression, remains compared with the original analysis. Conflicts and unverified edits are skipped. Each skipped edit is reported once, with the code and location in the attempted text if it would reveal an error. Analysis is bounded, so review skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
 
 ## Comparing input validation with provider constraints
 
@@ -128,6 +146,12 @@ The module regression tests exercise omitted arguments, explicit null, empty obj
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
 
+## Installed modules
+
+After `terraform init`, tfck reads registry and Git modules through `.terraform/modules/modules.json`. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
+
+An explicit null for an optional computed argument means the same as omitting it: the result is unknown until apply, not null.
+
 ## Runtime-owned values
 
 Native calls to functions from an explicitly required provider produce unknown results and defer validation, including inside `try` and `can`. Within a `check`, a scoped data source resolves to an unknown value only in that check. Provisioner and connection blocks are not provider arguments; tfck checks declaration references in them and defers the remaining validation.
@@ -138,8 +162,11 @@ A configured nested block may not contain its computed output fields yet. When t
 
 ## Input recovery and provider selection
 
+- Concrete mode reads `TF_VAR_name` for declared root variables only, matching the name and prefix exactly. All variable files take precedence. Symbolic mode ignores `TF_VAR_*`, including when the editor previews input files without concrete mode selected.
+- As in Terraform 1.15, untyped variables and primitive types read the text literally, including empty strings. `number` and `bool` then convert the literal string. Explicit `any` and collection or structural types parse a constant HCL expression; an empty value is not an expression. Undeclared names are ignored. Invalid inputs report an error at the variable header and name the environment variable, not its value.
+- A selected environment input does not mark the value sensitive or change how expressions and instance keys evaluate. To avoid disclosing values through computed keys or provider text, tfck conservatively withholds value-derived details and trace shapes across that analysis, including for unrelated resources. Source names and diagnostic codes remain visible.
 - A failed single-input validation points to the actual assignment and links the condition. A condition using other inputs stays at the condition.
 - If a configured input disappears while editing, the editor emits `TFCK_INPUT_UNAVAILABLE` and preserves symbolic findings. The CLI returns exit 2 for a missing explicit input.
 - A resource, data source, or ephemeral resource uses the local name and optional alias from `provider`, or the name before the first underscore in its type. Each module maps local names through `required_providers` (otherwise `hashicorp/NAME`), and a module call can remap configurations with `providers`. Terraform's built-in provider is `terraform.io/builtin/terraform`.
-- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
+- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. The message explains how to fill the schema cache or pass a snapshot. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.

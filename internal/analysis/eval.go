@@ -145,6 +145,9 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			m.add("TFCK_EVAL", "deferred", "Expression evaluation unavailable", e.Range())
 			result = cty.DynamicVal
 		}
+		if len(m.ignores) > 0 && len(m.ignores[e.Range().Filename]) > 0 && !result.IsWhollyKnown() {
+			m.incompleteIgnoreRange(e.Range())
+		}
 	}()
 	if literal, ok := e.(*hclsyntax.LiteralValueExpr); ok {
 		return literal.Val
@@ -218,6 +221,18 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	}
 	return m.collectionValue(e, ctx, v, vars, 0, true)
 }
+func (m *module) valueForMarks(e hcl.Expression, vars bindings) (value cty.Value) {
+	defer func() {
+		if recover() != nil {
+			value = cty.DynamicVal
+		}
+	}()
+	if v, ds := e.Value(m.context(e, vars)); !ds.HasErrors() {
+		return v
+	}
+	return cty.DynamicVal
+}
+
 func (m *module) checkObjectKeys(e hcl.Expression, ctx *hcl.EvalContext) {
 	e = unparen(e)
 	if tuple, ok := e.(*hclsyntax.TupleConsExpr); ok {
@@ -278,14 +293,24 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	nullable := flag("nullable", true)
 	sensitive, ephemeral := flag("sensitive", false), flag("ephemeral", false)
+	if m.constant(attrs["const"], cty.Bool, false) == cty.True && (sensitive || ephemeral) {
+		m.add("TFCK_META", "error", "A const variable cannot be sensitive or ephemeral", attrs["const"].Expr.Range())
+	}
 	d.defaults = defs
 	d.exact = typ.WithoutOptionalAttributesDeep()
 	d.nonNull = !nullable
-	coerce := func(in input) cty.Value {
+	coerce := func(in input, env string) cty.Value {
 		v := in.v
+		if !ephemeral && v.HasMarkDeep("ephemeral") {
+			m.add("TFCK_EPHEMERAL", "error", "An input receiving an ephemeral value requires ephemeral = true", in.r)
+		}
 		if v.IsNull() && !nullable {
-			m.add("TFCK_NULL", "error", "Variable cannot be null", in.r)
-			return cty.UnknownVal(typ)
+			msg := "Variable cannot be null"
+			if env != "" {
+				msg = env + " cannot be null"
+			}
+			m.add("TFCK_NULL", "error", msg, in.r)
+			return cty.UnknownVal(typ).WithSameMarks(v)
 		}
 		m.checkLiteralExtras(in.expr, typ)
 		if defs != nil && !v.IsNull() {
@@ -294,14 +319,19 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		}
 		out, err := convert.Convert(v, typ)
 		if err != nil {
+			if env != "" {
+				m.add("TFCK_TYPE", "error", env+" does not match type constraint", in.r)
+				return cty.UnknownVal(typ)
+			}
 			details := provider.Details{Expected: provider.TypeName(typ)}
 			if !sensitive && !ephemeral {
 				details.Actual = diagnosticType(in.v)
 			}
 			m.addDetails(details, "TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
-			return cty.UnknownVal(typ)
+			_, marks := v.UnmarkDeep()
+			return cty.UnknownVal(typ).WithMarks(marks)
 		}
-		if !v.IsNull() {
+		if !v.IsNull() && env == "" {
 			m.warnCoercion(in.expr, in.r, v.Type(), out.Type())
 		}
 		return builtin.NormalizeSetLengths(out)
@@ -313,12 +343,22 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		m.checkObjectKeys(def.Expr, nil)
 		val, ds := def.Expr.Value(nil)
 		m.diags(ds)
-		fallback = coerce(input{val, def.Expr.Range(), def.Expr})
+		fallback = coerce(input{val, def.Expr.Range(), def.Expr}, "")
 		if !nullable && !val.IsNull() && !ds.HasErrors() && fallback.IsKnown() {
 			m.add("TFCK_DEFAULT_NON_NULL", "warning", "This non-nullable input has a default. Omission and explicit null both select it. Remove the default if callers must supply a value.", def.Expr.Range(), attrs["nullable"].Range)
 		}
 	}
-	in, ok := m.argument(b.Labels[0])
+	name := b.Labels[0]
+	in, ok := m.argument(name)
+	env := ""
+	if raw, fromEnv := m.environment[name]; m.parent == nil && fromEnv {
+		env = envPrefix + name
+		// Terraform 1.15 reads untyped and primitive inputs literally;
+		// explicit any and collection/structural constraints read HCL.
+		in = input{v: m.environmentValue(env, raw, attrs["type"] == nil || typ.IsPrimitiveType(), typ, b.DefRange), r: b.DefRange}
+		m.inputs[name] = in
+		ok = true
+	}
 	if ok && in.v.IsNull() && def != nil && !fallback.IsNull() && fallback.IsKnown() {
 		if nullable {
 			m.add("TFCK_OVERRIDE_DEFAULT", "warning", "Explicit null overrides the declared default", in.r, def.Expr.Range())
@@ -337,7 +377,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 			v = fallback
 		case ok:
 			d.origin = "assignment"
-			v = coerce(in)
+			v = coerce(in, env)
 		default:
 			d.origin = "missing"
 			m.add("TFCK_REQUIRED", "error", "Missing required input", b.DefRange)
@@ -362,15 +402,71 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	return d.val
 }
+func (m *module) outputValue(b *hcl.Block, d *decl) cty.Value {
+	a := attributes(b.Body)
+	m.dependsOn(a)
+	sensitive := m.constant(a["sensitive"], cty.Bool, false) == cty.True
+	ephemeral := m.constant(a["ephemeral"], cty.Bool, false) == cty.True
+	if m.parent == nil && ephemeral {
+		m.add("TFCK_EPHEMERAL", "error", "Root outputs cannot be declared ephemeral", a["ephemeral"].Expr.Range())
+	}
+	var typ cty.Type
+	var defaults *typeexpr.Defaults
+	if x := a["type"]; x != nil {
+		var ds hcl.Diagnostics
+		typ, defaults, ds = typeexpr.TypeConstraintWithDefaults(x.Expr)
+		m.diags(ds)
+	}
+	v := cty.DynamicVal
+	if x := a["value"]; x != nil {
+		v = m.eval(x.Expr, nil)
+		d.exact = m.exactType(x.Expr, nil, 0)
+		if typ != cty.NilType && typ != cty.DynamicPseudoType {
+			if defaults != nil {
+				v = defaults.Apply(v)
+			}
+			if converted, err := convert.Convert(v, typ); err == nil {
+				v = converted
+			} else {
+				m.addDetails(provider.Details{Expected: provider.TypeName(typ)}, "TFCK_TYPE", "error", "Output does not match its type constraint", x.Expr.Range())
+				_, marks := v.UnmarkDeep()
+				v = cty.UnknownVal(typ.WithoutOptionalAttributesDeep()).WithMarks(marks)
+			}
+			d.exact = typ.WithoutOptionalAttributesDeep()
+		}
+		if !ephemeral && v.HasMarkDeep("ephemeral") {
+			message := "An output with an ephemeral value requires ephemeral = true"
+			if m.parent == nil {
+				message = "Root outputs cannot return ephemeral values"
+			}
+			m.add("TFCK_EPHEMERAL", "error", message, x.Expr.Range())
+		}
+		if m.parent == nil && !sensitive && v.HasMarkDeep("sensitive") {
+			m.add("TFCK_SENSITIVE", "error", "A root output with a sensitive value requires sensitive = true", x.Expr.Range())
+		}
+	}
+	if sensitive {
+		v = v.Mark("sensitive")
+	}
+	if ephemeral {
+		v = v.Mark("ephemeral")
+	}
+	m.conditions(b.Body, "precondition", nil)
+	return v
+}
+
 func (m *module) conditions(body hcl.Body, name string, vars bindings) {
 	m.checkConditions(body, name, vars, "")
 }
 func (m *module) checkConditions(body hcl.Body, name string, vars bindings, variable string) {
 	for _, b := range blocks(body, name) {
-		a := attributes(b.Body)["condition"]
-		if a == nil {
-			m.add("TFCK_REQUIRED", "error", "Missing condition", b.DefRange)
-			continue
+		attrs := attributes(b.Body)
+		if msg := attrs["error_message"]; msg != nil {
+			m.checkReferenceExpr(msg.Expr, vars)
+		}
+		a := attrs["condition"]
+		if a == nil || len(a.Expr.Variables()) == 0 {
+			continue // Condition syntax was checked before evaluation.
 		}
 		before := m.report.Errors
 		v, _ := m.eval(a.Expr, vars).Unmark()

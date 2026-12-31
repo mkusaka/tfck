@@ -33,7 +33,7 @@ func (m *module) readProviderRequirements(body hcl.Body) {
 }
 
 func providerRef(expr hcl.Expression) string {
-	tr, ds := hcl.AbsTraversalForExpr(expr)
+	tr, ds := staticTraversal(expr)
 	if ds.HasErrors() {
 		return ""
 	}
@@ -113,7 +113,7 @@ func (m *module) bindPlainProviders() error {
 				addresses[mod.resourceProvider(b.Labels[0], attributes(b.Body)["provider"])] = true
 			case "module":
 				remaining--
-				if child := mod.loadChild(b, attributes(b.Body), nil); child != nil {
+				if child := mod.loadChild(b, mod.moduleAttributes(b), nil); child != nil {
 					visit(child)
 				}
 			}

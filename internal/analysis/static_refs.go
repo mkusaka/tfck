@@ -15,7 +15,7 @@ import (
 func (m *module) checkStaticReferences(attrs hcl.Attributes, scope bindings) {
 	for _, name := range sorted(attrs) {
 		switch name {
-		case "count", "for_each", "provider", "providers", "source", "version":
+		case "count", "for_each", "provider", "providers", "source", "version", "lifecycle":
 			continue
 		}
 		m.checkReferenceExpr(attrs[name].Expr, scope)
@@ -112,6 +112,7 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 			// ignore_changes paths are relative to the resource, not declarations.
 			attrs := attributes(block.Body)
 			delete(attrs, "ignore_changes")
+			delete(attrs, "replace_triggered_by") // Checked against the declaration schema, not its value.
 			m.checkStaticReferences(attrs, scope)
 			m.checkNestedReferences(block.Body, scope)
 			continue
