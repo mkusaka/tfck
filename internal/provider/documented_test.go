@@ -42,15 +42,12 @@ func TestDocumentedConstraint(t *testing.T) {
 	}
 }
 
-func FuzzDocumentedConstraint(f *testing.F) {
-	f.Add("between 1 and 2.")
-	f.Add(`Possible values: ["A", "B"]`)
-	f.Fuzz(func(t *testing.T, text string) {
-		if c := documentedConstraint(cty.Number, text); c != nil && c.Min >= c.Max {
-			t.Fatal("empty range", c)
-		}
-		if c := documentedConstraint(cty.String, text); c != nil && len(c.Values) == 0 {
-			t.Fatal("empty list")
-		}
-	})
+// checkDocumentedText is part of FuzzConstraint.
+func checkDocumentedText(t *testing.T, text string) {
+	if c := documentedConstraint(cty.Number, text); c != nil && c.Min >= c.Max {
+		t.Fatal("empty range", c)
+	}
+	if c := documentedConstraint(cty.String, text); c != nil && len(c.Values) == 0 {
+		t.Fatal("empty list")
+	}
 }

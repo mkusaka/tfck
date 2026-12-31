@@ -234,8 +234,11 @@ func FuzzConstraint(f *testing.F) {
 	f.Add("901")
 	f.Add("1.1")
 	f.Add("abc")
+	f.Add("between 1 and 2.")
+	f.Add(`Possible values: ["A", "B"]`)
 	fuzzSchemaCache := seedSchemaCacheFuzz(f)
 	f.Fuzz(func(t *testing.T, s string) {
+		checkDocumentedText(t, s)
 		fuzzSchemaCache(s)
 		ds := r.Validate(t.Context(), "aws_sqs_queue", map[string]cty.Value{"delay_seconds": cty.StringVal(s)})
 		if len(ds) > 1 {
