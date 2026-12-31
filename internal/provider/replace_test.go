@@ -95,13 +95,13 @@ func derived() map[string]*schema.Schema {
 		"service/queue_data_source.go": "package service\nvar d = map[string]*schema.Schema{\"name\": {Type: 1, Required: true}}\nvar _ = \"x_queue\"\n",
 		"service/broken.go":            "package service\nfunc {",
 	}
-	got, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{
+	got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{
 		"x_queue":        {"name", "location", "tags", "delay", "kind", "rule"},
 		"x_queue_policy": {"name", "policy"},
 		"x_topic":        {"name", "mode", "size"},
 		"x_derived":      {"name", "size"},
 		"x_unknown":      {"name"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func derived() map[string]*schema.Schema {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if _, err := sourceArguments(t.Context(), bytes.NewReader([]byte("not an archive")), nil); err == nil {
+	if _, _, err := sourceArguments(t.Context(), bytes.NewReader([]byte("not an archive")), nil, nil); err == nil {
 		t.Fatal("accepted a broken archive")
 	}
 }
@@ -153,7 +153,7 @@ func disk() *schema.Resource {
 }`,
 	}
 	names := []string{"size", "kind", "odd", "local", "any", "name", "prefix", "port", "days", "image", "snapshot", "rule"}
-	got, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_disk": names})
+	got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_disk": names}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

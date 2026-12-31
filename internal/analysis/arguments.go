@@ -11,7 +11,7 @@ import (
 
 // Arguments lists what can be set in a block, for completion. path names the
 // nested blocks below a resource or data source. For a module call it lists
-// the inputs of the module. The configuration can be incomplete.
+// the inputs of the module, and without labels the known types of a kind. The configuration can be incomplete.
 func Arguments(ctx context.Context, opt Options, kind string, labels, path []string) []provider.Field {
 	root, err := filepath.Abs(opt.Root)
 	if err != nil || opt.Provider == nil {
@@ -24,6 +24,15 @@ func Arguments(ctx context.Context, opt Options, kind string, labels, path []str
 	m := s.newModule(nil, ".", "", map[string]input{})
 	if m.read() != nil {
 		return nil
+	}
+	if len(labels) == 0 {
+		var out []provider.Field
+		if kind == "resource" || kind == "data" || kind == "ephemeral" {
+			for _, name := range m.Provider.TypeNames(strings.TrimPrefix(kind, "resource")) {
+				out = append(out, provider.Field{Name: name})
+			}
+		}
+		return out
 	}
 	key := strings.Join(labels, ".")
 	if kind != "resource" {

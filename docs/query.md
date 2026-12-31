@@ -88,6 +88,20 @@ Selectors find declarations and blocks by name, by the value of an argument or b
 
 Unlike esquery, there are no sibling combinators or `:nth-child`. As in esquery, `!=` also matches blocks without the argument. The words in brackets are always arguments: `[type=A]` is the `type` argument of a DNS record, while `[@type^=aws_]` is the resource type. A `dynamic` block answers to the name of the blocks it makes, with the arguments in its `content`. Nested blocks of JSON configuration are not listed.
 
+## Suggestions
+
+`--complete` takes unfinished code and lists what can follow, like completion in an editor:
+
+```sh
+tfck --complete 'resource "aws_sqs_'                                  # types
+tfck --complete 'resource "aws_sqs_queue" "q" { '                     # arguments and blocks, required ones first
+tfck --complete 'resource "aws_lambda_function" "f" { package_type = '  # values
+tfck modules/app --complete 'locals { a = var.'                       # names, with type, description and position
+tfck main.tf:12:3 --complete ''                                       # at a position in a file
+```
+
+Each line has the text, its type, what is known about it and where it is declared, separated by tabs. `--format json` prints a list with `text`, `detail`, `docs` and `declared`. Arguments and types come from the schemas that `tfck init` cached; permitted values, limits, defaults and replacements need `--provider-source`. A module without a lockfile uses that of a root that calls it.
+
 ## Changes
 
 Actions change the files at once, so commit before. `--dry-run` prints the changes instead, with exit status 1 if there are any.

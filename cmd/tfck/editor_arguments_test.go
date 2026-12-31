@@ -33,9 +33,9 @@ func TestEditorArguments(t *testing.T) {
 		for _, a := range complete(root, maps.Clone(files), kind, labels, nil) {
 			if a.Name == name {
 				if a.Required {
-					return "required " + a.Detail
+					return "required " + a.Type
 				}
-				return "optional " + a.Detail
+				return "optional " + a.Type
 			}
 		}
 		return ""

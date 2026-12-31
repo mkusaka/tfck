@@ -60,10 +60,19 @@ func editorArguments(ctx context.Context, opt analysis.Options) lsp.Completer {
 		cfg := opt
 		view, closeCache := opt.Provider.WithCachedSchemas(ctx, root)
 		defer closeCache()
-		cfg.Root, cfg.Files, cfg.Provider = root, files, view
+		view.WithSource(provider.LockedSourceFacts(ctx, root))
+		cfg.Provider = view
+		return completer(ctx, cfg)(root, files, kind, labels, path)
+	}
+}
+
+func completer(ctx context.Context, opt analysis.Options) lsp.Completer {
+	return func(root string, files map[string][]byte, kind string, labels, path []string) []lsp.Argument {
+		cfg := opt
+		cfg.Root, cfg.Files = root, files
 		var out []lsp.Argument
 		for _, f := range analysis.Arguments(ctx, cfg, kind, labels, path) {
-			out = append(out, lsp.Argument{Name: f.Name, Detail: f.Type, Required: f.Required, Block: f.Block})
+			out = append(out, lsp.Argument{Name: f.Name, Type: f.Type, Required: f.Required, Block: f.Block, Values: f.Values, Limit: f.Limit, Default: f.Default, Replaces: f.Replaces})
 		}
 		return out
 	}

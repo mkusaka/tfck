@@ -54,6 +54,33 @@ func (s *providerSource) texts(sc sourceScope, e ast.Expr, depth int) (out []str
 	if v, found := s.variable(sc, e); found && depth < 6 {
 		return s.texts(v.in, v.expr, depth+1)
 	}
+	if call, ok := e.(*ast.CallExpr); ok && call.Ellipsis == token.NoPos {
+		fun, typ := typeArgument(call.Fun)
+		callee := s.callee(sc.file, &ast.CallExpr{Fun: fun})
+		if !returnsStrings(callee) {
+			return nil, false
+		}
+		if typ != nil && len(call.Args) == 0 { // Values[T]()
+			out = s.valuesOf(sc, typ)
+			return out, len(out) > 0
+		}
+		// Slice(A, B) converts constants.
+		params := callee.decl.Type.Params.List
+		if len(params) != 1 || len(call.Args) == 0 {
+			return nil, false
+		}
+		if _, variadic := params[0].Type.(*ast.Ellipsis); !variadic {
+			return nil, false
+		}
+		for _, e := range call.Args {
+			text, ok := s.text(sc, e)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, text)
+		}
+		return out, true
+	}
 	x, ok := e.(*ast.CompositeLit)
 	if !ok {
 		return nil, false
@@ -225,6 +252,14 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 		}
 	}
 	if name != "" {
+		return nil
+	}
+	if fun, typ := typeArgument(call.Fun); typ != nil && len(args) == 0 {
+		if found, fold := s.enumValidator(s.callee(sc.file, &ast.CallExpr{Fun: fun}), 0); found {
+			if values := s.valuesOf(sc, typ); len(values) > 0 {
+				return []Constraint{{Kind: "enum", Values: values, IgnoreCase: fold}}
+			}
+		}
 		return nil
 	}
 	// A helper of the provider itself.

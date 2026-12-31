@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"golang.org/x/mod/module"
 )
 
 // Neither a schema nor any validation request says which arguments replace a
@@ -40,6 +42,7 @@ var errProviderSource = errors.New("cannot read the provider's source")
 
 type sourcePackage struct {
 	consts     map[string]string
+	values     map[string][]string // Of string enumerations, by type.
 	vars       map[string]sourceValue
 	funcs      map[string]*sourceFunc
 	mentions   map[string]bool // Resource types named in the package.
@@ -105,18 +108,42 @@ var quotedType = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
 
 // sourceArguments reads a gzipped source tree. The arguments maps each
 // resource type to the arguments that a configuration can set.
-func sourceArguments(ctx context.Context, archive io.Reader, arguments map[string][]string) (map[string]ArgumentFacts, error) {
+// Lists of values can come from its dependencies, which fetch reads if it is
+// set. partial tells that some of those are missing.
+func sourceArguments(ctx context.Context, archive io.Reader, arguments map[string][]string, fetch fetchPackage) (facts map[string]ArgumentFacts, partial bool, err error) {
 	z, err := gzip.NewReader(io.LimitReader(archive, maxSourceArchive))
 	if err != nil {
-		return nil, errProviderSource
+		return nil, false, errProviderSource
 	}
 	src := &providerSource{packages: map[string]*sourcePackage{}}
+	var required []module.Version
 	var files []*sourceFile
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	set := token.NewFileSet()
+	parse := func(name string, text []byte) *sourceFile {
+		f, err := parser.ParseFile(set, name, text, parser.SkipObjectResolution)
+		if err != nil {
+			return nil
+		}
+		file := &sourceFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, locals: localNames(f)}
+		for _, i := range f.Imports {
+			target, _ := strconv.Unquote(i.Path.Value)
+			alias := path.Base(target)
+			if i.Name != nil {
+				alias = i.Name.Name
+			}
+			file.imports[alias] = target
+		}
+		for _, m := range quotedType.FindAllSubmatch(text, -1) {
+			if arguments[string(m[1])] != nil {
+				file.mentions[string(m[1])] = true
+			}
+		}
+		return file
+	}
 	total := int64(0)
 	for r := tar.NewReader(z); ; {
 		h, err := r.Next()
@@ -124,10 +151,10 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 			break
 		}
 		if err != nil || ctx.Err() != nil {
-			return nil, errProviderSource
+			return nil, false, errProviderSource
 		}
 		if total += h.Size; total > maxSourceTotal {
-			return nil, errProviderSource
+			return nil, false, errProviderSource
 		}
 		_, name, _ := strings.Cut(path.Clean(h.Name), "/") // Below the archive's own directory.
 		if h.Typeflag != tar.TypeReg || h.Size > maxSourceFile || name != "go.mod" && (!strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go")) {
@@ -135,14 +162,10 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 		}
 		text, err := io.ReadAll(r)
 		if err != nil {
-			return nil, errProviderSource
+			return nil, false, errProviderSource
 		}
 		if name == "go.mod" {
-			for line := range strings.Lines(string(text)) {
-				if module, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-					src.module = strings.Trim(module, "\" ")
-				}
-			}
+			src.module, required = requirements(text)
 			continue
 		}
 		if strings.HasPrefix(name, "vendor/") && !bytes.Contains(text, []byte("ForceNew")) {
@@ -151,23 +174,9 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			f, err := parser.ParseFile(set, name, text, parser.SkipObjectResolution)
-			if err != nil {
+			file := parse(name, text)
+			if file == nil {
 				return
-			}
-			file := &sourceFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, locals: localNames(f)}
-			for _, i := range f.Imports {
-				target, _ := strconv.Unquote(i.Path.Value)
-				alias := path.Base(target)
-				if i.Name != nil {
-					alias = i.Name.Name
-				}
-				file.imports[alias] = target
-			}
-			for _, m := range quotedType.FindAllSubmatch(text, -1) {
-				if arguments[string(m[1])] != nil {
-					file.mentions[string(m[1])] = true
-				}
 			}
 			mu.Lock()
 			files = append(files, file)
@@ -179,9 +188,12 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 	for _, f := range files {
 		src.declare(f)
 	}
+	if fetch != nil {
+		partial = !src.loadValues(ctx, files, required, fetch, parse)
+	}
 	for _, f := range files {
 		if ctx.Err() != nil {
-			return nil, errProviderSource
+			return nil, false, errProviderSource
 		}
 		if !strings.HasPrefix(f.name, "vendor/") {
 			src.collect(f)
@@ -193,13 +205,13 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 			out[typ] = found
 		}
 	}
-	return out, nil
+	return out, partial, nil
 }
 
 func (s *providerSource) declare(f *sourceFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &sourcePackage{consts: map[string]string{}, funcs: map[string]*sourceFunc{}, mentions: map[string]bool{}, vars: map[string]sourceValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &sourcePackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*sourceFunc{}, mentions: map[string]bool{}, vars: map[string]sourceValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
@@ -218,6 +230,8 @@ func (s *providerSource) declare(f *sourceFile) {
 		case *ast.FuncDecl:
 			if d.Recv == nil {
 				p.funcs[d.Name.Name] = &sourceFunc{d, f}
+			} else if typ, values := listedValues(d); typ != "" {
+				p.values[typ] = values
 			}
 		case *ast.GenDecl:
 			if d.Tok == token.VAR {

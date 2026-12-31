@@ -55,6 +55,10 @@ Code in these places
   -k 'aws_instance[instance_type="t3.micro"]'  -k ':unused'  -k 'aws_security_group > ingress'
   --strictness relaxed               With -p, match nothing that the pattern leaves out
 
+Suggestions
+  --complete TEXT                    What can follow unfinished code, in a directory or at a position:
+                                     --complete 'resource "aws_sqs_queue" "q" { ', --complete 'count = var.'
+
 Output
   --level info|warn|error            info adds docs, types and references of the symbols, and unused code.
                                      Default: warn, or info with -p, -k or a position

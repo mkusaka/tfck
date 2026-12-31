@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -388,4 +389,46 @@ output "live" { value = var.live }
 	if got := call(0, "--level", "info"); strings.Contains(got, " never used") {
 		t.Error(got)
 	}
+}
+
+func TestComplete(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{
+		"main.tf": "module \"app\" {\n  source = \"./app\"\n  \n}\nresource \"aws_sqs_queue\" \"q\" {\n  name = \"a\"\n  \n}\n",
+		"app/main.tf": `variable "size" {
+  description = "How many."
+  type        = number
+}
+variable "on" { type = bool }
+output "arn" { value = 1 }
+`,
+	})
+	schema, err := filepath.Abs("../../internal/provider/testdata/aws-schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := caller(t, root)
+	for _, tc := range []struct {
+		args []string
+		want string // The first line.
+	}{
+		{[]string{"--complete", `resource "aws_sq`}, "aws_sqs_queue"},
+		{[]string{"--complete", `resource "aws_sqs_queue" "x" { delay`}, "delay_seconds\tnumber"},
+		{[]string{"main.tf:7:3", "--complete", "delay"}, "delay_seconds\tnumber"},
+		{[]string{"main.tf:3:3", "--complete", ""}, "on\trequired bool"},
+		{[]string{"--complete", `module "x" { source = "./app"
+  on = t`}, "true"},
+		{[]string{"app", "--complete", "locals { a = [for x in var.s"}, "size\tnullable, required input\tHow many.\tapp/main.tf:1:11"},
+		{[]string{"--complete", "locals { a = module.app."}, "arn\tapp/main.tf:6:9"},
+		{[]string{"--complete", "locals { a = \"x-${module.app."}, "arn\tapp/main.tf:6:9"},
+		{[]string{"--complete", "vari"}, "variable"},
+	} {
+		got, _, _ := strings.Cut(call(0, append(tc.args, "--schema", schema)...), "\n")
+		if got != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.args, got, tc.want)
+		}
+	}
+	call(2, "--complete", "zzz")
+	call(2, "--complete", "a", "-k", "variable")
+	call(2, "--complete", "a", "--fix")
 }

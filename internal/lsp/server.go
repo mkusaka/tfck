@@ -197,7 +197,7 @@ func capabilities() object {
 		"textDocumentSync": object{"openClose": true, "change": 2, "save": true},
 		"hoverProvider":    true, "definitionProvider": true, "referencesProvider": true,
 		"documentSymbolProvider": true, "renameProvider": object{"prepareProvider": true},
-		"completionProvider":        object{"triggerCharacters": []string{"."}},
+		"completionProvider":        object{"triggerCharacters": []string{".", "\""}},
 		"documentHighlightProvider": true, "workspaceSymbolProvider": true, "documentFormattingProvider": true,
 		"documentLinkProvider": object{}, "signatureHelpProvider": object{"triggerCharacters": []string{"(", ","}},
 		"codeActionProvider": object{"codeActionKinds": []string{quickFix}},
@@ -599,14 +599,19 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 					return found, 0
 				}
 			}
-			if items := completeArgument(arguments, msg.Method, root, name, doc, p, overlay); items != nil {
+			items, whole := completeArgument(arguments, msg.Method, root, name, doc, p, overlay)
+			if whole {
 				return items, 0
 			}
 			m, err := loadModule(ctx, snap, names)
 			if err != nil {
 				return nil, 0
 			}
-			return m.request(msg.Method, root, name, open, p)
+			result, code := m.request(msg.Method, root, name, open, p)
+			if more, ok := result.([]object); ok && len(items) > 0 {
+				result = append(items, more...)
+			}
+			return result, code
 		})
 	}
 	wg.Wait()
@@ -671,22 +676,17 @@ func (m *module) request(method, root, name string, open map[string]buffer, p pa
 	return nil, 0
 }
 
-func completeArgument(arguments Completer, method, root, name string, doc *document, p params, overlay func() map[string][]byte) []object {
+func completeArgument(arguments Completer, method, root, name string, doc *document, p params, overlay func() map[string][]byte) (items []object, whole bool) {
 	if overlay == nil || !strings.HasSuffix(name, ".tf") || method != "textDocument/completion" {
-		return nil
+		return nil, false
 	}
 	pos, ok := doc.offset(p.Position, true)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	site, ok := argumentAt(doc.text, pos)
-	if !ok {
-		return nil
-	}
-	files := overlay()
-	files[name] = []byte(site.text)
-	if found := arguments(root, files, site.kind, site.labels, site.path); found != nil {
-		return site.items(found)
-	}
-	return nil
+	return complete(doc, pos, func(text, kind string, labels, path []string) []Argument {
+		files := overlay()
+		files[name] = []byte(text)
+		return arguments(root, files, kind, labels, path)
+	})
 }
