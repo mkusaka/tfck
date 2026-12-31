@@ -32,6 +32,8 @@ Two principles decide most trade-offs:
 | Comparisons, lookups and defaults that contradict a type or validation | Done | [Rules](rules.md#comparisons-and-permitted-values) |
 | Inputs analyzed case by case: booleans, permitted strings and variable files | Done | [Rules](rules.md#cases) |
 | `terraform test` files: references, types and decidable assertions | Done; mocked values are not checked against schemas | [Rules](rules.md#test-files) |
+| Renames, instance keys and module interfaces compared with a base revision | Done | [Rules](rules.md#comparison-with-a-base-revision) |
+| Shared state, remote state outputs and lockfile platforms | Done for literal backend settings | [Rules](rules.md#checks-between-roots) |
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
@@ -46,21 +48,15 @@ In order. An item is done when its row is in the acceptance table.
 1. **Editor.** Show cases in the language server, and complete provider arguments from the schema cache.
 2. **More automatic fixes**, where the intent is certain, such as `var.names == []`. Range mismatches, null and default combinations and removed resources stay manual.
 3. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
-4. **Checks across revisions and roots.** See below.
 
 ### Wider checks that need no state
 
 | Check | What it finds | What it needs |
 | --- | --- | --- |
-| Addresses compared with a base revision | A renamed or removed resource, or a switch between `count` and `for_each`, without a `moved` block: the plan would destroy and create it | Both revisions from Git |
-| Module interface compared with a base revision | An input or output that callers in the same repository still use, removed or narrowed | Both revisions from Git |
-| Backend settings across roots | Two roots that write the same state | Literal backend settings; partial configuration stays unchecked |
-| `terraform_remote_state` outputs | A read of an output that the producing root does not declare | Producer in the same repository, matched by backend settings |
-| Lockfile platforms | A provider with only `h1:` hashes of one platform, so `init` fails on another | The lockfile |
 | Duplicate names | Two resources of one type with the same literal unique name, or `create_before_destroy` with a fixed name | A reviewed list of unique arguments, since schemas do not record uniqueness |
 | Unused variables, locals and data sources | Dead configuration; 185 surveyed directories have an unused variable | Nothing, but it is advice and would be off by default |
 
-The first two answer the most expensive questions of a review and fit `tfck affected`, which already compares revisions. Forced replacement cannot be read from a schema. The provider reports it only while planning against a prior object.
+Forced replacement cannot be read from a schema. The provider reports it only while planning against a prior object.
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 

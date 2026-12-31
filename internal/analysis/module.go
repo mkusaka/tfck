@@ -73,6 +73,8 @@ type module struct {
 	instancePath        stateAddress
 	settings            map[string]hcl.Range
 	testCases           []assumption
+	hasBackend          bool
+	backend             *hcl.Block
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -157,8 +159,14 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	var pins map[string]string
 	if data, err := s.readCatalogLock(); err == nil && data != nil {
 		pins = s.catalogPins(data)
+		if opt.Cases {
+			m.checkLockPlatforms(data)
+		}
 	}
 	m.checkProviderVersions(pins)
+	if opt.Base != "" && opt.assume == nil {
+		m.compareBase()
+	}
 	if opt.Cases && !opt.Concrete && opt.Query == "" {
 		m.checkAssumptions()
 	}
@@ -370,6 +378,15 @@ func (m *module) read() error {
 		insert(key, decl{block: b, pos: b.DefRange, deferred: deferred[b]})
 	}
 	for _, b := range settings {
+		content, _, _ := b.Body.PartialContent(languageBodies["terraform"])
+		for _, setting := range content.Blocks {
+			switch setting.Type {
+			case "backend":
+				m.backend, m.hasBackend = setting, true
+			case "cloud", "state_store":
+				m.hasBackend = true
+			}
+		}
 		m.declarationBody(b)
 		m.readProviderRequirements(b.Body)
 	}

@@ -11,6 +11,7 @@ if [[ -z "$roots" ]]; then
   exit 0
 fi
 status=0
+"$tfck" repository "$TFCK_DIRECTORY" --format github --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
 while IFS= read -r root; do
   path=$TFCK_DIRECTORY/$root
   echo "::group::tfck $path"
@@ -20,6 +21,6 @@ while IFS= read -r root; do
     status=1
   fi
   echo '::endgroup::'
-  "$tfck" diagnose "$path" --format github --provider-validation "$TFCK_PROVIDER_VALIDATION" --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
+  "$tfck" diagnose "$path" --format github --provider-validation "$TFCK_PROVIDER_VALIDATION" ${TFCK_BASE:+--base "$TFCK_BASE"} --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
 done <<< "$roots"
 exit "$status"
