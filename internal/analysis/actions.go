@@ -72,3 +72,69 @@ func (m *module) jsonActionConfig(body hcl.Body, scope bindings, vals bindings, 
 	}
 	return attrs, nested, true
 }
+
+type triggeredAction struct {
+	resource *decl
+	action   hcl.Expression
+}
+
+// checkActionInstances looks up triggered action instances once every
+// declaration has a value. Actions usually refer to the resource that triggers
+// them, so resolving them earlier would look like a cycle. Terraform rejects a
+// missing instance even if the event does not happen.
+func (m *module) checkActionInstances() {
+	for _, trigger := range m.actionTriggers {
+		d := trigger.resource
+		if m.ctx.Err() != nil || !d.done {
+			return
+		}
+		attrs := m.attributesOf(d.block.Body)
+		shape, _ := d.val.Unmark()
+		var scopes []bindings
+		switch {
+		case attrs["count"] == nil && attrs["for_each"] == nil:
+			scopes = []bindings{{}}
+		case shape.IsKnown() && !shape.IsNull() && (shape.Type().IsTupleType() || shape.Type().IsObjectType()):
+			for it := shape.ElementIterator(); it.Next(); {
+				key, _ := it.Element()
+				scopes = append(scopes, bindings{"each": cty.ObjectVal(bindings{"key": key}), "count": cty.ObjectVal(bindings{"index": key})})
+			}
+		default:
+			scopes = []bindings{{"each": cty.ObjectVal(bindings{"key": cty.DynamicVal}), "count": cty.ObjectVal(bindings{"index": cty.DynamicVal})}}
+		}
+		for _, scope := range scopes {
+			m.checkActionInstance(trigger.action, scope, d.virtual)
+		}
+	}
+}
+
+func (m *module) checkActionInstance(e hcl.Expression, scope bindings, virtual bool) {
+	tr := m.addressTraversal(e, scope)
+	name := ""
+	if len(tr) == 3 || len(tr) == 4 {
+		name = actionReference(tr[:3])
+	}
+	if m.items[name] == nil {
+		return // Reported with the trigger's syntax.
+	}
+	key := cty.NilVal
+	if len(tr) == 4 {
+		index, ok := tr[3].(hcl.TraverseIndex)
+		if !ok || index.Key == cty.NilVal || index.Key.IsNull() {
+			return
+		}
+		if key = index.Key; !key.IsKnown() || key.IsMarked() {
+			key = cty.DynamicVal
+		}
+	}
+	_, d, uncertain := m.lookupAddress(stateAddress{{name, key}}, false, false)
+	if d != nil || uncertain {
+		return
+	}
+	if virtual {
+		m.possible++
+		defer func() { m.possible-- }()
+	}
+	details := provider.Details{Expected: "existing instance with matching count or for_each keys"}
+	m.addDetails(details, "TFCK_REFERENCE", "error", "Action instance does not exist", e.Range(), m.items[name].pos)
+}

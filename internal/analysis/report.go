@@ -111,6 +111,8 @@ type session struct {
 	seen        map[string]bool
 	probed      map[probeKey]bool
 	possible    int
+	validating  bool // Evaluating the body of a declaration without instances.
+	unevaluated int  // Inside dynamic blocks with unknown elements.
 	budget      int
 	// Keep input values unmarked for evaluation. At the output boundary,
 	// redact the entire snapshot if any selected input comes from the environment.
@@ -186,6 +188,9 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 func (s *session) addDetails(details provider.Details, code, level, msg string, r hcl.Range, related ...hcl.Range) *Diagnostic {
 	if inInstalledModule(r.Filename) && advice(code, level) {
 		return nil // The caller cannot edit installed code.
+	}
+	if s.validating && level != "error" {
+		return nil // Advice needs an instance to apply to.
 	}
 	// A conditional finding holds for every instance or element, if any exists.
 	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: findingCertainty(level, s.possible > 0), Message: msg, Range: s.loc(r)}

@@ -85,6 +85,11 @@ mutate rules_policy ApplyLevel \
     's/if syntaxError || level == ""/if level == ""/' 's/if level == "off"/if level == "never"/' \
     's/if severity == "deferred"/if severity == "never"/' 's/return severity, true/return level, true/' 's/return level, false/return severity, false/'
 
+cd ../marks
+mutate status_policy JoinStatus \
+    's/if a == "error" || b == "error"/if a == "error"/' 's/if a == "error" || b == "error"/if b == "error"/' \
+    's/if a == "deferred" || b == "deferred"/if a == "deferred"/' 's/if a == "deferred" || b == "deferred"/if b == "deferred"/'
+
 cd ../fix
 mutate edit_policy Overlaps \
     's/return b.Start < a.End/return b.Start <= a.End/' \

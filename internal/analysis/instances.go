@@ -50,6 +50,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if b.Type == "resource" || b.Type == "data" {
 			m.emptyEphemeral(b, a, m.attributesOf(config), scope)
 		}
+		if b.Type != "module" {
+			m.validateBody(key, b, a, config, scope)
+		}
 	}
 	instance := 0
 	one := func(scope bindings) cty.Value {
@@ -279,7 +282,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 }
 
 // Terraform checks argument lifetime even when a managed resource or data
-// source has no instances. Do not invent a provider instance or run its rules.
+// source has no instances. Unlike validateBody, this follows marks of inputs.
 func (m *module) emptyEphemeral(b *hcl.Block, meta, attrs hcl.Attributes, scope bindings) {
 	resource := m.resourceSchema(b, meta)
 	ty := m.Provider.Type(resource)
@@ -287,8 +290,7 @@ func (m *module) emptyEphemeral(b *hcl.Block, meta, attrs hcl.Attributes, scope 
 		return
 	}
 	vals := bindings{}
-	// shortcut: native nested blocks in an empty expansion are not evaluated;
-	// extend this to their argument values if empty nested configs need checking.
+	// shortcut: marks inside native nested blocks are not followed here.
 	for _, name := range sorted(attrs) {
 		a := attrs[name]
 		if ty.HasAttribute(name) && len(a.Expr.Variables()) > 0 {
@@ -459,7 +461,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		}
 		bounds := valueBounds(coll)
 		unknown := !coll.IsKnown() || t.IsSetType() && !coll.Length().IsKnown()
-		if unknown && m.report.Errors == before && bounds.lower != bounds.upper {
+		if unknown && !m.validating && m.report.Errors == before && bounds.lower != bounds.upper {
 			bounds = m.collectionBounds(a.Expr, scope, coll)
 		}
 		if depth == 1 && schema != "" && m.Provider.PlainAttribute(schema, name) {
@@ -477,7 +479,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			}
 			if reserve() {
 				m.possible++
+				m.unevaluated++
 				at(key, value, true)
+				m.unevaluated--
 				m.possible--
 			}
 			continue
@@ -610,11 +614,15 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 	if b.Type == "resource" {
 		m.checkProvisioners(b.Body, scope)
 	}
+	conditions := m.conditions
+	if m.validating {
+		conditions = m.validateConditions
+	}
 	for _, l := range m.blocksOf(b.Body, "lifecycle") {
-		m.conditions(l.Body, "precondition", scope)
+		conditions(l.Body, "precondition", scope)
 		post := maps.Clone(scope)
 		post["self"] = cty.DynamicVal
-		m.conditions(l.Body, "postcondition", post)
+		conditions(l.Body, "postcondition", post)
 	}
 	var diagnostics []provider.Diagnostic
 	if address != "" {

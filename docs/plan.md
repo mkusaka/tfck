@@ -46,7 +46,9 @@ Two principles decide most trade-offs:
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Language-level gaps.** Terraform rejects these and tfck is still silent: action targets, provisioner plugins that are not installed, and nested values in resources without instances.
+1. **Modules without instances.** Terraform validates the body of a module with `count = 0`. tfck checks only the references in such a call.
+
+Provisioners other than the built-in ones stay deferred: whether their plugin is installed depends on the machine, not on the configuration.
 
 ### Wider checks that need no state
 

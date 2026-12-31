@@ -74,6 +74,8 @@ type module struct {
 	settings            map[string]hcl.Range
 	testCases           []assumption
 	hasBackend          bool
+	constantLocals      map[string]bool
+	actionTriggers      []triggeredAction
 	backend             *hcl.Block
 }
 
@@ -473,6 +475,7 @@ func (m *module) run() {
 			m.add("TFCK_INPUT", level, "Undeclared module input", m.inputs[k].r)
 		}
 	}
+	m.checkActionInstances()
 	m.checkScopedBlocks()
 	m.duplicateProviders()
 	if m.assume == nil {
@@ -531,6 +534,8 @@ func (m *module) resolve(k string) cty.Value {
 	prior := m.possible
 	m.possible = m.virtual
 	d.active = true
+	validating := m.validating
+	m.validating = false
 	before := m.report.Errors
 	v := cty.DynamicVal
 	if d.expr != nil {
@@ -554,6 +559,7 @@ func (m *module) resolve(k string) cty.Value {
 	d.val = v
 	d.done = true
 	d.active = false
+	m.validating = validating
 	m.possible = prior
 	m.current = prev
 	m.address = address

@@ -177,7 +177,7 @@ func (m *module) lookupAddress(a stateAddress, config, whole bool) (owner *modul
 	step := a[0]
 	d := m.items[step.name]
 	isModule := strings.HasPrefix(step.name, "module.")
-	if d == nil || d.block == nil || isModule != (d.block.Type == "module") || !isModule && d.block.Type != "resource" && d.block.Type != "data" && d.block.Type != "ephemeral" {
+	if d == nil || d.block == nil || isModule != (d.block.Type == "module") || !isModule && d.block.Type != "resource" && d.block.Type != "data" && d.block.Type != "ephemeral" && d.block.Type != "action" {
 		return nil, nil, false
 	}
 	if len(a) == 1 && (config || whole) {
