@@ -159,6 +159,9 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 // addDetails keeps details out of the ID. A waiver then survives a changed
 // input value, and an ID never encodes one.
 func (s *session) addDetails(details provider.Details, code, level, msg string, r hcl.Range, related ...hcl.Range) *Diagnostic {
+	if strings.HasPrefix(r.Filename, installedModules) && advice(code, level) {
+		return nil // The caller cannot edit installed code.
+	}
 	certainty := "definite"
 	if level == "deferred" {
 		certainty = "unknown"

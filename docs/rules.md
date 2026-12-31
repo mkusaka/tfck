@@ -134,6 +134,12 @@ The module regression tests exercise omitted arguments, explicit null, empty obj
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
 
+## Installed modules
+
+After `terraform init`, tfck reads registry and Git modules through `.terraform/modules/modules.json`. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.
+
+An explicit null for an optional computed argument means the same as omitting it: the result is unknown until apply, not null.
+
 ## Runtime-owned values
 
 Native calls to functions from an explicitly required provider produce unknown results and defer validation, including inside `try` and `can`. Within a `check`, a scoped data source resolves to an unknown value only in that check. Provisioner and connection blocks are not provider arguments; tfck checks declaration references in them and defers the remaining validation.
@@ -150,5 +156,5 @@ A configured nested block may not contain its computed output fields yet. When t
 - A failed single-input validation points to the actual assignment and links the condition. A condition using other inputs stays at the condition.
 - If a configured input disappears while editing, the editor emits `TFCK_INPUT_UNAVAILABLE` and preserves symbolic findings. The CLI returns exit 2 for a missing explicit input.
 - A resource, data source, or ephemeral resource uses the local name and optional alias from `provider`, or the name before the first underscore in its type. Each module maps local names through `required_providers` (otherwise `hashicorp/NAME`), and a module call can remap configurations with `providers`. Terraform's built-in provider is `terraform.io/builtin/terraform`.
-- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
+- **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. The message explains how to fill the schema cache or pass a snapshot. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.

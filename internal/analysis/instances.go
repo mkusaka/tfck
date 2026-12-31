@@ -537,7 +537,7 @@ func (m *module) resource(key string, b *hcl.Block, attrs hcl.Attributes, scope 
 		if address != "" {
 			message += " for " + address
 		}
-		m.add("TFCK_SCHEMA", "deferred", message, b.DefRange)
+		m.add("TFCK_SCHEMA", "deferred", message+". Run terraform init and tfck schema DIR to fill the schema cache, or pass --schema FILE.", b.DefRange)
 	}
 	if b.Type == "ephemeral" {
 		result = result.Mark("ephemeral")
