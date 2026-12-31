@@ -49,12 +49,14 @@ func TestExpansionChecks(t *testing.T) {
 		{"conditional count", "count = var.create ? 1 : 0", ""},
 		{"count arithmetic and local aliases", "count = local.proven", ""},
 		{"unproven input count", "count = var.n", "TFCK_COUNT"},
+		{"unconstrained number in count arm", "count = var.create ? var.n : 0", "TFCK_COUNT"},
 		{"fractional arm", "count = var.create ? 1 : 0.5", "TFCK_COUNT"},
 		{"negative arm", "count = var.create ? 1 : -1", "TFCK_COUNT"},
 		{"apply-dependent count guard", `count = local.derived == "" ? 1 : 0`, "TFCK_APPLY_KEYS"},
 		{"apply-dependent unproven count", `count = local.derived == "" ? var.n : 0`, "TFCK_APPLY_KEYS TFCK_COUNT"},
 		{"ambiguous and apply-dependent count", `count = local.derived == data.sample.remote.name ? 1 : 0`, "TFCK_COUNT"},
 		{"data-dependent count guard", `count = data.sample.remote.name == "" ? 1 : 0`, "TFCK_COUNT"},
+		{"fixed slice may fail on data source", "count = length(slice(data.sample.remote.items, 0, 3))", "TFCK_COUNT"},
 		{"configured count guard", `count = aws_sqs_queue.app[0].name == "" ? 1 : 0`, ""},
 		{"count ignores splat values", "count = length(aws_sqs_queue.app[*].arn)", ""},
 		{"input map", "for_each = var.items", ""},
@@ -84,6 +86,44 @@ func TestExpansionChecks(t *testing.T) {
 			r := check(t, opt)
 			assertExpansionDiagnostic(t, r, "aws_sqs_queue.target", tc.code)
 			assertExpansionDiagnostic(t, r, "", "TFCK_CONDITION")
+		})
+	}
+}
+
+func TestForwardedCountProof(t *testing.T) {
+	for _, tc := range []struct{ name, rows, limit, want string }{
+		{"lengths through aliases", "var.names", "local.limit", ""},
+		{"runtime source", "data.fixture.remote.names", "local.limit", "TFCK_COUNT"},
+		{"unconstrained limit", "var.names", "var.limit", "TFCK_COUNT"},
+		{"fractional limit", "var.names", "var.enabled ? 1.5 : 0", "TFCK_COUNT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := snapshot(t, fmt.Sprintf(`variable "names" { type = list(string) }
+variable "enabled" { type = bool }
+variable "limit" { type = number }
+data "fixture" "remote" {}
+locals {
+  rows = slice(%s, 0, 3)
+  subnets = [for i, row in local.rows : tostring(i)]
+  limit = max(length(local.subnets), length(local.rows))
+}
+module "child" {
+  source = "./child"
+  names = local.rows
+  subnets = local.subnets
+  enabled = var.enabled
+  limit = %s
+}`, tc.rows, tc.limit))
+			opt.Files["child/main.tf"] = []byte(`variable "names" { type = list(string) }
+variable "subnets" { type = list(string) }
+variable "enabled" { type = bool }
+variable "limit" { type = number }
+locals { limit = max(length(var.subnets), var.limit) }
+resource "terraform_data" "sample" {
+  count = var.enabled && local.limit >= length(var.names) ? local.limit : 0
+  input = count.index
+}`)
+			assertExpansionDiagnostic(t, check(t, opt), "module.child.terraform_data.sample", tc.want)
 		})
 	}
 }

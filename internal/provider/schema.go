@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -49,7 +50,10 @@ type NestedBlocks map[string]BlockGroup
 
 type BlockGroup struct {
 	Instances    []BlockInstance
-	UnknownCount bool
+	UnknownCount bool // The materialized instances do not represent the whole group.
+	// Bounds on additional blocks, before any provider-side deduplication.
+	// A zero maximum with UnknownCount means unbounded.
+	AdditionalMin, AdditionalMax uint64
 }
 
 type BlockInstance struct {
@@ -76,11 +80,11 @@ type block struct {
 }
 
 type field struct {
-	ty                                                           cty.Type
-	required, computed, readOnly, deprecated, isBlock, sensitive bool
-	mode                                                         string
-	nested                                                       *block
-	min, max                                                     uint64
+	ty                                                                      cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive, writeOnly bool
+	mode                                                                    string
+	nested                                                                  *block
+	min, max                                                                uint64
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -186,7 +190,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly, writeOnly: a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if f.ty != cty.NilType {
 				return nil, invalidSchema
@@ -358,16 +362,23 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 		showDetails := rpcDetailsAllowed(suppliedMarks(attrs, blocks), len(marks) > 0)
 		for _, d := range b.rpc(ctx, resource, config, b.ty, showDetails) {
 			_, endsAtAttribute := rpcAttribute(d.rpcPath.LastStep())
-			if d.Severity == "error" && (endsAtAttribute && unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
-				d.Severity = "deferred"
+			descendant := false
+			for path := range unknown {
+				if strings.HasPrefix(d.Attribute, path+".") {
+					descendant = true
+					break
+				}
+			}
+			severity, possible := rpcCountFinding(d.Severity, d.Attribute == "" && len(unknown) > 0, unknown[d.Attribute], descendant, endsAtAttribute)
+			if severity != d.Severity {
+				d.Severity = severity
 				d.Message = "Provider validation depends on an unknown block count."
 				d.Details = Details{}
 			}
-			for path := range unknown {
-				if strings.HasPrefix(d.Attribute, path+".") || !endsAtAttribute && d.Attribute == path {
-					d.Possible = true
-					break
-				}
+			d.Possible = d.Possible || possible
+			if !showDetails && d.Attribute != "" && !schemaPath(b.ty, d.Attribute) {
+				// A provider can also echo a value in an attribute step.
+				d.Attribute, d.topLevel = "", false
 			}
 			d.Source = b.rpcSource(blocks, d.rpcPath)
 			d.rpcPath = nil
@@ -375,6 +386,20 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 		}
 	}
 	return ds
+}
+
+// Only names supplied by the static schema may survive a redacted response.
+func schemaPath(ty cty.Type, path string) bool {
+	for name := range strings.SplitSeq(path, ".") {
+		for ty.IsCollectionType() {
+			ty = ty.ElementType()
+		}
+		if !ty.IsObjectType() || !ty.HasAttribute(name) {
+			return false
+		}
+		ty = ty.AttributeType(name)
+	}
+	return true
 }
 
 type diagnostics []Diagnostic
@@ -587,7 +612,18 @@ func (f field) coerceBlocks(path string, group BlockGroup, marks cty.ValueMarks,
 			}
 		}
 	}
-	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, group.UnknownCount); {
+	unbounded := group.UnknownCount && group.AdditionalMax == 0
+	if group.UnknownCount {
+		if f.mode == "set" || f.mode == "map" {
+			// Additional blocks may duplicate one another or a real block.
+			lower = max(lower, min(group.AdditionalMin, 1))
+		} else {
+			lower += min(group.AdditionalMin, math.MaxUint64-lower)
+		}
+		unbounded = unbounded || group.AdditionalMax > math.MaxUint64-upper
+		upper += min(group.AdditionalMax, math.MaxUint64-upper)
+	}
+	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, unbounded); {
 	case fail:
 		show := !group.UnknownCount && lower == upper && len(marks) == 0 && !f.nested.sensitive && !suppliedMarks(nil, NestedBlocks{path: group})
 		f.badCount(path, int(lower), show, ds)

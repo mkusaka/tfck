@@ -42,14 +42,23 @@ To run offline, pass `--sources DIR` pointing to a directory of snapshots named 
 
 ## What remains unchecked with providers
 
-Pass `--provider-bin NAME=FILE` for each trusted local executable. The AWS binary runs on both AWS modules; the Google binary runs on the network module. Omit either option to skip RPC for that provider. For example:
+Repeat `--provider-bin NAME=FILE` for trusted local executables. `aws` runs on both AWS modules. `google` and `google-beta` can run together on the network module, each pinned to its provider address. Omit a binary to skip RPC for that provider. For example:
 
 ```sh
 python3 scripts/trials.py --binary ./tfck --sources "$TFCK_SOURCES" \
   --provider-bin "aws=$TFCK_AWS_PROVIDER" --provider-bin "google=$TFCK_GOOGLE_PROVIDER"
 ```
 
-The table counts findings with severity `deferred`, by project and code, before and after attaching the provider. It excludes warnings and seeded errors. `not run` means no executable was supplied; a partial RPC total covers only the projects marked as run. These are counts of unchecked sites, not percentages of Terraform covered. In compatible symbolic mode the counts are now 84 without and 1 with the provider for VPC, 7 and 3 for security group, and 13 and 9 for network: 104 and 13 overall, compared with 211 and 118 at the baseline. Without providers, 97 of the 104 are missing schemas. With them, the rest are block counts that a provider limits, conditions on inputs, dynamic blocks of unknown element type, and one resource that needs the beta provider. All three modules reported zero symbolic errors with and without providers. Any error in an unmodified symbolic run fails the trial.
+The trial counts findings with severity `deferred`, by project and code, excluding warnings and seeded errors. `not run` means no executable was supplied; a partial RPC total covers only the projects marked as run. In compatible symbolic mode, the run with stable providers found:
+
+| Project | Without provider | With provider |
+| --- | ---: | ---: |
+| AWS VPC | 84 | 0 |
+| AWS security group | 7 | 2 |
+| Google network | 9 | 2 |
+| **Total** | **100** | **4** |
+
+Before length and element inference these totals were 104 and 13. Without providers, 97 of the 100 findings are missing schemas. With them, three input-dependent conditions and one resource that needs `google-beta` remain deferred. To attach the beta provider add `--provider-bin "google-beta=$TFCK_GOOGLE_BETA_PROVIDER"` with a separate executable. Only the runner's argument forwarding was tested for beta. All three modules reported zero errors in both symbolic profiles with and without the stable providers. Any error in an unmodified symbolic run fails the trial.
 
 ## Repeated cold process checks
 
@@ -117,6 +126,23 @@ tfck analyzed 876 roots from shallow checkouts, including examples and submodule
 | [terraform-google-service-accounts](https://github.com/terraform-google-modules/terraform-google-service-accounts) | `570caafff32d2cdbaee61069c2d209d6bfc9968e` | 12 | 0 → 0 | 80 → 80 |
 | [terraform-google-sql-db](https://github.com/terraform-google-modules/terraform-google-sql-db) | `f91231862cea1a89a8fc342166a47b35f969e469` | 30 | 4 → 4 | 220 → 220 |
 | **Total** | | **876** | **1,140 → 874** | **5,908 → 5,580** |
+
+### Collection and count precision follow-up
+
+A separate comparison against `cbd5b91` used 149 compatible symbolic roots from eight AWS repositories (ALB, CloudFront, ECS, EKS, IAM, Lambda, RDS, and S3 bucket), including examples, wrappers and submodules. Both runs attached AWS 6.75.0 explicitly and used read-only checkouts. The same eight error IDs were present before and after. Deferred findings exclude `TFCK_SCHEMA` and `TFCK_MODULE`:
+
+| Code | Before | After |
+| --- | ---: | ---: |
+| `TFCK-V008` | 535 | 86 |
+| `TFCK_DYNAMIC` | 87 | 56 |
+| `TFCK_KEYS` | 73 | 42 |
+| `TFCK_COUNT` | 9 | 9 |
+| `TFCK_SCOPE` | 121 | 121 |
+| `TFCK_CONDITION` | 22 | 22 |
+| `TFCK-V010` | 1 | 1 |
+| **Total** | **848** | **337** |
+
+Most remaining key deferrals are wrapper inputs declared `any`, which do not establish a valid key type. Dynamic blocks still defer when their elements are untyped or their branches do not establish a common shape. All nine count deferrals concern data-source-dependent shapes or guards (seven), or unconstrained numeric inputs (two). The integer proof can follow count values through module arguments, but does not assume a data source is plan-known or contains enough elements for a requested slice.
 
 ### Remaining cases
 

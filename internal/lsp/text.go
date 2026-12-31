@@ -57,29 +57,35 @@ func (d *document) offset(p position, utf bool) (int, bool) {
 		if remaining == 0 || c == '\r' || c == '\n' {
 			return start + i, true
 		}
-		remaining--
-		if utf && utf16.RuneLen(c) == 2 {
-			remaining--
+		width := 1
+		if utf {
+			width = utf16.RuneLen(c)
 		}
-		if remaining < 0 {
+		var exact bool
+		remaining, exact = consumeColumn(remaining, width)
+		if !exact {
 			return 0, false
 		}
 	}
 	return len(d.text), true
 }
 func (d *document) pos(i int) position {
-	i = min(len(d.text), max(i, 0))
 	line := sort.Search(len(d.lines), func(j int) bool { return d.lines[j] > i }) - 1
 	n := 0
-	for _, r := range d.text[d.lines[line]:i] {
-		if r == '\n' || r == '\r' {
+	for at := d.lines[line]; at < i; {
+		r, width := utf8.DecodeRuneInString(d.text[at:])
+		if r == '\n' || r == '\r' || width > i-at {
 			break
 		}
 		n += utf16.RuneLen(r)
+		at += width
 	}
 	return position{line, n}
 }
-func (d *document) extent(a, b int) span { return span{d.pos(a), d.pos(max(a, b))} }
+func (d *document) extent(a, b int) span {
+	a, b = clampByteRange(a, b, len(d.text))
+	return span{d.pos(a), d.pos(b)}
+}
 func (d *document) diagnostic(di Diagnostic) span {
 	if di.Line == 0 {
 		return d.extent(di.Start, di.End)

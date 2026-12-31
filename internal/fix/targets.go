@@ -10,16 +10,9 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-type Span struct{ Start, End int }
-
 type NameRequest struct {
 	Span
 	Code, Suggestion string
-}
-
-type change struct {
-	Span
-	text string
 }
 
 type target struct {
@@ -153,6 +146,11 @@ func (src syntax) names(ctx context.Context, requests []NameRequest) []change {
 			return nil
 		}
 		switch n := node.(type) {
+		case *hclsyntax.Block:
+			r := bounds(n.TypeRange)
+			if src.text[r.Start:r.End] == n.Type {
+				exact(r, target{Span: r}, func(q NameRequest) bool { return q.Code == "TFCK_BLOCK" })
+			}
 		case *hclsyntax.Attribute:
 			r := bounds(n.NameRange)
 			if src.text[r.Start:r.End] == n.Name {
@@ -172,7 +170,7 @@ func (src syntax) names(ctx context.Context, requests []NameRequest) []change {
 				for _, where := range []Span{s, r} {
 					for _, i := range byRange[where] {
 						q := requests[i]
-						if q.Code != "TFCK_EXTRA" || !keyCollision(n, key, q.Suggestion) {
+						if q.Code != "TFCK_EXTRA" && q.Code != "TFCK_ARGUMENT" || !keyCollision(n, key, q.Suggestion) {
 							mark(i, target{Span: r, bare: !quoted}, q.Suggestion)
 						}
 					}

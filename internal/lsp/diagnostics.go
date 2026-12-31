@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // Location uses the CLI's one-based code point positions, with an exclusive end.
@@ -119,8 +121,14 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 	}
 	if relocated {
 		data["relocated"] = true
-	} else if b, ok := w.diagnosticBuffer(target.File); ok && di.Suggestion != "" {
-		data["editGuard"] = editGuard(doc, b, r, di.Code, di.Suggestion)
+	} else if b, ok := w.diagnosticBuffer(target.File); ok {
+		if di.Suggestion != "" {
+			data["editGuard"] = editGuard(doc, b, r, di.Code, di.Suggestion)
+		}
+		if di.Severity == "warning" && di.Code != "TFCK_IGNORE" && hclsyntax.ValidIdentifier(di.Code) &&
+			(strings.HasPrefix(di.Code, "TFCK_") || strings.HasPrefix(di.Code, "TFCK-V")) {
+			data["ignoreGuard"] = editGuard(doc, b, r, di.Code, ignoreAction)
+		}
 	}
 	item := object{"range": r, "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": msg}
 	if len(data) > 0 {

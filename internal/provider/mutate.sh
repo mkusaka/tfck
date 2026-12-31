@@ -43,6 +43,11 @@ mutate cache_policy CacheEntryMatches \
     '/return/s/lockedAddress == address \&\& //' '/return/s/lockedVersion == version \&\& //' \
     '/return/s/lockedHash == hash \&\& //' '/return/s/ \&\& format == schemaCacheFormat//'
 
+mutate rpc_count_policy RPCCountFinding \
+    's/if attributeEnd/if !attributeEnd/' 's/unlocated || exact/exact/' \
+    's/else if exact/else if !exact/' 's/= level, descendant/= level, false/' \
+    's/level == "error"/level != "error"/'
+
 cd ../analysis
 mutate default_policy DefaultPolicy \
     '/return/s/hasDefault/!hasDefault/' '/return/s/!supplied/supplied/' \
@@ -59,4 +64,36 @@ mutate expansion_policy CountExpansionDecision \
     's/|| !proven/|| proven/'
 mutate expansion_policy KeysExpansionDecision \
     's/mapOrObject || stringSet/mapOrObject/' 's/mapOrObject || stringSet/stringSet/'
+mutate finding_policy FindingCertainty \
+    's/if level == "deferred"/if level != "deferred"/' 's/if conditional/if !conditional/' \
+    's/return "definite"/return "possible"/'
+mutate finding_policy ExpansionSlot \
+    's/remaining == 0/remaining == 1/' 's/return 0, false/return 0, true/' \
+    's/remaining - 1/remaining/' 's/return 0, false/return 1, false/'
+
+cd ../fix
+mutate edit_policy Overlaps \
+    's/return b.Start < a.End/return b.Start <= a.End/' \
+    's/if a.Start > b.Start/if a.Start < b.Start/' '/return true/s/true/false/'
+mutate edit_policy ChangesConflict \
+    's/if overlaps(a\[i\].Span, b\[j\].Span)/if !overlaps(a[i].Span, b[j].Span)/' \
+    's/if a\[i\].Start < b\[j\].Start/if a[i].Start > b[j].Start/' \
+    's/for i < len(a) \&\& j < len(b)/for i+1 < len(a) \&\& j < len(b)/'
+mutate edit_policy KeepGap \
+    's/src\[from:to\]/src[0:to]/' 's/src\[from:to\]/src[from:from]/' \
+    '/return append/s/ dst,/ dst[:0],/'
+
+cd ../lsp
+mutate text_policy ClampByteRange \
+    's/start = a/start = 0/' 's/end = b/end = start/' 's/start = 0/start = size/' \
+    's/start = size/start = 0/' 's/end = start/end = size/' 's/end = size/end = start/'
+mutate text_policy ConsumeColumn \
+    's/remaining < width/remaining <= width/' 's/remaining - width/remaining - 1/' \
+    's/return 0, false/return 1, false/'
+
+cd ../../cmd/tfck
+mutate exit_policy ReportExit \
+    's/return 2/return 0/' 's/return 1/return 3/' 's/return 3/return 1/' \
+    's/return 0/return 4/' 's/errors ||/!errors ||/' \
+    's/failOnWarning \&\& warnings/failOnWarning || warnings/' 's/deferred \&\& requireComplete/deferred || requireComplete/'
 echo "Killed $killed mutations."

@@ -36,7 +36,8 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "Public TFCK diagnostic code. TFCK_IGNORE warns about invalid or unused inline suppressions."
           },
           "address": {
             "type": "string"
@@ -81,18 +82,21 @@
             "type": "string"
           },
           "actual": {
-            "type": "string"
+            "type": "string",
+            "description": "Display text when safe to report. Values from TF_VAR_ inputs and marked values are not disclosed."
           },
           "suggestion": {
             "type": "string"
           },
           "provider_message": {
-            "type": "string"
+            "type": "string",
+            "description": "Provider diagnostic text when safe to report. Omitted in analyses using TF_VAR_ inputs."
           }
         }
       }
     },
     "suppressed": {
+      "description": "IDs omitted from diagnostics by inline comments or --suppress. Reasons are not included; suppressed errors do not contribute to the error count.",
       "type": "array",
       "items": {
         "type": "string"

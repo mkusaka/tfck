@@ -50,10 +50,16 @@ Open questions: whether remote modules should be read from the Terraform module 
 ### Verification
 
 - Run `go test ./...`, `go vet ./...` and `go test -race -shuffle=on ./...` on a runner with a C compiler for the race detector. The CI workflow contains the bounded fuzz targets.
-- Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 synthetic module and input sets across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
-- Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. [Proof scope and limitations](../internal/provider/README.md) describe 13 production functions and 43 postconditions, including block cardinality, package verification, cache matching, redaction of provider details and both expansion decisions. The mutation suite detects 49 intentional changes.
+- Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 generated modules across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
+- Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. The scripts count proved contracts and killed mutations. Proofs trust extraction, Gobra and its integer and slice models; they do not verify the callers' construction of those inputs.
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
 - Run `bash scripts/performance.sh` on Linux. The 30-sample local run under Go 1.27.5 measured 650.3 ms cold CLI p95, 16.1 ms edit-to-hover p95, 90.4 ms full diagnostics p95 and 45.3 MiB peak RSS. Results are workload-specific.
+
+| Evidence | Coverage and boundaries |
+| --- | --- |
+| [Gobra proofs](../internal/provider/README.md#proof-reproducibility) | Default and constraint decisions, expansion and budget decisions, diagnostic certainty and exit precedence, provider package and RPC policies, edit conflicts and preserved byte gaps, editor byte ranges and UTF-16 column steps. |
+| Generated properties | A definite finding is checked at the same site with partial and complete sampled inputs; symbolic and concrete runs are compared with cached runs. Generated cases check redaction in diagnostic and trace formats and editor diagnostics, and compare whole-file splices with right-to-left edits. |
+| Example tests and external checks | HCL parsing, refinement and instance selection, input precedence, cty conversions, root and symlink handling, token targeting and edit rebasing, editor rename and transport, provider path selection and live RPC. Unicode round trips are also fuzzed. These checks do not prove all paths or inputs. |
 
 ### Unchecked findings on real modules
 
@@ -61,10 +67,10 @@ Deferred findings in symbolic mode on three pinned public modules, compatible pr
 
 | | Before | Now |
 | --- | ---: | ---: |
-| Without a provider | 211 | 104 |
-| With the matching provider | 118 | 13 |
+| Without a provider | 211 | 100 |
+| With the stable providers | 118 | 4 |
 
-The remaining 104 are almost entirely missing provider schemas (97).
+Without providers, 97 of the 100 deferred findings are missing schemas. With stable providers, three input-dependent conditions and one Google beta schema remain deferred.
 
 ### Hosted evidence
 

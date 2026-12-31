@@ -259,32 +259,29 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		err = enc.Encode(sarif(r))
 	default:
 		for _, d := range r.Diagnostics {
-			fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message)
+			if _, err := fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message); err != nil {
+				return 2
+			}
 			for _, extra := range [][2]string{{"expected", d.Expected}, {"actual", d.Actual}, {"suggestion", d.Suggestion}, {"provider", d.ProviderMessage}} {
 				if extra[1] != "" {
-					fmt.Fprintf(out, "  %s: %s\n", extra[0], extra[1])
+					if _, err := fmt.Fprintf(out, "  %s: %s\n", extra[0], extra[1]); err != nil {
+						return 2
+					}
 				}
 			}
 		}
 		_, err = fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
 	}
-	if err != nil {
-		return 2
-	}
-	if r.Errors > 0 || *failOn == "warning" && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" }) {
-		return 1
-	}
-	if r.Deferred > 0 && *complete {
-		return 3
-	}
-	return 0
+	failOnWarning := *failOn == "warning"
+	warnings := failOnWarning && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" })
+	return reportExit(err != nil, r.Errors > 0, warnings, failOnWarning, r.Deferred > 0, *complete)
 }
 
 type obj = map[string]any
 
 func sarif(r analysis.Report) obj {
 	results := []obj{}
-	for _, d := range r.Diagnostics {
+	add := func(d analysis.Diagnostic, inSource bool) {
 		level := d.Severity
 		if level == "deferred" {
 			level = "note"
@@ -295,7 +292,16 @@ func sarif(r analysis.Report) obj {
 		if d.Details != (provider.Details{}) {
 			result["properties"] = d.Details
 		}
+		if inSource {
+			result["suppressions"] = []obj{{"kind": "inSource"}}
+		}
 		results = append(results, result)
+	}
+	for _, d := range r.Diagnostics {
+		add(d, false)
+	}
+	for _, d := range r.InSource {
+		add(d, true)
 	}
 	return obj{"version": "2.1.0", "runs": []obj{{"tool": obj{"driver": obj{"name": "tfck"}}, "columnKind": "unicodeCodePoints", "results": results}}}
 }

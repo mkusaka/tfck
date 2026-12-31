@@ -4,7 +4,46 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
+
+const envPrefix = "TF_VAR_"
+
+func (m *module) readEnvironment() {
+	if !m.Concrete || m.IgnoreEnvironment {
+		return
+	}
+	for _, entry := range os.Environ() {
+		name, raw, _ := strings.Cut(entry, "=")
+		key, ok := strings.CutPrefix(name, envPrefix)
+		if !ok || m.items["var."+key] == nil {
+			continue
+		}
+		if _, overridden := m.inputs[key]; !overridden {
+			if m.environment == nil {
+				m.environment = map[string]string{}
+			}
+			m.environment[key] = raw
+		}
+	}
+}
+
+func (m *module) environmentValue(name, raw string, literal bool, typ cty.Type, r hcl.Range) cty.Value {
+	if literal {
+		return cty.StringVal(raw)
+	}
+	e, ds := hclsyntax.ParseExpression([]byte(raw), r.Filename, hcl.InitialPos)
+	if !ds.HasErrors() {
+		if v, ds := e.Value(nil); !ds.HasErrors() {
+			return v
+		}
+	}
+	m.add("TFCK_TYPE", "error", "Invalid HCL expression in "+name, r)
+	return cty.UnknownVal(typ)
+}
 
 func configName(name string) bool {
 	return !strings.HasPrefix(name, ".") && (strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json"))
