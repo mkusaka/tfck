@@ -174,6 +174,10 @@ The module regression tests exercise omitted arguments, explicit null, empty obj
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
 
+## Provider versions
+
+**TFCK_VERSION** reports requirements that `terraform init` cannot satisfy, across the root and every module that tfck can read. With a `.terraform.lock.hcl`, each `required_providers` constraint must allow the locked version. Without a locked version, the constraints of all modules must have a version in common; whether that version was ever published is not checked. Prereleases are left to Terraform.
+
 ## Installed modules
 
 After `tfck init` or `terraform init`, tfck reads registry and Git modules through `modules.json` in `.terraform/tfck/modules` or `.terraform/modules`. Their relative calls can resolve siblings but cannot leave the analysis root. The recorded source must match the call, and the installed version must satisfy its `version` constraint. Otherwise **TFCK_MODULE** stays deferred, because findings about stale code would mislead. Errors and deferred checks inside an installed module are reported. Advice about its style or intent is not, because the caller cannot edit it; **TFCK_APPLY_KEYS** is kept, since the caller's arguments can cause and resolve it.

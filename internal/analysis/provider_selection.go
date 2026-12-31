@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	version "github.com/hashicorp/go-version"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -13,8 +14,15 @@ func (m *module) readProviderRequirements(body hcl.Body) {
 		for local, a := range attributes(b.Body) {
 			address := provider.ImpliedSource(local)
 			pairs, _ := hcl.ExprMap(a.Expr)
+			requirement := a.Expr // The legacy form is a bare constraint string.
+			if len(pairs) > 0 {
+				requirement = nil
+			}
 			for _, pair := range pairs {
 				key, ds := pair.Key.Value(nil)
+				if !ds.HasErrors() && key.RawEquals(cty.StringVal("version")) {
+					requirement = pair.Value
+				}
 				if ds.HasErrors() || !key.RawEquals(cty.StringVal("source")) {
 					continue
 				}
@@ -28,6 +36,19 @@ func (m *module) readProviderRequirements(body hcl.Body) {
 				m.requiredProviders = make(map[string]string)
 			}
 			m.requiredProviders[local] = address
+			if requirement == nil || address == "" {
+				continue
+			}
+			v, _ := requirement.Value(nil)
+			if v.Type() != cty.String || !v.IsKnown() || v.IsNull() {
+				continue
+			}
+			if constraints, err := version.NewConstraint(v.AsString()); err == nil {
+				if m.providerVersions == nil {
+					m.providerVersions = map[string][]versionRequirement{}
+				}
+				m.providerVersions[address] = append(m.providerVersions[address], versionRequirement{v.AsString(), constraints, requirement.Range()})
+			}
 		}
 	}
 }
