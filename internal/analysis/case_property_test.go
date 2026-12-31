@@ -183,6 +183,11 @@ func TestCaseProperties(t *testing.T) {
 		if r.Errors != base.Errors || r.Deferred != base.Deferred {
 			t.Fatalf("seed %d: cases changed other findings", seed)
 		}
+		o.wholeCases = true
+		if whole := check(t, o); !slices.EqualFunc(r.Diagnostics, whole.Diagnostics, func(a, b Diagnostic) bool { return a.ID == b.ID && a.Message == b.Message }) {
+			t.Fatalf("seed %d: skipping declarations changed the findings\n%+v\n%+v\n%s", seed, r.Diagnostics, whole.Diagnostics, opt.Files["main.tf"])
+		}
+		o.wholeCases = false
 		for _, d := range r.Diagnostics {
 			_, labels, found := strings.Cut(d.Message, ", when var.")
 			if !found {
@@ -251,7 +256,7 @@ func TestCompareProperty(t *testing.T) {
 			}
 			warned++
 			for _, value := range samples[typ] {
-				m := (&session{ctx: t.Context(), Options: snapshot(t, ""), seen: map[string]bool{}}).newModule(nil, ".", "", nil)
+				m := (&session{ctx: t.Context(), Options: snapshot(t, "").withShared(), seen: map[string]bool{}}).newModule(nil, ".", "", nil)
 				parse := func(src string) hcl.Expression {
 					e, ds := hclsyntax.ParseExpression([]byte(src), "x", hcl.InitialPos)
 					if ds.HasErrors() {

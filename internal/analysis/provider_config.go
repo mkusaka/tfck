@@ -43,7 +43,7 @@ func (m *module) checkScopedBlocks() {
 						m.addDetails(provider.Details{Expected: "a single data source instance"}, "TFCK_CHECK_DATA", "error", "Check data source cannot use "+name, a.NameRange)
 					}
 				}
-				for _, l := range blocks(data.Body, "lifecycle") {
+				for _, l := range m.blocksOf(data.Body, "lifecycle") {
 					m.addDetails(provider.Details{Expected: "data source without a lifecycle block"}, "TFCK_CHECK_DATA", "error", "Check data source cannot use lifecycle", l.DefRange)
 				}
 				m.dependsOn(attrs)

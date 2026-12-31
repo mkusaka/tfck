@@ -10,7 +10,7 @@ import (
 )
 
 func (m *module) readProviderRequirements(body hcl.Body) {
-	for _, b := range blocks(body, "required_providers") {
+	for _, b := range m.blocksOf(body, "required_providers") {
 		for local, a := range attributes(b.Body) {
 			address := provider.ImpliedSource(local)
 			pairs, _ := hcl.ExprMap(a.Expr)

@@ -362,7 +362,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	case "var":
 		if m.parent != nil {
 			if arg, ok := m.inputs[name]; ok {
-				return w.expr(m.parent, arg.expr, tail, keys, w.iteration(m.parent, attributes(m.caller.block.Body)))
+				return w.expr(m.parent, arg.expr, tail, keys, w.iteration(m.parent, m.attributesOf(m.caller.block.Body)))
 			}
 		}
 		return expansionPlan
@@ -375,7 +375,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 	if d.deferred || d.block == nil || w.data > 0 && d.block.Type == "resource" {
 		return expansionUnknown
 	}
-	attrs := attributes(d.block.Body)
+	attrs := m.attributesOf(d.block.Body)
 	dep := expansionPlan
 	meta := attrs["for_each"]
 	if meta == nil {
@@ -425,7 +425,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 			if out == nil || out.invalid || out.active {
 				return expansionUnknown
 			}
-			a := attributes(out.block.Body)["value"]
+			a := m.attributesOf(out.block.Body)["value"]
 			if a == nil {
 				return expansionUnknown
 			}
@@ -465,7 +465,7 @@ func (w *expansionWalk) dataSource(m *module, tr hcl.Traversal) expansionDepende
 		return expansionUnknown
 	}
 	for p := m; p.parent != nil; p = p.parent {
-		if p.caller == nil || attributes(p.caller.block.Body)["depends_on"] != nil {
+		if p.caller == nil || m.attributesOf(p.caller.block.Body)["depends_on"] != nil {
 			return expansionUnknown
 		}
 	}
@@ -475,7 +475,7 @@ func (w *expansionWalk) dataSource(m *module, tr hcl.Traversal) expansionDepende
 	}
 	w.data++
 	defer func() { w.data-- }()
-	scope := w.iteration(m, attributes(body))
+	scope := w.iteration(m, m.attributesOf(body))
 	var known func(*hclsyntax.Body) bool
 	known = func(body *hclsyntax.Body) bool {
 		for name, a := range body.Attributes {

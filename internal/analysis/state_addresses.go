@@ -186,7 +186,7 @@ func (m *module) lookupAddress(a stateAddress, config, whole bool) (owner *modul
 	if d.deferred {
 		return nil, nil, true
 	}
-	attrs := attributes(d.block.Body)
+	attrs := m.attributesOf(d.block.Body)
 	mode := cty.NilType
 	if attrs["count"] != nil {
 		mode = cty.Number

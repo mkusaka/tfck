@@ -61,13 +61,13 @@ func (m *module) refine(e hcl.Expression) scalarDomain {
 	if typ != cty.Number && typ != cty.String {
 		return scalarDomain{}
 	}
-	validations := blocks(d.block.Body, "validation")
+	validations := m.blocksOf(d.block.Body, "validation")
 	if len(validations) == 0 {
 		return scalarDomain{}
 	}
 	domain := newDomain(path)
 	for _, b := range validations {
-		cond := attributes(b.Body)["condition"]
+		cond := m.attributesOf(b.Body)["condition"]
 		if cond == nil || !domain.intersect(cond.Expr, typ) {
 			return scalarDomain{}
 		}

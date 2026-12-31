@@ -34,7 +34,10 @@ type Options struct {
 	Query             string
 	Cases             bool // Also analyze permitted values of root inputs one by one.
 
-	assume *assumption
+	assume     *assumption
+	wholeCases bool // Tests compare this with skipping unaffected declarations.
+	disk       *diskFiles
+	*syntaxMemo
 }
 type Location struct {
 	File      string `json:"file"`

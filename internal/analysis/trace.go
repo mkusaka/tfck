@@ -14,7 +14,7 @@ func (m *module) projection(e hcl.Expression, allowFilter bool) (string, string,
 	if m.current == nil || m.current.block == nil {
 		return "", "", nil
 	}
-	each := attributes(m.current.block.Body)["for_each"]
+	each := m.attributesOf(m.current.block.Body)["for_each"]
 	if each == nil {
 		return "", "", nil
 	}
@@ -175,8 +175,8 @@ func (m *module) checkBounds(e hcl.Expression) (scalarDomain, []hcl.Range) {
 		return scalarDomain{}, nil
 	}
 	domain := newDomain("")
-	for _, b := range blocks(d.block.Body, "validation") {
-		a := attributes(b.Body)["condition"]
+	for _, b := range m.blocksOf(d.block.Body, "validation") {
+		a := m.attributesOf(b.Body)["condition"]
 		if a == nil {
 			return scalarDomain{}, nil
 		}

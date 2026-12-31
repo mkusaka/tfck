@@ -175,7 +175,7 @@ func (m *module) declaredType(e hcl.Expression, loops []*hclsyntax.ForExpr, dept
 		}
 	case "each":
 		if name == "value" && m.current != nil && m.current.block != nil {
-			if a := attributes(m.current.block.Body)["for_each"]; a != nil {
+			if a := m.attributesOf(m.current.block.Body)["for_each"]; a != nil {
 				return declaredStep(m.declaredElement(a.Expr, nil, depth+1), steps[1:])
 			}
 		}
@@ -328,8 +328,8 @@ func (m *module) checkOptionalUse(x *hclsyntax.ScopeTraversalExpr) {
 			continue
 		}
 		path := traversalPath(x.Traversal[:3+i])
-		for _, v := range blocks(d.block.Body, "validation") {
-			if cond := attributes(v.Body)["condition"]; cond != nil && mentions(cond.Expr, path) {
+		for _, v := range m.blocksOf(d.block.Body, "validation") {
+			if cond := m.attributesOf(v.Body)["condition"]; cond != nil && mentions(cond.Expr, path) {
 				return // The input's own contract may exclude null.
 			}
 		}
@@ -385,8 +385,8 @@ func (m *module) checkDefault(b *hcl.Block, name string, value cty.Value, at hcl
 	if !value.IsKnown() || value.ContainsMarked() {
 		return
 	}
-	for _, v := range blocks(b.Body, "validation") {
-		cond := attributes(v.Body)["condition"]
+	for _, v := range m.blocksOf(b.Body, "validation") {
+		cond := m.attributesOf(v.Body)["condition"]
 		if cond == nil {
 			continue
 		}

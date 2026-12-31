@@ -14,13 +14,10 @@ func MayBeMarked(v cty.Value, kind string) bool { return v.HasMark(possible(kind
 // Status reports whether a kind is definite or only possible, including payloads.
 func Status(v cty.Value, kind string) string {
 	severity := ""
-	for _, x := range cty.DeepValues(v) {
-		if !x.IsMarked() {
-			continue
-		}
+	found := markedValues(v, func(x cty.Value) bool {
 		outer, item := Split(x)
 		if outer.HasMark(kind) {
-			return "error"
+			return true
 		}
 		if MayBeMarked(outer, kind) {
 			severity = "deferred"
@@ -28,13 +25,50 @@ func Status(v cty.Value, kind string) string {
 		if item != cty.NilVal {
 			switch Status(item, kind) {
 			case "error":
-				return "error"
+				return true
 			case "deferred":
 				severity = "deferred"
 			}
 		}
+		return false
+	})
+	if found {
+		return "error"
 	}
 	return severity
+}
+
+// markedValues visits every marked value until visit returns true. Most values
+// carry no marks, so unlike cty.DeepValues it builds no paths or iterators for
+// attributes.
+func markedValues(v cty.Value, visit func(cty.Value) bool) bool {
+	if v.IsMarked() {
+		if visit(v) {
+			return true
+		}
+		v, _ = v.Unmark()
+	}
+	t := v.Type()
+	if t.IsPrimitiveType() || !v.IsKnown() || v.IsNull() {
+		return false
+	}
+	switch {
+	case t.IsObjectType():
+		for name := range t.AttributeTypes() {
+			if markedValues(v.GetAttr(name), visit) {
+				return true
+			}
+		}
+	case t.IsSetType():
+		// Element marks belong to the set itself.
+	case v.CanIterateElements():
+		for it := v.ElementIterator(); it.Next(); {
+			if _, item := it.Element(); markedValues(item, visit) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // IsPayload identifies marks that cannot establish a mark on instance keys.
@@ -47,14 +81,14 @@ func IsPayload(mark any) bool {
 }
 
 func HasPayload(v cty.Value) bool {
-	for _, x := range cty.DeepValues(v) {
+	return markedValues(v, func(x cty.Value) bool {
 		for mark := range x.Marks() {
 			if IsPayload(mark) {
 				return true
 			}
 		}
-	}
-	return false
+		return false
+	})
 }
 
 // WithElement records mark locations, not representative values. A value from

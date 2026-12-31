@@ -48,7 +48,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			m.checkProvisioners(b.Body, nil)
 		}
 		if b.Type == "resource" || b.Type == "data" {
-			m.emptyEphemeral(b, a, attributes(config), scope)
+			m.emptyEphemeral(b, a, m.attributesOf(config), scope)
 		}
 	}
 	instance := 0
@@ -348,7 +348,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		}
 		add := func(name string, b hcl.Body, header hcl.Range, scope bindings, label cty.Value, sample bool) {
 			obj := bindings{}
-			attrs := attributes(b)
+			attrs := m.attributesOf(b)
 			for _, k := range sorted(attrs) {
 				obj[k] = m.eval(attrs[k].Expr, scope)
 			}
@@ -380,14 +380,14 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			continue
 		}
 		name := block.Labels[0]
-		attrs := attributes(block.Body)
+		attrs := m.attributesOf(block.Body)
 		iter := dynamicIterator(name, attrs)
 		if iter == "" {
 			m.add("TFCK_DYNAMIC", "error", "Expected a single iterator name", block.DefRange())
 			continue
 		}
 		a := attrs["for_each"]
-		contents := blocks(block.Body, "content")
+		contents := m.blocksOf(block.Body, "content")
 		if a == nil || len(contents) != 1 {
 			m.add("TFCK_DYNAMIC", "error", "Expected for_each and one content block", block.DefRange())
 			continue
@@ -579,7 +579,7 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 	resource := m.resourceSchema(b, meta)
 	t := m.Provider.Type(resource)
 	vals := bindings{}
-	attrs := attributes(config)
+	attrs := m.attributesOf(config)
 	for _, k := range sorted(attrs) {
 		a := attrs[k]
 		if !identifier(k) {
@@ -606,7 +606,7 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 	if b.Type == "resource" {
 		m.checkProvisioners(b.Body, scope)
 	}
-	for _, l := range blocks(b.Body, "lifecycle") {
+	for _, l := range m.blocksOf(b.Body, "lifecycle") {
 		m.conditions(l.Body, "precondition", scope)
 		post := maps.Clone(scope)
 		post["self"] = cty.DynamicVal
