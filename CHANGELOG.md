@@ -24,6 +24,9 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Show cases in the editor and complete the arguments of resources, nested blocks and module calls. Rewrite `var.names == []` to a length test with `tfck fix --unsafe`.
 - Report invalid module source addresses, unknown backends, experiments, duplicate provider blocks, and references to `each`, `count`, `self`, `path` or `terraform` that `try` would hide. List unused declarations when `TFCK_UNUSED` is enabled.
 - Check the body of a resource, data source or action without instances, and the instance keys in `action_trigger`.
+- Report resource types that the provider does not have, and values outside the ranges and lists in its schema descriptions.
+- Check import blocks further: duplicates, and with a live provider the format of the ID. Warn about misspelled types in `moved` and `removed` blocks, which Terraform ignores.
+- List untyped variables, unpinned modules and providers, and legacy syntax when `TFCK_UNTYPED`, `TFCK_UNPINNED` or `TFCK_LEGACY` is enabled.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

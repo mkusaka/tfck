@@ -165,6 +165,22 @@ func (p fixtureProvider) ValidateEphemeralResourceConfig(ctx context.Context, re
 	return &v6.ValidateEphemeralResourceConfigResponse{Diagnostics: result.Diagnostics}, nil
 }
 
+func (fixtureProvider) ImportResourceState(_ context.Context, req *v6.ImportResourceStateRequest) (*v6.ImportResourceStateResponse, error) {
+	result := &v6.ImportResourceStateResponse{}
+	reject := func(summary, detail string) {
+		result.Diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityError, Summary: summary, Detail: detail}}
+	}
+	switch id := req.ID; {
+	case id == "crash":
+		os.Exit(1)
+	case id == "unconfigured":
+		reject("Provider not configured", "")
+	case !strings.Contains(id, "/"):
+		reject("Unexpected import ID", "expected GROUP/NAME, got "+id)
+	}
+	return result, nil
+}
+
 func validateRules(config *v6.DynamicValue) (*v6.ValidateResourceConfigResponse, error) {
 	result := &v6.ValidateResourceConfigResponse{}
 	v, err := config.Unmarshal(rulesSchema.ValueType())

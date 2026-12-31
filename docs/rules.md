@@ -61,6 +61,14 @@ Provider cardinality checks combine static blocks with conservative collection b
 
 Attribute repairs and `TFCK_HIDDEN_ATTRIBUTE` use the collection's exact element shape when it is known, including with custom iterators and nested dynamic blocks. They do not infer a shape from one element of a heterogeneous collection.
 
+## Facts from the provider schema
+
+These checks need a schema, but no catalog and no list maintained in tfck.
+
+- **TFCK-V013** reports a resource, data source, ephemeral resource or action type that the selected provider does not have. It needs the provider's complete schema; a snapshot trimmed by hand gives false reports.
+- **TFCK-V012** warns about a value outside the range or list in the argument's own description, such as `Possible values: ["A", "B"]` or `must be between 1 and 65535`. Some providers state such limits without validating them. Only complete statements are read; a range with a unit, an exception or a fraction is ignored. Case is ignored as well. If the live provider rejects the value, its own message is shown instead. The same limits are compared with variable validations below.
+- **TFCK-V004** also covers deprecated resource types and nested blocks.
+
 ## Repair details
 
 Provider diagnostics name identifier-only paths such as `ingress.from_portt`, without indices, labels or values. Native HCL uses the argument name for unsupported or computed arguments, the expression (or its traceable input) for a rejected value, and a block header for missing arguments or block counts. If an RPC path cannot identify a single block, tfck uses the closest unambiguous header. JSON retains expression-level ranges for nested values.
@@ -85,7 +93,12 @@ The nearest file applies as a whole; files are not merged. The search ends at th
 
 `off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
 
-`TFCK_UNUSED` runs only when this file sets it to `warn` or `error`. It lists variables, locals and data sources of the root module that nothing refers to. A reference from a variable's own validation does not count. Roots with JSON configuration are skipped.
+Four rules run only when this file sets them to `warn` or `error`. They look at the root module and report valid configuration:
+
+- `TFCK_UNUSED` lists variables, locals and data sources that nothing refers to. A reference from a variable's own validation does not count. Roots with JSON configuration are skipped.
+- `TFCK_UNTYPED` lists variables without a type.
+- `TFCK_UNPINNED` lists registry modules without a version, Git sources without a `ref` and providers without a version constraint.
+- `TFCK_LEGACY` lists `list.0` indexes, templates such as `"${var.a}"` that contain only an expression, and `lookup` without a default.
 
 An unknown rule, level or block is an error with exit status 2. The editor shows it as `TFCK_CONFIG`, uses the default levels, and reanalyzes when the file changes on disk.
 
@@ -126,7 +139,7 @@ The command reanalyzes candidate edits together in memory. If the only remaining
 
 ## Comparing input validation with provider constraints
 
-tfck can compare input validation with a catalog, a live provider, or both. A catalog can declare an inclusive integer range or allowed string values for a resource argument. tfck follows direct variable assignments and supported projections of `each.value` from a map of objects. For the latter, it recognizes an unfiltered `alltrue([for item in values(var.items) : ...])` validation or a comprehension over the map itself.
+tfck can compare input validation with a catalog, the limits in a schema's descriptions, a live provider, or a combination. A catalog can declare an inclusive integer range or allowed string values for a resource argument. tfck follows direct variable assignments and supported projections of `each.value` from a map of objects. For the latter, it recognizes an unfiltered `alltrue([for item in values(var.items) : ...])` validation or a comprehension over the map itself.
 
 - **TFCK_RANGE** reports an explicit integer endpoint beyond the provider's range. For example, `var.delay >= 0 && var.delay <= 1200` allows values above a provider maximum of 900. Adding another validation with `var.delay < 901` closes this gap. Integer guards such as `floor(var.delay) == var.delay` are supported.
 - **TFCK_ENUM** reports a string explicitly allowed by a validation and excluded by the provider enumeration. Supported forms include `contains(["small","large"],var.size)` and equality alternatives joined with `||`.
@@ -235,10 +248,10 @@ After `tfck init` or `terraform init`, tfck reads registry and Git modules throu
 
 ## State migration and import blocks
 
-- **TFCK_MOVED** reports a source that still exists, identical source and destination addresses, conflicting moves, or a cycle. Missing destinations and identical duplicate statements are allowed. Chains and moves between whole addresses and indexed instances are checked using Terraform's distinction between a declaration and an instance. Independent rekeys of the same resource are not a cycle. Cross-resource type compatibility depends on the provider and state and is not checked.
-- **TFCK_REMOVED** requires an unindexed managed resource or module address that is no longer declared. A declaration with zero instances still counts as declared.
-- **TFCK_IMPORT** checks that the root import targets a declared managed resource instance, including in a child module, and has exactly one of `id` or `identity`. An ID must convert to a nonempty string. An identity must match the provider's identity schema when available. A missing root target can be generated by Terraform with `plan -generate-config-out` where supported; a normal plan requires the declaration. Terraform does not execute import blocks declared in child modules. Import `for_each` can iterate tuples and other collections in addition to maps and sets; bindings are checked against the destination's actual instance keys. In JSON, use a JSON collection or a single interpolation that returns a collection, not a plain string containing HCL.
-- Unknown instance keys, unavailable modules and unavailable identity schemas leave reason-specific **TFCK_SCOPE** findings. tfck does not use state, generate configuration, or attempt an import.
+- **TFCK_MOVED** reports a source that still exists, identical source and destination addresses, conflicting moves, or a cycle. Missing destinations and identical duplicate statements are allowed. Chains and moves between whole addresses and indexed instances are checked using Terraform's distinction between a declaration and an instance. Independent rekeys of the same resource are not a cycle. Cross-resource type compatibility depends on the provider and state and is not checked. A source type that the provider does not have, but that resembles one it has, is a warning: Terraform ignores such a block without a message.
+- **TFCK_REMOVED** requires an unindexed managed resource or module address that is no longer declared. A declaration with zero instances still counts as declared. It warns about a misspelled type in the same way.
+- **TFCK_IMPORT** checks that the root import targets a declared managed resource instance, including in a child module, and has exactly one of `id` or `identity`. An ID must convert to a nonempty string. A resource can have only one import block, and one ID given to two resources of the same type is a warning. With `--provider-validation rpc`, the provider parses each known ID, for example to reject an Azure ID with a missing segment or a resource that does not support import. It runs in a separate process without a configuration, so it has no credentials and tfck cannot tell whether the object exists. Many importers need a configured client even to parse an ID; those checks are deferred. An identity must match the provider's identity schema when available. A missing root target can be generated by Terraform with `plan -generate-config-out` where supported; a normal plan requires the declaration. Terraform does not execute import blocks declared in child modules. Import `for_each` can iterate tuples and other collections in addition to maps and sets; bindings are checked against the destination's actual instance keys. In JSON, use a JSON collection or a single interpolation that returns a collection, not a plain string containing HCL.
+- Unknown instance keys, unavailable modules and unavailable identity schemas leave reason-specific **TFCK_SCOPE** findings. tfck does not use state, generate configuration, or read the object to import.
 
 ## Provider blocks, checks and provisioners
 

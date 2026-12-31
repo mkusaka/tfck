@@ -77,11 +77,14 @@ func (item BlockInstance) labelKey() (string, bool) {
 type block struct {
 	fields    map[string]field
 	sensitive bool
-	required  []string
-	ty        cty.Type
-	identity  cty.Type
-	functions map[string]function.Function
-	rpc       func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
+	// deprecated applies to the resource type itself.
+	deprecated bool
+	required   []string
+	ty         cty.Type
+	identity   cty.Type
+	functions  map[string]function.Function
+	rpc        func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
+	importer   *importer
 }
 
 type field struct {
@@ -90,6 +93,7 @@ type field struct {
 	mode                                                                    string
 	nested                                                                  *block
 	min, max                                                                uint64
+	documented                                                              *Constraint
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -250,7 +254,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 	if s == nil {
 		return nil, invalidSchema
 	}
-	b := &block{fields: make(map[string]field, len(s.Attributes)+len(s.NestedBlocks))}
+	b := &block{fields: make(map[string]field, len(s.Attributes)+len(s.NestedBlocks)), deprecated: s.Deprecated}
 	types := make(map[string]cty.Type, len(s.Attributes)+len(s.NestedBlocks))
 	for name, a := range s.Attributes {
 		if a == nil || name == "" {
@@ -268,6 +272,9 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if f.ty == cty.NilType {
 			return nil, invalidSchema
 		}
+		if !f.readOnly {
+			f.documented = documentedConstraint(f.ty, a.Description)
+		}
 		types[name], b.fields[name] = f.ty, f
 	}
 	for name, n := range s.NestedBlocks {
@@ -278,6 +285,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if err := f.nest(n.Block, n.NestingMode, n.MinItems, n.MaxItems); err != nil {
 			return nil, err
 		}
+		f.deprecated = n.Block.Deprecated
 		types[name], b.fields[name] = f.ty, f
 	}
 	for name, f := range b.fields {
@@ -336,6 +344,9 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 	if b != nil {
 		_, name := resourceParts(resource)
 		ds = b.validate(ctx, name, attrs, blocks)
+		if b.deprecated && b.rpc == nil { // A live provider explains it in a warning.
+			ds = append(ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Message: "Deprecated provider type."})
+		}
 	}
 	catalog := r.catalogKey(resource)
 	if reason := r.blocked[catalog]; reason != "" {
@@ -467,6 +478,10 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 			}
 			d.Source = b.rpcSource(blocks, d.rpcPath)
 			d.rpcPath = nil
+			if d.Severity == "error" {
+				// The provider's own finding replaces the one from its description.
+				ds = slices.DeleteFunc(ds, func(x Diagnostic) bool { return x.Code == "TFCK-V012" && x.Attribute == d.Attribute })
+			}
 			ds = append(ds, d)
 		}
 	}
@@ -602,7 +617,9 @@ func (f field) validate(path string, v cty.Value, ds *diagnostics) cty.Value {
 		v = v.Mark("sensitive")
 	}
 	f.checkFlags(path, v, ds)
-	return f.coerce(path, v, ds)
+	v = f.coerce(path, v, ds)
+	f.checkDocumented(path, v, ds)
+	return v
 }
 
 func (f field) blockForm() field {

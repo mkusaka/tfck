@@ -13,7 +13,9 @@ func (m *module) checkAction(b *hcl.Block, meta hcl.Attributes, config hcl.Body,
 		if config != nil {
 			m.checkNestedBody(config, scope)
 		}
-		m.add("TFCK_SCOPE", "deferred", "Action configuration schema unavailable", b.DefRange)
+		if !m.missingType(b, key) {
+			m.add("TFCK_SCOPE", "deferred", "Action configuration schema unavailable", b.DefRange)
+		}
 		return
 	}
 	vals := bindings{}

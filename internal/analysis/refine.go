@@ -30,6 +30,9 @@ func (m *module) checkValidation(resource string, attrs hcl.Attributes, vals bin
 	for _, k := range sorted(vals) {
 		a := attrs[k]
 		rules := m.Provider.Constraints(resource, k)
+		if len(rules) == 0 {
+			rules = m.Provider.Documented(resource, k)
+		}
 		if a == nil || !live && len(rules) == 0 {
 			continue
 		}

@@ -1,0 +1,56 @@
+package provider
+
+import (
+	"testing"
+
+	"github.com/zclconf/go-cty/cty"
+)
+
+func TestDocumentedConstraint(t *testing.T) {
+	for _, tc := range []struct {
+		ty         cty.Type
+		text, want string
+	}{
+		{cty.String, `The mode. Possible values: ["FAST", "SLOW"]`, `one of "FAST", "SLOW"`},
+		{cty.String, `The only type. Possible values: ["ISCSI"]`, `one of "ISCSI"`},
+		{cty.String, "Status. Valid values: `on`, `off` or `auto`.", `one of "on", "off", "auto"`},
+		{cty.String, "Valid values are HOURLY, DAILY, and CUSTOM_SCHEDULE.", `one of "HOURLY", "DAILY", "CUSTOM_SCHEDULE"`},
+		{cty.String, "Possible values include: `a`, `b`.", ""},
+		{cty.String, "Valid values: `a`, `b` and any custom name.", ""},
+		{cty.String, "Valid values: `a`, `b`, etc.", ""},
+		{cty.String, "Valid values: `a`, `b`. For clusters, valid values: `c`, `d`.", ""},
+		{cty.Number, `Possible values: ["1", "2"]`, ""},
+		{cty.Number, "The port. Value must be between 1 and 65535, inclusive.", "integer between 1 and 65535"},
+		{cty.Number, "Dimensions. Must be between 1 and 65,535.", "integer between 1 and 65535"},
+		{cty.Number, "Must be between `-100` and `100`", "integer between -100 and 100"},
+		{cty.Number, "Must be between 0 and 1.5.", ""},
+		{cty.Number, "The timeout in seconds, between 1 and 24 hours.", ""},
+		{cty.Number, "Must be between 10 and 100, or 0 to disable it.", ""},
+		{cty.Number, "Between 0 and 20. For larger instances, from 0 to 200.", ""},
+		{cty.Number, "Mode bits between 0000 and 0777.", ""},
+		{cty.Number, "Between 0 and 10, exclusive.", ""},
+		{cty.Number, "Between 1 and 5. For clusters, between 1 and 9.", ""},
+		{cty.String, "A name between 1 and 63.", ""},
+	} {
+		got := ""
+		if c := documentedConstraint(tc.ty, tc.text); c != nil {
+			got = c.Expectation("x")
+		}
+		if got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func FuzzDocumentedConstraint(f *testing.F) {
+	f.Add("between 1 and 2.")
+	f.Add(`Possible values: ["A", "B"]`)
+	f.Fuzz(func(t *testing.T, text string) {
+		if c := documentedConstraint(cty.Number, text); c != nil && c.Min >= c.Max {
+			t.Fatal("empty range", c)
+		}
+		if c := documentedConstraint(cty.String, text); c != nil && len(c.Values) == 0 {
+			t.Fatal("empty list")
+		}
+	})
+}

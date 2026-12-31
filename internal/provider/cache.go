@@ -368,6 +368,24 @@ func (c *schemaCache) lookup(key, address, name string) *block {
 	if c == nil || c.ctx.Err() != nil {
 		return nil
 	}
+	archive := c.archive(address)
+	if archive == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, known := c.blocks[key]
+	if !known {
+		b = archive.block(name)
+		c.blocks[key] = b
+	}
+	return b
+}
+
+func (c *schemaCache) archive(address string) *providerSchemaCache {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.providers[address]
@@ -389,15 +407,7 @@ func (c *schemaCache) lookup(key, address, name string) *block {
 			}
 		}
 	}
-	if p.archive == nil {
-		return nil
-	}
-	b, known := c.blocks[key]
-	if !known {
-		b = p.archive.block(name)
-		c.blocks[key] = b
-	}
-	return b
+	return p.archive
 }
 
 func validH1(hash string) bool {

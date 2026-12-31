@@ -27,6 +27,21 @@ func (m *module) stateAddress(b *hcl.Block, attr *hcl.Attribute, name, code stri
 	return a
 }
 
+// misspelledType warns about a source address that can never match an object.
+// Terraform ignores such a block without a message. A type without a similar
+// name may have existed in an older version of the provider.
+func (m *module) misspelledType(a stateAddress, code string, r hcl.Range) {
+	if a.moduleOnly() || strings.HasPrefix(a.last().name, "data.") || strings.HasPrefix(a.last().name, "ephemeral.") {
+		return
+	}
+	typ, _, _ := strings.Cut(a.last().name, ".")
+	details, missing := m.Provider.MissingType(provider.ResourceKey(m.resourceProvider(typ, nil), typ))
+	if missing && details.Suggestion != "" {
+		details.Actual = typ
+		m.addDetails(details, code, "warning", "The provider has no such resource type, so this block has no effect", r)
+	}
+}
+
 func (m *module) checkRemoved(b *hcl.Block) {
 	from := attributes(b.Body)["from"]
 	a := m.stateAddress(b, from, "from", "TFCK_REMOVED", nil)
@@ -42,6 +57,7 @@ func (m *module) checkRemoved(b *hcl.Block) {
 		m.addDetails(provider.Details{Expected: "unindexed managed resource or module address"}, "TFCK_REMOVED", "error", "Invalid removed target", r)
 		return
 	}
+	m.misspelledType(a, "TFCK_REMOVED", r)
 	if _, d, uncertain := m.lookupAddress(a, true, true); d != nil {
 		m.addDetails(provider.Details{Expected: "no declaration at the removed address", Actual: kind + " declaration", Suggestion: "Remove the declaration or the removed block."}, "TFCK_REMOVED", "error", "Removed "+kind+" still exists", r, d.pos)
 	} else if uncertain {
@@ -79,6 +95,7 @@ func (m *module) collectMoves(moves *[]moveStatement) {
 			m.addDetails(provider.Details{Expected: "different source and destination addresses", Actual: "the same address"}, "TFCK_MOVED", "error", "Redundant move statement", t, f)
 			continue
 		}
+		m.misspelledType(from, "TFCK_MOVED", f)
 		whole := from.last().key == cty.NilVal && to.last().key == cty.NilVal
 		if _, d, uncertain := m.lookupAddress(from, false, whole); d != nil {
 			m.addDetails(provider.Details{Expected: "no object at the moved source", Actual: "source still declared", Suggestion: "Remove or rename the source declaration, or remove the moved block."}, "TFCK_MOVED", "error", "Moved object still exists", f, d.pos, t)

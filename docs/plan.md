@@ -52,9 +52,9 @@ Provisioners other than the built-in ones stay deferred: whether their plugin is
 
 ### Wider checks that need no state
 
-| Check | What it finds | What it needs |
-| --- | --- | --- |
-| Duplicate names | Two resources of one type with the same literal unique name, or `create_before_destroy` with a fixed name | A reviewed list of unique arguments, since schemas do not record uniqueness |
+Checks should follow from the language, a schema or the provider itself. Rules that need a maintained list for one cloud are out of scope, such as which names must be unique. A schema records no uniqueness.
+
+Import IDs: AWS and Google importers mostly crash without a configured client, so their IDs are rarely checked. Passing made-up credentials would be specific to each provider.
 
 Forced replacement cannot be read from a schema. The provider reports it only while planning against a prior object.
 
