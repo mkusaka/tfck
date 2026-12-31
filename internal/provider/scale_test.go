@@ -62,7 +62,7 @@ func BenchmarkLargeSchema(b *testing.B) {
 	}
 	load := func(b *testing.B) *Registry {
 		r, err := Load(path, "")
-		if err != nil || len(r.types) != len(resources)+2 {
+		if err != nil || len(r.types) != len(resources)+3 { // The provider configuration and two built-in types.
 			b.Fatal("schema load failed")
 		}
 		return r
