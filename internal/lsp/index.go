@@ -166,6 +166,9 @@ func (m *module) value(name string) cty.Value {
 	} else if s.expr != nil {
 		m.values[name] = m.evaluate(s.expr)
 	}
+	if s.contract != nil {
+		m.values[name] = m.values[name].WithMarks(s.contract.marks)
+	}
 	return m.values[name]
 }
 func (m *module) evaluate(e hcl.Expression) cty.Value {
@@ -189,7 +192,7 @@ func (m *module) evaluate(e hcl.Expression) cty.Value {
 	// projection once using the declared element and key types.
 	if f, ok := e.(*hclsyntax.ForExpr); ok && !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
 		source, ds := f.CollExpr.Value(ctx)
-		if ds.HasErrors() || !source.Type().IsCollectionType() {
+		if ds.HasErrors() || source.ContainsMarked() || !source.Type().IsCollectionType() {
 			return v
 		}
 		inner := ctx.NewChild()
@@ -208,7 +211,7 @@ func (m *module) evaluate(e hcl.Expression) cty.Value {
 		if ds.HasErrors() {
 			return v
 		}
-		elem := item.Type()
+		elem := visibleType(item)
 		if f.Group {
 			elem = cty.List(elem)
 		}
@@ -219,6 +222,13 @@ func (m *module) evaluate(e hcl.Expression) cty.Value {
 	}
 	return v
 }
+func visibleType(v cty.Value) cty.Type {
+	if v.ContainsMarked() {
+		return cty.DynamicPseudoType
+	}
+	return v.Type()
+}
+
 func (m *module) each(idx *index, pos int) cty.Type {
 	for _, b := range idx.scopes {
 		if pos < b.start || pos > b.end {
@@ -228,7 +238,7 @@ func (m *module) each(idx *index, pos int) cty.Type {
 		if pos >= arg.Range.Start.Byte && pos <= arg.Range.End.Byte {
 			continue
 		}
-		t := m.evaluate(arg.Expr).Type()
+		t := visibleType(m.evaluate(arg.Expr))
 		elem := cty.DynamicPseudoType
 		switch {
 		case t.IsMapType(), t.IsSetType():
@@ -255,7 +265,7 @@ func (m *module) describe(idx *index, pos int, name string) cty.Type {
 		t = m.each(idx, pos)
 		parts = parts[1:]
 	} else if len(parts) >= 2 {
-		t = m.value(strings.Join(parts[:2], ".")).Type()
+		t = visibleType(m.value(strings.Join(parts[:2], ".")))
 		parts = parts[2:]
 	} else {
 		return cty.DynamicPseudoType

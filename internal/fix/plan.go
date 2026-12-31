@@ -282,12 +282,8 @@ func withoutConflicts(candidates []*repair, notes *skipNotes) []*repair {
 			if a.file != b.file || b.changes[0].Start > a.changes[len(a.changes)-1].End {
 				break
 			}
-			for _, x := range a.changes {
-				for _, y := range b.changes {
-					if overlaps(x.Span, y.Span) {
-						conflict[i], conflict[j] = true, true
-					}
-				}
+			if changesConflict(a.changes, b.changes) {
+				conflict[i], conflict[j] = true, true
 			}
 		}
 	}
@@ -302,16 +298,6 @@ func withoutConflicts(candidates []*repair, notes *skipNotes) []*repair {
 	return keep
 }
 
-func overlaps(a, b Span) bool {
-	if a.Start == b.Start {
-		return true
-	}
-	if a.Start > b.Start {
-		a, b = b, a
-	}
-	return b.Start < a.End
-}
-
 func sortChanges(edits []change) {
 	slices.SortStableFunc(edits, func(a, b change) int { return cmp.Compare(a.Start, b.Start) })
 }
@@ -323,11 +309,11 @@ func apply(src []byte, edits []change) []byte {
 	out := make([]byte, 0, len(src))
 	last := 0
 	for _, e := range edits {
-		out = append(out, src[last:e.Start]...)
+		out = keepGap(out, src, last, e.Start)
 		out = append(out, e.text...)
 		last = e.End
 	}
-	return append(out, src[last:]...)
+	return keepGap(out, src, last, len(src))
 }
 
 func rebaseChanges(changes, prior []change) ([]change, bool) {

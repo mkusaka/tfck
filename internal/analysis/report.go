@@ -162,14 +162,8 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 	if strings.HasPrefix(r.Filename, installedModules) && advice(code, level) {
 		return nil // The caller cannot edit installed code.
 	}
-	certainty := "definite"
-	if level == "deferred" {
-		certainty = "unknown"
-	} else if s.possible > 0 {
-		// The finding holds for every instance or element, if any exists.
-		certainty = "possible"
-	}
-	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
+	// A conditional finding holds for every instance or element, if any exists.
+	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: findingCertainty(level, s.possible > 0), Message: msg, Range: s.loc(r)}
 	if s.ruleSource != "" && strings.HasPrefix(code, "TFCK-V") {
 		d.Provider, d.ProviderVersion, _ = s.Provider.DiagnosticProvenance(s.ruleSource, code)
 	}

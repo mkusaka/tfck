@@ -2,6 +2,7 @@ package fix
 
 import (
 	"bytes"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,40 @@ func TestConflictingSplices(t *testing.T) {
 	kept := withoutConflicts([]*repair{a, b, c}, &skipNotes{stderr: &stderr})
 	if len(kept) != 1 || kept[0] != c || strings.Count(stderr.String(), "overlapping edits") != 2 {
 		t.Fatal(kept, stderr.String())
+	}
+}
+
+func TestApplySplices(t *testing.T) {
+	src := []byte("a\x00\r\n😃tail")
+	edits := []change{{Span{0, 0}, "!"}, {Span{1, 2}, ""}, {Span{2, 4}, "\n"}, {Span{8, 10}, "β"}, {Span{12, 12}, "]"}}
+	if got := apply(src, edits); string(got) != "!a\n😃βil]" || string(src) != "a\x00\r\n😃tail" {
+		t.Fatalf("wrong patch: %q (original %q)", got, src)
+	}
+	if got := apply(src, nil); !bytes.Equal(got, src) {
+		t.Fatal("empty patch changed the source")
+	}
+
+	const seed = 2357
+	rng := rand.New(rand.NewPCG(seed, 0))
+	for i := range 256 {
+		src := make([]byte, rng.IntN(80))
+		for j := range src {
+			src[j] = byte(rng.Uint32())
+		}
+		var edits []change
+		for start := rng.IntN(len(src) + 1); start <= len(src); {
+			end := start + rng.IntN(len(src)-start+1)
+			edits = append(edits, change{Span{start, end}, string(rune('a' + rng.IntN(26)))})
+			start = max(start+1, end) + rng.IntN(3)
+		}
+		want := string(src)
+		for j := len(edits) - 1; j >= 0; j-- {
+			e := edits[j]
+			want = want[:e.Start] + e.text + want[e.End:]
+		}
+		if got := apply(src, edits); string(got) != want {
+			t.Fatalf("seed %d case %d: got %q, want %q", seed, i, got, want)
+		}
 	}
 }
 

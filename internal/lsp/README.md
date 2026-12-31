@@ -24,6 +24,8 @@ Static diagnostics arrive first. Provider startup and validation do not block st
 | Cancellation | Requests accept `$/cancelRequest`. Superseded diagnostics are canceled and checked before publication | Cancellation is cooperative. A parse or builtin call already running may finish first |
 | Output | Diagnostics show the original message followed by short Expected, Actual, Suggestion and Provider message lines when available. The code remains a separate field, and data retains the diagnostic details | Deferred checks appear as information. Diagnostics without an open primary or related range remain available through the CLI |
 
+Hover and completion do not expose object keys inferred from marked values. Outgoing byte ranges are clamped to the buffer and snap back to a UTF-8 character boundary. An incoming change that splits a UTF-16 surrogate pair is rejected.
+
 The end-to-end editor check changes `nullable` from true to false and back in one process. It compares each diagnostic set with a fresh process and verifies that a `try` fallback for an optional attribute becomes unreachable only while the parent is non-nullable.
 
 ### Diagnostic quick fixes

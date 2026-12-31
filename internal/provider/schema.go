@@ -411,16 +411,23 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 				d.Code, d.Message = "TFCK_SCOPE", "Provider configuration validation RPC did not complete."
 			}
 			_, endsAtAttribute := rpcAttribute(d.rpcPath.LastStep())
-			if d.Severity == "error" && (endsAtAttribute && unknown[d.Attribute] || d.Attribute == "" && len(unknown) > 0) {
-				d.Severity = "deferred"
+			descendant := false
+			for path := range unknown {
+				if strings.HasPrefix(d.Attribute, path+".") {
+					descendant = true
+					break
+				}
+			}
+			severity, possible := rpcCountFinding(d.Severity, d.Attribute == "" && len(unknown) > 0, unknown[d.Attribute], descendant, endsAtAttribute)
+			if severity != d.Severity {
+				d.Severity = severity
 				d.Message = "Provider validation depends on an unknown block count."
 				d.Details = Details{}
 			}
-			for path := range unknown {
-				if strings.HasPrefix(d.Attribute, path+".") || !endsAtAttribute && d.Attribute == path {
-					d.Possible = true
-					break
-				}
+			d.Possible = d.Possible || possible
+			if !showDetails && d.Attribute != "" && !schemaPath(b.ty, d.Attribute) {
+				// A provider can also echo a value in an attribute step.
+				d.Attribute, d.topLevel = "", false
 			}
 			d.Source = b.rpcSource(blocks, d.rpcPath)
 			d.rpcPath = nil
@@ -428,6 +435,20 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 		}
 	}
 	return ds
+}
+
+// Only names supplied by the static schema may survive a redacted response.
+func schemaPath(ty cty.Type, path string) bool {
+	for name := range strings.SplitSeq(path, ".") {
+		for ty.IsCollectionType() {
+			ty = ty.ElementType()
+		}
+		if !ty.IsObjectType() || !ty.HasAttribute(name) {
+			return false
+		}
+		ty = ty.AttributeType(name)
+	}
+	return true
 }
 
 type diagnostics []Diagnostic

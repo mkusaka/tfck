@@ -16,6 +16,7 @@ type contract struct {
 	defaults   *typeexpr.Defaults
 	nullable   bool
 	fallback   string
+	marks      cty.ValueMarks
 }
 
 func variable(attrs hcl.Attributes, s *symbol) {
@@ -28,13 +29,25 @@ func variable(attrs hcl.Attributes, s *symbol) {
 			s.typ = typ.WithoutOptionalAttributesDeep()
 		}
 	}
-	if attr := attrs["nullable"]; attr != nil {
+	flag := func(name string) bool {
+		attr := attrs[name]
+		if attr == nil {
+			return name == "nullable"
+		}
 		v, ds := attr.Expr.Value(nil)
 		if !ds.HasErrors() {
-			flag, err := convert.Convert(v, cty.Bool)
-			if err == nil && flag.IsKnown() && !flag.IsNull() {
-				c.nullable = flag.True()
+			value, err := convert.Convert(v, cty.Bool)
+			if err == nil && value.IsKnown() && !value.IsNull() {
+				return value.True()
 			}
+		}
+		// An incomplete editor buffer is not evidence that a mark was removed.
+		return true
+	}
+	c.nullable = flag("nullable")
+	for _, name := range []string{"sensitive", "ephemeral"} {
+		if flag(name) {
+			c.marks = cty.NewValueMarks(c.marks, name)
 		}
 	}
 	if val := attrs["default"]; val != nil {

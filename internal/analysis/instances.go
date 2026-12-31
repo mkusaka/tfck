@@ -41,8 +41,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 				}
 			}
 		}
-		m.budget--
-		if m.budget < 0 || m.ctx.Err() != nil {
+		var allowed bool
+		m.budget, allowed = expansionSlot(m.budget)
+		if !allowed || m.ctx.Err() != nil {
 			m.add("TFCK_LIMIT", "deferred", "Expansion budget exceeded", b.DefRange)
 			return cty.DynamicVal
 		}
@@ -414,8 +415,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			if m.ctx.Err() != nil {
 				return false
 			}
-			m.budget--
-			if m.budget < 0 {
+			var allowed bool
+			m.budget, allowed = expansionSlot(m.budget)
+			if !allowed {
 				m.add("TFCK_LIMIT", "deferred", "Dynamic expansion exceeds budget", a.Range)
 				return false
 			}

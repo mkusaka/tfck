@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,29 @@ func TestCommands(t *testing.T) {
 		}
 	}
 }
+
+type failFirstWrite struct{ bytes.Buffer }
+
+func (w *failFirstWrite) Write(p []byte) (int, error) {
+	if w.Len() == 0 {
+		w.Buffer.WriteByte(0)
+		return 0, errors.New("fixture write failed")
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestTextReportWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(`locals { x = try(null, "unused") }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out failFirstWrite
+	var stderr bytes.Buffer
+	if status := run([]string{"diagnose", root}, &out, &stderr); status != 2 {
+		t.Fatalf("partial report must exit 2, got %d", status)
+	}
+}
+
 func TestCatalog(t *testing.T) {
 	var out bytes.Buffer
 	if run([]string{"catalog", "../../internal/provider/testdata/aws-manifest.json"}, &out, &out) != 0 || !strings.Contains(out.String(), "provenance") {
