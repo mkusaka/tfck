@@ -27,6 +27,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Report resource types that the provider does not have, and values outside the ranges and lists in its schema descriptions.
 - Check import blocks further: duplicates, and with a live provider the format of the ID. Warn about misspelled types in `moved` and `removed` blocks, which Terraform ignores.
 - List untyped variables, unpinned modules and providers, and legacy syntax when `TFCK_UNTYPED`, `TFCK_UNPINNED` or `TFCK_LEGACY` is enabled.
+- Read and search the documentation offline with `tfck docs` and `tfck docs search`.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
 - Read `TF_VAR_` inputs in concrete mode without ever displaying their values.

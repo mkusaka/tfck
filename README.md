@@ -32,6 +32,8 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 
 ## Commands
 
+<!-- desc: Commands, analysis modes, report formats and exit status codes. -->
+
 | Command | Purpose |
 | --- | --- |
 | `diagnose DIR`, `check DIR` | Text, JSON, SARIF or GitHub annotation diagnostics |
@@ -44,6 +46,7 @@ The queue example deliberately allows integer delays up to 1200 while the illust
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
 | `affected [DIR] --base REV` | List the root modules that changes can affect |
 | `repository [DIR]` | Check root modules against each other: shared state and remote state outputs |
+| `docs [ID]`, `docs search QUERY` | Browse and search the documentation offline |
 | `lsp` | Start the language server over standard input/output |
 
 Symbolic mode is the default. It keeps variables unknown even with defaults, tries permitted values and each `.tfvars` file in the root as separate [cases](docs/rules.md#cases), and ignores `TF_VAR_*`, so CI results do not depend on those environment variables. Concrete mode reads defaults, `TF_VAR_name`, `terraform.tfvars`, `terraform.tfvars.json`, auto variable files in filename order, then explicit variable files in argument order (later sources win). An explicit variable file selects concrete evaluation. Relative variable filenames resolve against the module. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions. See [input rules](docs/rules.md#input-recovery-and-provider-selection) for parsing and privacy.
@@ -57,6 +60,10 @@ Run `tfck schema DIR` on a trusted root that `terraform init` has prepared to on
 An explicit `--schema FILE` snapshot from `terraform providers schema -json` takes precedence over matching cached resource types. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
 
 `tfck diagnose DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin [ADDRESS=]FILE` to select trusted executables explicitly instead of discovery. Use an address such as `hashicorp/google-beta` to pin the binary to that source. Without an address, tfck tries to match the executable name to a declared provider, then falls back to an unambiguous resource type match. Schemas are selected through each module's `required_providers` and provider aliases and remaps; a missing schema defers validation rather than using another addressed provider's schema. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. The language server is also static by default; `tfck lsp --provider-validation rpc` adds [background validation](internal/lsp/README.md#optional-provider-validation) for trusted workspaces. See [provider limits](internal/provider/README.md).
+
+## Offline documentation
+
+The binary contains the documentation of its version. `tfck docs` lists the sections, `tfck docs rules/cases` prints one with its subsections, and `tfck docs --all` prints everything. `tfck docs search "ignore a finding"` ranks up to five sections as JSON; it accepts English queries and diagnostic codes such as `TFCK_MOVED`.
 
 ## Pull requests
 

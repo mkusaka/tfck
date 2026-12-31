@@ -37,7 +37,9 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `tfck checks Terraform configurations without state.
+const usage = `Agents: start with tfck docs, or tfck docs search "QUERY" with an English query or a diagnostic code.
+
+tfck checks Terraform configurations without state.
 
 Usage
   tfck diagnose [DIR] [options]    Check a root module (alias: check)
@@ -52,6 +54,8 @@ Usage
   tfck affected [DIR] --base REV   List root modules that changes since REV can affect
   tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
   tfck lsp [options]               Start the language server on stdio
+  tfck docs [ID]                   Browse the documentation of this version offline
+  tfck docs search "QUERY"         Search it (JSON)
   tfck version                     Print the version
 
 Options
@@ -82,6 +86,10 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			exit = fail("Internal failure. Input details redacted.")
 		}
 	}()
+	if len(args) > 1 && args[0] == "docs" && (args[1] == "--help" || args[1] == "-h") {
+		fmt.Fprintln(out, docsUsage)
+		return 0
+	}
 	if len(args) == 0 || args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		fmt.Fprintln(out, usage)
 		return 0
@@ -98,6 +106,8 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 			return fail("Invalid constraint manifest")
 		}
 		return 0
+	case "docs":
+		return docs(args[1:], out, errOut)
 	case "affected":
 		return affected(args[1:], out, errOut)
 	case "repository":
