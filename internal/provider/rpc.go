@@ -28,9 +28,8 @@ import (
 )
 
 type connection struct {
-	raw      *tfclient.RawClient
-	cancel   context.CancelFunc
-	importer *importer
+	raw    *tfclient.RawClient
+	cancel context.CancelFunc
 }
 
 var errAttach = errors.New("provider startup or schema retrieval failed")
@@ -199,7 +198,6 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 	// The upstream schema adapter uses context.Background internally.
 	// Killing the subprocess bounds that initial exchange as well.
 	c = started
-	c.importer = &importer{ctx: ctx, path: binaryPath}
 	schema, err = c.discover()
 	if err != nil || schema == nil {
 		return nil, nil, nil, errAttach
@@ -212,9 +210,6 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 		}
 		if b.ty != cty.NilType && !strings.HasPrefix(name, "action.") {
 			b.rpc = c.validate
-			if name != configName && !strings.Contains(name, ".") {
-				b.importer = c.importer
-			}
 		}
 		types[name] = b
 	}
@@ -242,9 +237,6 @@ func (c *connection) discover() (*typ.GetProviderSchemaResponse, error) {
 }
 
 func (c *connection) close() {
-	if c.importer != nil {
-		c.importer.close()
-	}
 	c.cancel()
 	c.raw.Kill()
 }
@@ -257,12 +249,12 @@ func (r *Registry) Close() {
 		c.close()
 	}
 	for _, b := range r.types {
-		b.rpc, b.importer = nil, nil
+		b.rpc = nil
 	}
 	for _, group := range r.plain {
 		for _, schemas := range group {
 			for _, b := range schemas {
-				b.rpc, b.importer = nil, nil
+				b.rpc = nil
 			}
 		}
 	}

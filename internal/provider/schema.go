@@ -84,7 +84,6 @@ type block struct {
 	identity   cty.Type
 	functions  map[string]function.Function
 	rpc        func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
-	importer   *importer
 }
 
 type field struct {
