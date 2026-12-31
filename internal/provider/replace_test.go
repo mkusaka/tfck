@@ -46,7 +46,7 @@ func queue() *schema.Resource {
 		names.AttrName: {Type: schema.TypeString, Required: true, ForceNew: true},
 		"location": helper.Location(),
 		"tags": helper.Tags(true),
-		"delay": {Type: schema.TypeInt, Optional: true},
+		"delay": {Type: schema.TypeInt, Optional: true, Default: 30},
 		"kind": {Type: schema.TypeString, Optional: true, ForceNew: forced},
 		"rule": {Type: schema.TypeList, Optional: true, Elem: &schema.Resource{Schema: map[string]*schema.Schema{
 			"delay": {Type: schema.TypeInt, Optional: true, ForceNew: true},
@@ -68,13 +68,13 @@ func (r *topic) Schema() {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
 		"name": schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
 		"mode": schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIfConfigured()}},
-		"size": schema.Int64Attribute{Optional: true},
+		"size": schema.Int64Attribute{Optional: true, Computed: true, Default: int64default.StaticInt64(-5)},
 	}}
 }`,
 		"service/queue_data_source.go": "package service\nvar d = map[string]*schema.Schema{\"name\": {Type: 1, Required: true}}\nvar _ = \"x_queue\"\n",
 		"service/broken.go":            "package service\nfunc {",
 	}
-	got, err := replacingArguments(t.Context(), sourceArchive(t, files), map[string][]string{
+	got, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{
 		"x_queue":        {"name", "location", "tags", "delay", "kind", "rule"},
 		"x_queue_policy": {"name", "policy"},
 		"x_topic":        {"name", "mode", "size"},
@@ -83,10 +83,15 @@ func (r *topic) Schema() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string][]string{"x_queue": {"location", "name"}, "x_topic": {"name"}}; !reflect.DeepEqual(got, want) {
+	want := map[string]ArgumentFacts{
+		"x_queue":        {[]string{"location", "name"}, map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": ""}},
+		"x_queue_policy": {nil, map[string]string{"name": "", "policy": ""}},
+		"x_topic":        {[]string{"name"}, map[string]string{"name": "", "mode": "", "size": "-5"}},
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if _, err := replacingArguments(t.Context(), bytes.NewReader([]byte("not an archive")), nil); err == nil {
+	if _, err := sourceArguments(t.Context(), bytes.NewReader([]byte("not an archive")), nil); err == nil {
 		t.Fatal("accepted a broken archive")
 	}
 }

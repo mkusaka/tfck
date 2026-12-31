@@ -58,7 +58,22 @@ type sourceFunc struct {
 
 type sourceSchema struct {
 	file   *sourceFile
-	fields map[string]sourceFact
+	fields map[string]sourceField
+}
+
+type sourceField struct {
+	fact sourceFact
+	// value is the JSON form of a literal default, "" without a default and
+	// unknownDefault if the source computes it.
+	value string
+}
+
+const unknownDefault = "?"
+
+// ArgumentFacts is what a provider's source says about one resource type.
+type ArgumentFacts struct {
+	Replace  []string          `json:"replace,omitempty"`
+	Defaults map[string]string `json:"defaults,omitempty"` // Every argument whose default is certain.
 }
 
 type sourceFact int
@@ -78,9 +93,9 @@ type providerSource struct {
 
 var quotedType = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
 
-// replacingArguments reads a gzipped source tree. The arguments maps each
+// sourceArguments reads a gzipped source tree. The arguments maps each
 // resource type to the arguments that a configuration can set.
-func replacingArguments(ctx context.Context, archive io.Reader, arguments map[string][]string) (map[string][]string, error) {
+func sourceArguments(ctx context.Context, archive io.Reader, arguments map[string][]string) (map[string]ArgumentFacts, error) {
 	z, err := gzip.NewReader(io.LimitReader(archive, maxSourceArchive))
 	if err != nil {
 		return nil, errProviderSource
@@ -162,9 +177,9 @@ func replacingArguments(ctx context.Context, archive io.Reader, arguments map[st
 			src.collect(f)
 		}
 	}
-	out := map[string][]string{}
+	out := map[string]ArgumentFacts{}
 	for typ, names := range arguments {
-		if found := src.replacing(typ, names); len(found) > 0 {
+		if found := src.facts(typ, names); len(found.Replace)+len(found.Defaults) > 0 {
 			out[typ] = found
 		}
 	}
@@ -218,17 +233,17 @@ func (s *providerSource) collect(f *sourceFile) {
 		if _, isMap := x.Type.(*ast.MapType); !isMap || len(x.Elts) == 0 {
 			return true
 		}
-		fields, outputs := map[string]sourceFact{}, 0
+		fields, outputs := map[string]sourceField{}, 0
 		for _, e := range x.Elts {
 			kv, ok := e.(*ast.KeyValueExpr)
 			if !ok {
 				return true
 			}
-			fact := s.field(f, kv.Value, 0)
-			if fact == outputField {
+			got := s.field(f, kv.Value, 0)
+			if got.fact == outputField {
 				outputs++
-			} else if name := s.name(f, kv.Key); fact != noField && name != "" {
-				fields[name] = fact
+			} else if name := s.name(f, kv.Key); got.fact != noField && name != "" {
+				fields[name] = got
 			}
 		}
 		if len(fields) == 0 || 2*(len(fields)+outputs) < len(x.Elts) {
@@ -256,13 +271,13 @@ func (s *providerSource) name(f *sourceFile, e ast.Expr) string {
 	return ""
 }
 
-func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceFact {
+func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceField {
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
 	switch x := e.(type) {
 	case *ast.CompositeLit:
-		return literalField(x)
+		return s.literalField(f, x)
 	case *ast.CallExpr:
 		var callee *sourceFunc
 		switch fun := x.Fun.(type) {
@@ -275,41 +290,98 @@ func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceFact 
 				}
 			}
 		}
+		unclear := sourceField{undecided, unknownDefault}
 		if callee == nil || callee.decl.Body == nil || depth > 4 {
-			return undecided
+			return unclear
 		}
-		fact := noField
+		found := sourceField{}
 		ast.Inspect(callee.decl.Body, func(n ast.Node) bool {
 			if _, nested := n.(*ast.FuncLit); nested {
 				return false
 			}
 			if ret, ok := n.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				if got := s.field(callee.file, ret.Results[0], depth+1); fact == noField {
-					fact = got
-				} else if fact != got {
-					fact = undecided
+				got := s.field(callee.file, ret.Results[0], depth+1)
+				if found.fact == noField {
+					found = got
+				} else {
+					if found.fact != got.fact {
+						found.fact = undecided
+					}
+					if found.value != got.value {
+						found.value = unknownDefault
+					}
 				}
 			}
 			return true
 		})
-		if fact == noField {
-			return undecided
+		if found.fact == noField {
+			return unclear
 		}
-		return fact
+		return found
 	}
-	return noField
+	return sourceField{}
 }
 
-func literalField(x *ast.CompositeLit) sourceFact {
+// defaultValue decodes a literal, a string constant, or a static default of
+// the plugin framework such as stringdefault.StaticString("x").
+func (s *providerSource) defaultValue(f *sourceFile, e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		switch x.Kind {
+		case token.STRING:
+			text, err := strconv.Unquote(x.Value)
+			if err == nil {
+				return strconv.Quote(text)
+			}
+		case token.INT, token.FLOAT:
+			if n, err := strconv.ParseFloat(strings.ReplaceAll(x.Value, "_", ""), 64); err == nil {
+				return strconv.FormatFloat(n, 'g', -1, 64)
+			}
+		}
+	case *ast.UnaryExpr:
+		if n := s.defaultValue(f, x.X); x.Op == token.SUB && n != unknownDefault && !strings.HasPrefix(n, "\"") {
+			return "-" + n
+		}
+	case *ast.Ident:
+		switch x.Name {
+		case "true", "false":
+			return x.Name
+		case "nil":
+			return ""
+		}
+		if text, ok := s.packages[f.dir].consts[x.Name]; ok {
+			return strconv.Quote(text)
+		}
+	case *ast.SelectorExpr:
+		if alias, ok := x.X.(*ast.Ident); ok {
+			if p := s.imported(f, alias.Name); p != nil {
+				if text, ok := p.consts[x.Sel.Name]; ok {
+					return strconv.Quote(text)
+				}
+			}
+		}
+	case *ast.CallExpr:
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok && len(x.Args) == 1 && strings.HasPrefix(sel.Sel.Name, "Static") {
+			return s.defaultValue(f, x.Args[0])
+		}
+		if name, ok := x.Fun.(*ast.Ident); ok && name.Name == "string" && len(x.Args) == 1 {
+			return s.defaultValue(f, x.Args[0])
+		}
+	}
+	return unknownDefault
+}
+
+func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit) sourceField {
+	value := ""
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
 		if !ok {
-			return noField
+			return sourceField{}
 		}
 		key, ok := kv.Key.(*ast.Ident)
 		if !ok {
-			return noField
+			return sourceField{}
 		}
 		switch key.Name {
 		case "Required", "Optional":
@@ -318,6 +390,10 @@ func literalField(x *ast.CompositeLit) sourceFact {
 			isField, computed = true, true
 		case "Type", "CustomType", "ElementType", "NestedObject", "Attributes":
 			isField = true
+		case "Default":
+			value = s.defaultValue(f, kv.Value)
+		case "DefaultFunc":
+			value = unknownDefault
 		case "ForceNew":
 			if v, ok := kv.Value.(*ast.Ident); ok && v.Name == "true" {
 				fact = replacesResource
@@ -339,17 +415,17 @@ func literalField(x *ast.CompositeLit) sourceFact {
 	}
 	switch {
 	case !isField:
-		return noField
+		return sourceField{}
 	case computed && !settable:
-		return outputField
+		return sourceField{fact: outputField}
 	}
-	return fact
+	return sourceField{fact, value}
 }
 
-// replacing picks the literal that describes a type. Several resources of one
+// facts picks the literal that describes a type. Several resources of one
 // service often look alike, so a file that names the type comes first, and
 // candidates of equal rank must agree.
-func (s *providerSource) replacing(typ string, names []string) []string {
+func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 	arguments := make(map[string]bool, len(names))
 	for _, name := range names {
 		arguments[name] = true
@@ -391,21 +467,37 @@ func (s *providerSource) replacing(typ string, names []string) []string {
 			best = max(best, score)
 		}
 	}
-	var out []string
+	out := ArgumentFacts{Defaults: map[string]string{}}
 	for _, name := range names {
-		replaces, known := true, false
+		var agreed sourceField
+		known := false
 		for _, r := range all {
 			if r.score < best-0.05 {
 				continue
 			}
-			known = true
-			replaces = replaces && r.schema.fields[name] == replacesResource
+			got, ok := r.schema.fields[name]
+			if !ok {
+				got = sourceField{undecided, unknownDefault}
+			}
+			if !known {
+				agreed, known = got, true
+				continue
+			}
+			if agreed.fact != got.fact {
+				agreed.fact = undecided
+			}
+			if agreed.value != got.value {
+				agreed.value = unknownDefault
+			}
 		}
-		if known && replaces {
-			out = append(out, name)
+		if known && agreed.fact == replacesResource {
+			out.Replace = append(out.Replace, name)
+		}
+		if known && agreed.value != unknownDefault {
+			out.Defaults[name] = agreed.value
 		}
 	}
-	slices.Sort(out)
+	slices.Sort(out.Replace)
 	return out
 }
 
