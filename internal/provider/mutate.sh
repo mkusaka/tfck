@@ -70,6 +70,12 @@ mutate finding_policy FindingCertainty \
 mutate finding_policy ExpansionSlot \
     's/remaining == 0/remaining == 1/' 's/return 0, false/return 0, true/' \
     's/remaining - 1/remaining/' 's/return 0, false/return 1, false/'
+mutate case_policy CaseFinding \
+    's/if !supplied \&\& inputError/if inputError/' 's/if !supplied \&\& inputError/if !supplied/' \
+    's/(supplied || !condition)/!condition/' 's/(supplied || !condition) \&\& //' 's/ \&\& definite//' 's/ \&\& !known, false/, false/'
+mutate rules_policy ApplyLevel \
+    's/if syntaxError || level == ""/if level == ""/' 's/if level == "off"/if level == "never"/' \
+    's/if severity == "deferred"/if severity == "never"/' 's/return severity, true/return level, true/' 's/return level, false/return severity, false/'
 
 cd ../fix
 mutate edit_policy Overlaps \

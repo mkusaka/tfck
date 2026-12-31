@@ -37,7 +37,7 @@ Symbolic analysis keeps inputs unknown, so it misses errors that need one partic
 
 - each boolean input set to true and to false,
 - each string that the validation of an input permits,
-- each `*.tfvars` and `*.tfvars.json` file in the root, combined with the defaults and the files that Terraform loads by itself. One run then covers every environment that has a file,
+- each `*.tfvars` and `*.tfvars.json` file in the root, or up to two directories below it if they hold no configuration (such as `envs/prod.tfvars`), combined with the defaults and the files that Terraform loads by itself. One run then covers every environment that has a file,
 - in the strict profile and without such files, every input with a default omitted at once.
 
 A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
@@ -189,6 +189,10 @@ A successfully analyzed single module call exports its declared outputs as attri
 The module regression tests exercise omitted arguments, explicit null, empty objects, null optional attributes, supplied values and forwarded symbolic inputs. A child with `nullable = false` and a default can substitute that default. An explicitly null argument for a nullable input can override its default. The diagnostics for both substitutions identify the assignment at the call site.
 
 Output existence and value precision are independent. For unknown input objects, a child may prove that reading an optional attribute is safe while the caller still receives an unknown result. A nullable optional field can still produce `maybe_null` through `try`. The result of `can` is a non-null boolean whose value can be unknown. The direct-output rule skips unresolved modules, names absent from the output object and calls with `count` or `for_each`. A particular index or instance key might not exist.
+
+## Provider configurations
+
+**TFCK_PROVIDER** also reports a `provider` argument or a `providers` entry that names an alias without a configuration in the module, and a module call that omits an alias from the `configuration_aliases` of the called module.
 
 ## Provider versions
 

@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"testing"
 
 	version "github.com/hashicorp/go-version"
@@ -79,5 +81,34 @@ func TestProviderVersions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Constraints over versions 0..3.0..3.0..3 have a solution inside the grid
+// extended by the patch releases that exclusions and strict bounds can need.
+func TestSatisfiableProperty(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	operators := []string{"=", "!=", ">", ">=", "<", "<=", "~>"}
+	for range 5000 {
+		var reqs []versionRequirement
+		for range 1 + r.IntN(4) {
+			text := fmt.Sprintf("%s %d.%d.%d", operators[r.IntN(len(operators))], r.IntN(4), r.IntN(4), r.IntN(4))
+			c, err := version.NewConstraint(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reqs = append(reqs, versionRequirement{text: text, constraints: c})
+		}
+		want := false
+		for i := 0; i < 5*5*9 && !want; i++ {
+			v := version.Must(version.NewVersion(fmt.Sprintf("%d.%d.%d", i/45, i/9%5, i%9)))
+			want = true
+			for _, req := range reqs {
+				want = want && req.constraints.Check(v)
+			}
+		}
+		if got := satisfiable(reqs); got != want {
+			t.Fatalf("%v: got %v, want %v", reqs, got, want)
+		}
 	}
 }

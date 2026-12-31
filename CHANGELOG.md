@@ -12,6 +12,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
 - Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, unguarded reads of optional objects, and defaults that fail their own validation.
 - Install modules and providers with `tfck init`, which reads no state.
+- Report provider aliases that are not configured, or not passed to a module that requires them.
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
 - Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.

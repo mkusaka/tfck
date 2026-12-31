@@ -22,6 +22,7 @@ func TestProviderSelection(t *testing.T) {
   preview = { source = "registry.example/test/preview" }
  }
 }
+provider "preview" { alias = "selected" }
 `
 	const previewAddress = "registry.example/test/preview"
 	const stableAddress = "registry.terraform.io/example/stable"
@@ -139,6 +140,7 @@ func TestJSONProviderSelection(t *testing.T) {
 	opt := snapshot(t, "")
 	opt.Files["main.tf.json"] = []byte(`{
  "terraform":{"required_providers":{"preview":{"source":"registry.example/test/preview"}}},
+ "provider":{"preview":{"alias":"selected"}},
  "module":{"child":{"source":"./child","providers":{"sample":"preview.selected"}}},
  "resource":{"sample_item":{"test":{"provider":"preview.selected","preview":true}}}
 }`)
