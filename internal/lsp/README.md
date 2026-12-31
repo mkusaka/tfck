@@ -64,34 +64,9 @@ Run `bash scripts/performance.sh` on Linux. The synthetic module has 100 files o
 
 Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process costs. The test suite compares edited and fresh completion results, checks cancellation, exercises cross-file edits, and verifies Unicode position round trips.
 
-## Go 1.27.5 verification
-
-The latest Linux amd64 run used two Go workers and 30 samples per measurement on 10,000 synthetic declarations. It passed all four scripted limits, including full diagnostics with debounce.
-
-| Measurement | Observed |
-| --- | ---: |
-| Cold CLI p95 | 948.2 ms |
-| Edit to hover p95 | 23.3 ms |
-| Edit to full diagnostics p95 | 51.8 ms |
-| Peak child RSS | 42.4 MiB |
-
-An earlier run with JSON and input overlays enabled passed the original three budgets. Its cold p95 was 1282 ms, edit-to-hover p95 was 20.1 ms, full diagnostics p95 was 220.1 ms and peak child RSS was 44.8 MiB. This exposed a gap in the original budget. Full diagnostics now have their own 100 ms limit.
-
-Profiling showed that reading a module accounted for 75% of allocations on a mix of literal declarations and alias chains. The analyzer now allocates mutable declarations together, visits native attributes directly, and retains immutable literal bindings alongside the syntax tree. References, changing inputs, provider pins and trace nodes are evaluated for each revision. The synthetic budget tracks regressions on a controlled workload. Real projects may take longer.
-
 Run `go test -run '^$' -bench BenchmarkEditorDiagnostics -benchmem ./internal/analysis` to measure repeated analysis of independent declarations and alias chains without protocol overhead. The parity tests compare cached and fresh reports across a deterministic sequence of module changes, input edits, aliases, cycles and provider pin changes.
 
-The measurements below document earlier experiments. Host load and toolchain changes affect these results.
-
-## Development measurements
-
-On a shared Linux amd64 worker with Go 1.25.6, an initial single-worker run reached 3355 ms cold p95 and 164 ms edit-to-hover p95. That version cached the aggregate symbol table for a source revision, reused immutable builtin functions, and waited 30 ms before analyzing edits so a burst of typing can cancel older work.
-
-A second 30-sample run with two Go workers measured 2255 ms cold p95, 32 ms edit-to-hover p95 and 40.3 MiB peak RSS. Full diagnostics took 1498 ms p95 before the analyzer syntax cache was connected. Changing CPU allocation and shared host load prevent attributing these differences to code changes alone. Repeat on the reference CI runner and real modules for release decisions.
-
-A separate one-worker in-process benchmark with 100 files measured 142 microseconds per edit. Verified query hits allocated zero bytes and took about 79 ns per lookup.
-
-The subsequent syntax-cache run exposed a remaining cost in rebuilding a whole-module declaration map on each edit. File indexes now retain their own declaration maps. The module query links these immutable indexes, and an individual hover looks up only the requested names. With two workers, the next 30-sample run measured 1051 ms cold p95, 23.8 ms edit-to-hover p95, 208 ms full diagnostics p95 and 43 MiB peak RSS. That run exceeded 100 ms for full diagnostics.
+For whole-command measurements on real modules see [performance](../../docs/architecture.md#performance).
 
 ## Nulls, optional attributes and fallback diagnostics
 
