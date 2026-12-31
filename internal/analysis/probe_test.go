@@ -100,7 +100,11 @@ variable "rules" { type = list(string) }
 				opt.Files["inputs.tfvars"] = []byte("x = 900\n")
 			}
 			r := check(t, opt)
-			if (tc.gate == "baseline" && r.Errors != 1) || (tc.gate != "baseline" && r.Errors != 0) {
+			wantErrors := 0
+			if tc.gate == "baseline" || tc.name == "ephemeral" { // The probed argument is not write-only.
+				wantErrors = 1
+			}
+			if r.Errors != wantErrors {
 				t.Fatalf("unexpected errors: %+v", r.Diagnostics)
 			}
 			expected := ""
