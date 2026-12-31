@@ -648,6 +648,9 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 		}
 		result = cty.ObjectVal(vals)
 	} else {
+		if m.missingType(b, resource) {
+			return result
+		}
 		message := "Provider schema unavailable"
 		if address != "" {
 			message += " for " + address

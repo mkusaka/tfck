@@ -28,8 +28,9 @@ import (
 )
 
 type connection struct {
-	raw    *tfclient.RawClient
-	cancel context.CancelFunc
+	raw      *tfclient.RawClient
+	cancel   context.CancelFunc
+	importer *importer
 }
 
 var errAttach = errors.New("provider startup or schema retrieval failed")
@@ -149,29 +150,25 @@ func (r *Registry) attach(ctx context.Context, binaries []providerBinary) (cache
 	return cached, errs
 }
 
-func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, schema *typ.GetProviderSchemaResponse, err error) {
+// launch starts a plugin process. Unless stop is called within 30 seconds, the
+// process is killed; stop reports whether it was in time.
+func launch(ctx context.Context, binaryPath string) (c *connection, stop func() bool, err error) {
 	path, err := filepath.Abs(binaryPath)
 	if err != nil || binaryPath == "" || ctx.Err() != nil {
-		return nil, nil, nil, errAttach
+		return nil, nil, errAttach
 	}
 	lifetime, cancel := context.WithCancel(ctx)
-	var raw *tfclient.RawClient
+	deadline := time.AfterFunc(30*time.Second, cancel)
 	defer func() {
 		if recover() != nil {
-			c, types, schema, err = nil, nil, nil, errAttach
+			c, err = nil, errAttach
 		}
 		if c == nil {
+			deadline.Stop()
 			cancel()
-			if raw != nil {
-				raw.Kill()
-			}
 		}
 	}()
-	// The upstream schema adapter uses context.Background internally.
-	// Killing the subprocess bounds that initial exchange as well.
-	deadline := time.AfterFunc(30*time.Second, cancel)
-	defer deadline.Stop()
-	raw, err = tfclient.NewRaw(tfclient.Option{
+	raw, err := tfclient.NewRaw(tfclient.Option{
 		Cmd:          exec.CommandContext(lifetime, path),
 		Logger:       hclog.NewNullLogger(),
 		StartTimeout: 10 * time.Second,
@@ -180,9 +177,29 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 		SyncStderr:   io.Discard,
 	})
 	if err != nil {
-		return nil, nil, nil, errAttach
+		return nil, nil, errAttach
 	}
-	c = &connection{raw, cancel}
+	return &connection{raw: raw, cancel: cancel}, func() bool { return deadline.Stop() && lifetime.Err() == nil }, nil
+}
+
+func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, schema *typ.GetProviderSchemaResponse, err error) {
+	started, stop, err := launch(ctx, binaryPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer func() {
+		if recover() != nil {
+			c, types, schema, err = nil, nil, nil, errAttach
+		}
+		if c == nil {
+			stop()
+			started.close()
+		}
+	}()
+	// The upstream schema adapter uses context.Background internally.
+	// Killing the subprocess bounds that initial exchange as well.
+	c = started
+	c.importer = &importer{ctx: ctx, path: binaryPath}
 	schema, err = c.discover()
 	if err != nil || schema == nil {
 		return nil, nil, nil, errAttach
@@ -195,10 +212,13 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 		}
 		if b.ty != cty.NilType && !strings.HasPrefix(name, "action.") {
 			b.rpc = c.validate
+			if name != configName && !strings.Contains(name, ".") {
+				b.importer = c.importer
+			}
 		}
 		types[name] = b
 	}
-	if !deadline.Stop() || lifetime.Err() != nil {
+	if !stop() {
 		return nil, nil, nil, errAttach
 	}
 	return c, types, schema, nil
@@ -222,6 +242,9 @@ func (c *connection) discover() (*typ.GetProviderSchemaResponse, error) {
 }
 
 func (c *connection) close() {
+	if c.importer != nil {
+		c.importer.close()
+	}
 	c.cancel()
 	c.raw.Kill()
 }
@@ -234,12 +257,12 @@ func (r *Registry) Close() {
 		c.close()
 	}
 	for _, b := range r.types {
-		b.rpc = nil
+		b.rpc, b.importer = nil, nil
 	}
 	for _, group := range r.plain {
 		for _, schemas := range group {
 			for _, b := range schemas {
-				b.rpc = nil
+				b.rpc, b.importer = nil, nil
 			}
 		}
 	}
@@ -478,7 +501,11 @@ const pathRoot = `(?:[a-z]:[/\\]|\\\\|/)`
 var providerPath = regexp.MustCompile(`(?i)"` + pathRoot + `(?:[^"\\]|\\.)*"|'` + pathRoot + `[^']*'|(^|[^[:alnum:]_/\\])` + pathRoot + `.*`)
 
 func cleanProviderText(s string) string {
-	s = strings.Map(func(r rune) rune {
+	return strings.TrimSpace(providerPath.ReplaceAllString(printable(s), "${1}<path>"))
+}
+
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
@@ -488,7 +515,6 @@ func cleanProviderText(s string) string {
 			return r
 		}
 	}, s)
-	return strings.TrimSpace(providerPath.ReplaceAllString(s, "${1}<path>"))
 }
 
 func boundedProviderText(s string) string {

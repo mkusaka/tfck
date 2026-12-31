@@ -87,6 +87,17 @@ func (m *module) importInstance(b *hcl.Block, attrs hcl.Attributes, scope bindin
 		m.addDetails(provider.Details{Expected: "managed resource instance"}, "TFCK_IMPORT", "error", "Invalid import target", r)
 		return
 	}
+	if attrs["for_each"] == nil {
+		identity := a.identity()
+		if prev, ok := m.importTargets[identity]; ok {
+			m.add("TFCK_IMPORT", "error", "A resource can have only one import block", r, prev)
+			return
+		}
+		if m.importTargets == nil {
+			m.importTargets = map[string]hcl.Range{}
+		}
+		m.importTargets[identity] = r
+	}
 	owner, d, uncertain := m.lookupAddress(a, true, true)
 	if uncertain {
 		m.add("TFCK_SCOPE", "deferred", "Import target could not be checked because its module is unavailable", r)
@@ -110,6 +121,8 @@ func (m *module) importInstance(b *hcl.Block, attrs hcl.Attributes, scope bindin
 			m.addDetails(provider.Details{Expected: "non-empty string", Actual: provider.Display(v)}, "TFCK_IMPORT", "error", "Invalid import id argument", id.Expr.Range())
 		} else if !str.IsKnown() {
 			m.add("TFCK_SCOPE", "deferred", "Import id is unknown", id.Expr.Range())
+		} else if d != nil && !str.IsMarked() {
+			m.checkImportID(owner, d, a, str.AsString(), id.Expr.Range())
 		}
 		return
 	}
@@ -132,4 +145,34 @@ func (m *module) importInstance(b *hcl.Block, attrs hcl.Attributes, scope bindin
 		}
 	}
 	m.add("TFCK_SCOPE", "deferred", "Import identity schema is unavailable", identity.Expr.Range())
+}
+
+// checkImportID looks for an ID used twice and asks an attached provider to
+// parse it. Reading the object would need credentials, so its existence is
+// not checked.
+func (m *module) checkImportID(owner *module, d *decl, a stateAddress, id string, r hcl.Range) {
+	typ := d.block.Labels[0]
+	attrs := attributes(d.block.Body)
+	resource := provider.ResourceKey(owner.resourceProvider(typ, attrs["provider"]), typ)
+	// One ID can name different objects in two provider configurations.
+	if attrs["provider"] == nil && len(a) == 1 {
+		if m.importIDs == nil {
+			m.importIDs = map[[2]string]importedObject{}
+		}
+		key := [2]string{resource, id}
+		prev, ok := m.importIDs[key]
+		if ok && prev.address != a.identity() {
+			m.add("TFCK_IMPORT", "warning", "Another import gives the same object to a second resource", r, prev.at)
+		} else if !ok {
+			m.importIDs[key] = importedObject{a.identity(), r}
+		}
+	}
+	if found := m.Provider.CheckImportID(m.ctx, resource, id); found != nil {
+		m.addDetails(found.Details, found.Code, found.Severity, found.Message, r)
+	}
+}
+
+type importedObject struct {
+	address string
+	at      hcl.Range
 }

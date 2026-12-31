@@ -69,7 +69,7 @@ resource "sample_db" "test" {
 		{"experimental state store", `terraform { state_store "sample" { argument = 1 } }`, ""},
 		{"invalid implicit provider prefix", `resource "_test" "one" {}`, "TFCK_NAME"},
 		{"invalid explicit provider prefix", `data "0sample_test" "one" {}`, "TFCK_NAME"},
-		{"invalid type with valid override", `resource "_test" "one" { provider = sample }`, ""},
+		{"invalid type with valid override", `resource "_test" "one" { provider = sample }`, "TFCK-V013"},
 		{"namespace resource type is legal", `resource "var" "one" {}`, ""},
 		{"reserved resource block type", "resource \"terraform_data\" \"one\" {\n locals {}\n}", "TFCK_BLOCK"},
 		{"reserved data block type", "data \"terraform_remote_state\" \"one\" {\n backend = \"local\"\n locals {}\n}", "TFCK_BLOCK"},
