@@ -244,6 +244,7 @@ func (r *request) options(ctx context.Context, root string) (analysis.Options, f
 	release := reg.Close
 	if r.get("provider-validation") != "rpc" {
 		view, closeCache := reg.WithCachedSchemas(ctx, root)
+		view.WithSource(provider.LockedSourceFacts(ctx, root))
 		release = func() { closeCache(); reg.Close() }
 		reg = view
 	} else if len(r.binaries) > 0 {

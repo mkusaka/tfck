@@ -238,13 +238,15 @@ func (m *module) checkAssumptions() {
 		file string
 		n    int
 	}
-	known, explained := map[Location]bool{}, map[line]bool{}
+	known, explained, valued := map[Location]bool{}, map[line]bool{}, map[line]bool{}
 	for _, d := range m.report.Diagnostics {
 		switch {
 		case d.Severity == "error":
 			known[d.Range] = true
 		case d.Code == "TFCK_KEY_COVERAGE" || d.Code == "TFCK_OPTIONAL_USE":
 			explained[line{d.Range.File, d.Range.Line}] = true
+		case d.Code == "TFCK_VALUE":
+			valued[line{d.Range.File, d.Range.Line}] = true
 		}
 	}
 	opt := m.Options
@@ -284,8 +286,8 @@ func (m *module) checkAssumptions() {
 				if c.test != nil && (c.test.root != "" || c.test.replaced || c.test.content.Attributes["expect_failures"] != nil) {
 					continue
 				}
-				if d.Severity != "error" {
-					continue
+				if d.Severity != "error" || strings.HasPrefix(d.Code, "TFCK-V") && valued[line{d.Range.File, d.Range.Line}] {
+					continue // TFCK_VALUE points to the value itself.
 				}
 				// A failed condition is a message from the author to the caller.
 				// An instance that may not exist can depend on the same assumption.

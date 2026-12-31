@@ -49,7 +49,23 @@ func qualifiedResource(resource string) string {
 	return ResourceKey(address, name)
 }
 
+// schema returns a type with the limits from the source of its provider. A
+// live provider checks them itself.
 func (r *Registry) schema(resource string) *block {
+	b := r.declaredSchema(resource)
+	key := qualifiedResource(resource)
+	limits := r.source[key].Limits
+	if b == nil || b.rpc != nil || len(limits) == 0 {
+		return b
+	}
+	if known, ok := r.sourced.Load(key); ok {
+		return known.(*block)
+	}
+	known, _ := r.sourced.LoadOrStore(key, b.limited("", limits))
+	return known.(*block)
+}
+
+func (r *Registry) declaredSchema(resource string) *block {
 	key := qualifiedResource(resource)
 	address, name := resourceParts(key)
 	if address == "" {

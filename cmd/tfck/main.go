@@ -86,7 +86,7 @@ Other commands
   tfck init [DIR] [--provider-source [--base REV]]
                                      Install modules and providers without reading state, then cache schemas.
                                      The flag also downloads provider sources, including the versions locked at
-                                     REV, to learn which changes replace a resource and which defaults change
+                                     REV, to learn permitted values, and which changes replace a resource or change a default
   tfck schema [DIR]                  Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV     List root modules that changes since REV can affect
   tfck debug [DIR]                   Print redacted intermediate results

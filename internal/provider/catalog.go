@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -23,12 +24,14 @@ type Constraint struct {
 	Pattern string   `json:"pattern,omitempty"`
 	Fields  []string `json:"fields,omitempty"`
 	Values  []string `json:"values,omitempty"`
-	pattern *regexp.Regexp
+	// IgnoreCase applies to Values.
+	IgnoreCase bool `json:"ignore_case,omitempty"`
+	pattern    *regexp.Regexp
 }
 
 // Interval endpoints both matter to machine consumers, including zero.
 func (c Constraint) MarshalJSON() ([]byte, error) {
-	if c.Kind == "integer_range" {
+	if c.Kind == "integer_range" || c.Kind == "length_range" {
 		return json.Marshal(struct {
 			Kind string `json:"kind"`
 			Min  int64  `json:"min"`
@@ -149,7 +152,16 @@ func (r *Registry) Constraints(resource, attribute string) []Constraint {
 	if rules := r.rules[r.catalogKey(resource)][attribute]; rules != nil {
 		return rules
 	}
+	if f, ok := r.field(resource, attribute); ok && len(f.limits) > 0 && !f.sensitive {
+		return f.limits
+	}
 	return []Constraint{}
+}
+
+func (c Constraint) lists(text string) bool {
+	return slices.ContainsFunc(c.Values, func(value string) bool {
+		return value == text || c.IgnoreCase && strings.EqualFold(value, text)
+	})
 }
 
 func presence(x cty.Value) (definite, possible bool) {
@@ -223,7 +235,9 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 	case "regex":
 		valid = c.pattern.MatchString(x.AsString())
 	case "enum":
-		valid = slices.Contains(c.Values, x.AsString())
+		valid = c.lists(x.AsString())
+	case "length_range":
+		valid = inRange(int64(len(x.AsString())), c.Min, c.Max)
 	}
 	if !valid {
 		ds.fail("TFCK-V007", name, "Value violates provider constraint "+c.Kind+".", Details{Expected: c.Expectation(name), Actual: Display(v)})
@@ -234,7 +248,18 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 func (c Constraint) Expectation(name string) string {
 	switch c.Kind {
 	case "integer_range":
+		switch {
+		case c.Max == math.MaxInt64:
+			return fmt.Sprintf("integer of at least %d", c.Min)
+		case c.Min == math.MinInt64:
+			return fmt.Sprintf("integer of at most %d", c.Max)
+		}
 		return fmt.Sprintf("integer between %d and %d", c.Min, c.Max)
+	case "length_range":
+		if c.Max == math.MaxInt64 {
+			return fmt.Sprintf("at least %d characters", c.Min)
+		}
+		return fmt.Sprintf("%d to %d characters", c.Min, c.Max)
 	case "regex":
 		return "string matching " + Display(cty.StringVal(c.Pattern))
 	case "enum":

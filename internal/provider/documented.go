@@ -74,6 +74,18 @@ func (r *Registry) Documented(resource, attribute string) []Constraint {
 
 // checkDocumented warns rather than fails, since a description is no contract.
 func (f field) checkDocumented(path string, v cty.Value, ds *diagnostics) {
+	if len(f.limits) > 0 && v.IsKnown() && !v.IsNull() {
+		for _, c := range f.limits {
+			start := len(*ds)
+			c.check(path, map[string]cty.Value{path: v}, ds)
+			if len(*ds) > start {
+				if f.sensitive {
+					(*ds)[start].Actual = ""
+				}
+				return
+			}
+		}
+	}
 	c := f.documented
 	if c == nil || !v.IsKnown() || v.IsNull() {
 		return
@@ -97,6 +109,10 @@ func (c Constraint) Permits(v cty.Value) bool {
 	case c.Kind == "integer_range" && v.Type() == cty.Number:
 		// Fractions between the endpoints are not this check's concern.
 		return v.GreaterThanOrEqualTo(cty.NumberIntVal(c.Min)).True() && v.LessThanOrEqualTo(cty.NumberIntVal(c.Max)).True()
+	case c.Kind == "regex" && c.pattern != nil && v.Type() == cty.String:
+		return v.AsString() == "" || c.pattern.MatchString(v.AsString())
+	case c.Kind == "length_range" && v.Type() == cty.String:
+		return v.AsString() == "" || inRange(int64(len(v.AsString())), c.Min, c.Max)
 	}
 	return true
 }
@@ -129,6 +145,9 @@ func (r *Registry) Limits(resource, path string) []Constraint {
 		if rules := r.Constraints(resource, path); len(rules) > 0 {
 			return rules
 		}
+	}
+	if f, ok := r.field(resource, path); ok && len(f.limits) > 0 && !f.sensitive {
+		return f.limits
 	}
 	if f, ok := r.field(resource, path); ok && f.documented != nil && !f.sensitive {
 		return []Constraint{*f.documented}
