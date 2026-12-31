@@ -47,8 +47,14 @@ resource "terraform_data" "each" { for_each = var.keys }
 		"resource \"terraform_data\" \"r\" {\n  input = 1\n  lifecycle {\n    postcondition {\n      condition     = self.input == 2\n      error_message = \"m\"\n    }\n  }\n}":                    "TFCK_CONDITION",
 		"resource \"terraform_data\" \"r\" {\n  input = 1\n  lifecycle {\n    postcondition {\n      condition     = self.inputt == 1\n      error_message = \"m\"\n    }\n  }\n}":                   "TFCK_EXPRESSION",
 		"resource \"terraform_data\" \"r\" {\n  input = 1\n  lifecycle {\n    postcondition {\n      condition     = self.input == 1 && self.id != \"\"\n      error_message = \"m\"\n    }\n  }\n}": "",
-		"module \"m\" { source = \"./gone\" }":     "TFCK_MODULE",
-		"terraform { required_version = [\"1\"] }": "TFCK_META",
+		"module \"m\" { source = \"./gone\" }":                                                 "TFCK_MODULE",
+		"resource \"other_thing\" \"r\" {\n  rule {\n    a = terraform_data.one[0].id\n  }\n}": "TFCK_EXPRESSION",
+		"resource \"other_thing\" \"r\" {\n  rule {\n    a = lenght(\"b\")\n  }\n}":            "TFCK_EXPRESSION",
+		"resource \"other_thing\" \"r\" {\n  count = 0\n  provisioner \"local-exec\" {\n    when       = destroy\n    on_failure = continue\n    command    = \"true\"\n  }\n}": "",
+		"terraform {\n  cloud {\n    organization = \"a\"\n    workspaces { name = \"b\" }\n  }\n}":                                                                             "",
+		"terraform {\n  cloud {\n    organisation = \"a\"\n  }\n}":                                                                                                              "TFCK_ARGUMENT",
+		"terraform {\n  cloud {\n    workspaces {\n      name = \"b\"\n      tags = [\"c\"]\n    }\n  }\n}":                                                                     "TFCK_META",
+		"terraform { required_version = [\"1\"] }":                                                                                                                              "TFCK_META",
 	} {
 		opt := snapshot(t, prelude+source)
 		opt.Cases = true
