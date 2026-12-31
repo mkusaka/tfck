@@ -35,13 +35,13 @@ resource "example_item" "temporary" { label = var.temp }
 	}
 	for _, format := range []string{"text", "json", "sarif", "debug"} {
 		t.Run(format, func(t *testing.T) {
-			args := []string{"diagnose", root, "--format", format}
+			args := []string{root, "--format", format}
 			if format == "debug" {
 				args = []string{"debug", root}
 			}
 			args = append(args, "--mode", "concrete", "--schema", schema, "--catalog", catalog)
 			var out, stderr bytes.Buffer
-			if run(args, &out, &stderr) != 1 || stderr.Len() != 0 {
+			if runIn(args, &out, &stderr) != 1 || stderr.Len() != 0 {
 				t.Fatal(stderr.String())
 			}
 			if !strings.Contains(out.String(), "repair_marker") || !strings.Contains(out.String(), "expected") {

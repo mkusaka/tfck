@@ -54,20 +54,20 @@ output "session" {
 		}
 	}
 	for _, args := range [][]string{
-		{"diagnose", root, "--format", "text"},
-		{"diagnose", root, "--format", "json"},
-		{"diagnose", root, "--format", "sarif"},
+		{root, "--format", "text"},
+		{root, "--format", "json"},
+		{root, "--format", "sarif"},
 		{"debug", root},
 		{"type", "local.private", "--root", root},
 		{"explain", "local.opaque", "--root", root},
 	} {
 		var out, stderr bytes.Buffer
-		run(append(args, "--offline"), &out, &stderr)
+		runIn(append(args, "--offline"), &out, &stderr)
 		if out.Len() == 0 || stderr.Len() != 0 {
 			t.Fatalf("%s did not return a report", args[0])
 		}
 		check(out.Bytes())
-		if args[0] != "diagnose" && !bytes.Contains(out.Bytes(), []byte(`"redacted"`)) {
+		if args[0] != root && !bytes.Contains(out.Bytes(), []byte(`"redacted"`)) {
 			t.Fatalf("%s did not redact the marked result", args[0])
 		}
 	}
@@ -131,7 +131,7 @@ resource "terraform_data" "key" {
 			for _, profile := range []string{"compatible", "strict"} {
 				for _, format := range []string{"json", "text", "sarif"} {
 					var out, stderr bytes.Buffer
-					status := run([]string{"diagnose", root, "--catalog", catalogPath, "--offline", "--mode", mode, "--profile", profile, "--format", format}, &out, &stderr)
+					status := runIn([]string{root, "--catalog", catalogPath, "--offline", "--mode", mode, "--profile", profile, "--format", format}, &out, &stderr)
 					if bytes.Contains(out.Bytes(), []byte(marker)) || bytes.Contains(stderr.Bytes(), []byte(marker)) {
 						t.Fatalf("case %d (%s/%s/%s): marked value escaped", i, mode, profile, format)
 					}
@@ -152,7 +152,7 @@ resource "terraform_data" "key" {
 						args = []string{command, "local.rows", "--root", root}
 					}
 					var out, stderr bytes.Buffer
-					run(append(args, "--catalog", catalogPath, "--offline", "--mode", mode, "--profile", profile), &out, &stderr)
+					runIn(append(args, "--catalog", catalogPath, "--offline", "--mode", mode, "--profile", profile), &out, &stderr)
 					if !json.Valid(out.Bytes()) || !bytes.Contains(out.Bytes(), []byte(`"redacted"`)) || bytes.Contains(out.Bytes(), []byte(marker)) || bytes.Contains(stderr.Bytes(), []byte(marker)) {
 						t.Fatalf("case %d (%s/%s/%s): invalid or unredacted query output", i, mode, profile, command)
 					}

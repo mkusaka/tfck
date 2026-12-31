@@ -7,7 +7,6 @@ import (
 
 	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfaddr "github.com/hashicorp/terraform-registry-address"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
@@ -131,44 +130,30 @@ func (m *module) checkBuiltins(variables []hcl.Traversal, vars bindings) {
 	}
 }
 
-// checkUnused runs only when a rule file enables it.
-func (m *module) checkUnused() {
-	if level := m.Rules["TFCK_UNUSED"]; level == "" || level == "off" {
+// reportUnused adds what Options.Unused says about a module. The analysis of
+// one root cannot tell, since other roots may call the module as well.
+func (m *module) reportUnused() {
+	found := m.Unused[filepath.Join(m.rootDir, m.dir)]
+	if len(found) == 0 || m.assume != nil {
 		return
 	}
-	used := map[string]bool{}
-	for _, name := range sorted(m.sources) {
-		if filepath.Dir(filepath.FromSlash(name)) != "." || !configName(name) {
+	address, possible, validating := m.address, m.possible, m.validating
+	defer func() { m.address, m.possible, m.validating = address, possible, validating }()
+	m.address, m.possible, m.validating = "", 0, false // It holds for every call.
+	for _, key := range sorted(found) {
+		at := hcl.Range{}
+		if d := m.items[key]; d != nil {
+			at = d.pos
+		} else if key != "" {
 			continue
-		}
-		if strings.HasSuffix(name, ".json") {
-			return // Their references are not listed here.
-		}
-		f := m.parse(name, m.sources[name]).file
-		if f == nil {
-			return
-		}
-		for _, b := range f.Body.(*hclsyntax.Body).Blocks {
-			own := ""
-			if b.Type == "variable" && len(b.Labels) == 1 {
-				own = "var." + b.Labels[0]
-			}
-			_ = hclsyntax.VisitAll(b, func(n hclsyntax.Node) hcl.Diagnostics {
-				if x, ok := n.(*hclsyntax.ScopeTraversalExpr); ok {
-					if key := referenceKey(x.Traversal); key != own {
-						used[key] = true
-					} else if key == "" {
-						used[x.Traversal.RootName()] = true
-					}
+		} else {
+			for _, name := range sorted(m.sources) {
+				if filepath.Dir(filepath.FromSlash(name)) == filepath.Clean(m.dir) && configName(name) {
+					at = hcl.Range{Filename: name, Start: hcl.InitialPos, End: hcl.InitialPos}
+					break
 				}
-				return nil
-			})
+			}
 		}
-	}
-	for _, key := range sorted(m.items) {
-		root, _, _ := strings.Cut(key, ".")
-		if d := m.items[key]; (root == "var" || root == "local" || root == "data") && !used[key] && !used[root] {
-			m.add("TFCK_UNUSED", "warning", key+" is never used", d.pos)
-		}
+		m.add("TFCK_UNUSED", "info", found[key], at)
 	}
 }

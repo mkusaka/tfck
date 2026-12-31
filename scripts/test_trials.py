@@ -42,7 +42,7 @@ class TestTrials(unittest.TestCase):
         self.rpc_error = False
 
     def diagnose(self, cmd, **kwargs):
-        root = Path(cmd[cmd.index("--root") + 1])
+        root = Path(cmd[1])
         binaries = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--provider-bin"]
         binary = binaries[0] if len(binaries) == 1 else tuple(binaries) if binaries else None
         if binary:

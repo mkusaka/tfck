@@ -26,7 +26,7 @@ func TestEditorProviderProcessLifecycle(t *testing.T) {
 		t.Skip("set TFCK_TEST_FIXTURE for the provider process test")
 	}
 	if os.Getenv("TFCK_TEST_EDITOR_CHILD") == "1" {
-		os.Exit(run([]string{"lsp", "--mode", "concrete", "--provider-validation", "rpc", "--provider-bin", fixture}, os.Stdout, os.Stderr))
+		os.Exit(runIn([]string{"lsp", "--mode", "concrete", "--provider-validation", "rpc", "--provider-bin", fixture}, os.Stdout, os.Stderr))
 	}
 	ps, err := exec.LookPath("ps")
 	if err != nil {

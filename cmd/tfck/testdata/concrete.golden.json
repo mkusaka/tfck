@@ -30,7 +30,7 @@
           "end_column": 67
         }
       ],
-      "id": "54957c1dcc7979ffb9afbd63",
+      "id": "df2415450639285ec5bee76c",
       "expected": "integer between 0 and 900",
       "actual": "1200"
     }

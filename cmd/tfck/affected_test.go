@@ -74,7 +74,7 @@ func TestAffectedRoots(t *testing.T) {
 				git("clean", "-qfd")
 			}()
 			var out, stderr bytes.Buffer
-			if exit := run([]string{"affected", repo, "--base", "start"}, &out, &stderr); exit != 0 {
+			if exit := runIn([]string{"affected", repo, "--base", "start"}, &out, &stderr); exit != 0 {
 				t.Fatal(exit, stderr.String())
 			}
 			if got := strings.Join(strings.Fields(out.String()), " "); got != tc.want {
@@ -83,7 +83,7 @@ func TestAffectedRoots(t *testing.T) {
 		})
 	}
 	var out, stderr bytes.Buffer
-	if exit := run([]string{"affected", repo, "--base=--output=leak"}, &out, &stderr); exit != 2 {
+	if exit := runIn([]string{"affected", repo, "--base=--output=leak"}, &out, &stderr); exit != 2 {
 		t.Fatal(exit, out.String())
 	}
 	if _, err := os.Stat(filepath.Join(repo, "leak")); err == nil {
@@ -106,10 +106,10 @@ output "b" { value = var.m }
 		t.Fatal(err)
 	}
 	var out, stderr bytes.Buffer
-	exit := run([]string{"diagnose", root, "--format", "github"}, &out, &stderr)
+	exit := run([]string{root, "--format", "github"}, &out, &stderr)
 	want := `::warning file=envs/a%2Cb/main.tf,line=2,endLine=2,col=22,endColumn=35,title=TFCK_COMPARE::The operands have different types, so this comparison is always false%0Aexpected: number%0Aactual: string
 ::error file=envs/a%2Cb/main.tf,line=4,endLine=4,col=22,endColumn=27,title=TFCK_REFERENCE::Undeclared reference var.m.`
-	if exit != 1 || !strings.HasPrefix(out.String(), want) || !strings.HasSuffix(out.String(), "envs/a,b: 1 errors, 1 deferred, 0 suppressed\n") {
+	if exit != 1 || !strings.HasPrefix(out.String(), want) || !strings.HasSuffix(out.String(), "\n1 errors, 1 deferred, 0 suppressed\n") {
 		t.Fatalf("exit %d\n%s%s", exit, out.String(), stderr.String())
 	}
 }

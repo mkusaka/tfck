@@ -39,7 +39,7 @@ func TestRepository(t *testing.T) {
 				}
 			}
 			var out, errOut bytes.Buffer
-			code := run([]string{"repository", dir, "--fail-on", "warning"}, &out, &errOut)
+			code := runIn([]string{dir, "--fail-on", "warn"}, &out, &errOut)
 			if code != min(len(tc.want), 1) || strings.Count(out.String(), "TFCK_") != min(len(tc.want), 1) {
 				t.Fatal(code, out.String(), errOut.String())
 			}
@@ -62,7 +62,7 @@ func TestLockPlatforms(t *testing.T) {
 			}
 		}
 		var out, errOut bytes.Buffer
-		if code := run([]string{"diagnose", dir}, &out, &errOut); code != 0 || strings.Contains(out.String(), "TFCK_LOCK") != want {
+		if code := runIn([]string{dir}, &out, &errOut); code != 0 || strings.Contains(out.String(), "TFCK_LOCK") != want {
 			t.Fatal(hashes, code, out.String(), errOut.String())
 		}
 	}

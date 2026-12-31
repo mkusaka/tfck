@@ -1,7 +1,6 @@
 package lsp
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -62,6 +61,8 @@ type Hit struct {
 	// Symbols are the declaration that matches, or else those that the code
 	// refers to.
 	Symbols []*Symbol `json:"symbols,omitempty"`
+	// Declares tells that Symbols holds the match itself.
+	Declares bool `json:"-"`
 }
 
 type hit struct {
@@ -93,12 +94,12 @@ func (p *project) hits(root string, query Query) (out []hit) {
 		return out
 	}
 	seen := map[string]bool{}
-	for _, dir := range p.directories() {
+	for _, dir := range p.scan {
 		m := p.module(dir)
 		var nodes []*blockNode
 		for _, name := range m.names {
 			path := filepath.Join(dir, name)
-			if p.ctx.Err() != nil || seen[path] || strings.HasSuffix(name, ".json") {
+			if p.ctx.Err() != nil || seen[path] || !p.within(path) || strings.HasSuffix(name, ".json") {
 				continue
 			}
 			seen[path] = true
@@ -167,6 +168,7 @@ func (h hit) result(root string) Hit {
 		}
 		out.MetaVariables.Multi[name] = all
 	}
+	out.Declares = h.node != nil
 	if h.node == nil && h.in != nil {
 		out.In = h.in.address()
 	}
@@ -212,14 +214,23 @@ func (p *project) referred(root string, h hit, nodes map[string][]*blockNode) (o
 	return out
 }
 
-// Find lists what a query selects below a directory, on request with what is
-// known about the declarations.
-func Find(ctx context.Context, root string, query Query, info bool) ([]Hit, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return nil, err
+// A Selection is the code of a query, with the places that refer to the
+// declarations in it.
+type Selection struct {
+	Hits  []Hit
+	Dirs  []string // Of the hits.
+	texts map[string]string
+	spans map[string][]pattern.Span // By path.
+}
+
+// Select finds code, on request with what is known about the declarations.
+func (w *Workspace) Select(query Query, info bool) (Selection, error) {
+	p, root := w.p, w.base
+	out := Selection{Hits: []Hit{}, texts: map[string]string{}, spans: map[string][]pattern.Span{}}
+	add := func(path string, idx *index, s pattern.Span) {
+		out.texts[path] = idx.text
+		out.spans[path] = append(out.spans[path], s)
 	}
-	out := []Hit{}
 	nodes, symbols := map[string][]*blockNode{}, map[*blockNode]*Symbol{}
 	for _, h := range p.hits(root, query) {
 		r := h.result(root)
@@ -232,36 +243,11 @@ func Find(ctx context.Context, root string, query Query, info bool) ([]Hit, erro
 				r.Symbols = append(r.Symbols, symbols[n])
 			}
 		}
-		out = append(out, r)
-	}
-	return out, ctx.Err()
-}
-
-// Area is the code of a query within some modules, with the places that refer
-// to the declarations in it.
-type Area struct {
-	texts map[string]string
-	spans map[string][]pattern.Span // By path.
-}
-
-// Locate finds the area in the modules at the given directories.
-func Locate(ctx context.Context, dirs []string, query Query) (Area, error) {
-	p := projects{}.project(ctx, dirs)
-	p.dirs = dirs // Not what lies below them.
-	out := Area{map[string]string{}, map[string][]pattern.Span{}}
-	add := func(path string, idx *index, s pattern.Span) {
-		path = resolvedDir(path)
-		out.texts[path] = idx.text
-		out.spans[path] = append(out.spans[path], s)
-	}
-	hits := slices.DeleteFunc(p.hits(dirs[0], query), func(h hit) bool {
-		// A position can lie elsewhere.
-		return query.File != "" && !slices.ContainsFunc(dirs, func(dir string) bool { return resolvedDir(dir) == resolvedDir(h.node.dir) })
-	})
-	if len(hits) == 0 {
-		return out, errNothing
-	}
-	for _, h := range hits {
+		out.Hits = append(out.Hits, r)
+		out.Dirs = append(out.Dirs, strings.TrimSuffix(h.path, string(filepath.Separator)+filepath.FromSlash(h.file)))
+		if query.All {
+			continue
+		}
 		add(h.path, h.idx, h.Span)
 		if h.node != nil && h.node.key != "" {
 			for _, o := range p.occurrences(h.node.dir, h.node.key, true) {
@@ -269,7 +255,12 @@ func Locate(ctx context.Context, dirs []string, query Query) (Area, error) {
 			}
 		}
 	}
-	return out, ctx.Err()
+	slices.Sort(out.Dirs)
+	out.Dirs = slices.Compact(out.Dirs)
+	if len(out.Hits) == 0 {
+		return out, errNothing
+	}
+	return out, p.ctx.Err()
 }
 
 // withValue widens the name of an argument, in a module call or a variable
@@ -290,9 +281,8 @@ func withValue(o occurrence) pattern.Span {
 	return out
 }
 
-// Overlaps reports whether a range of a diagnostic touches the area.
-func (a Area) Overlaps(path string, line, column, endLine, endColumn int) bool {
-	path = resolvedDir(path)
+// Overlaps reports whether a range of a diagnostic touches the code.
+func (a Selection) Overlaps(path string, line, column, endLine, endColumn int) bool {
 	text, ok := a.texts[path]
 	if !ok {
 		return false
@@ -366,11 +356,8 @@ func (c Changes) valid(texts map[string]string) error {
 }
 
 // Rewrite replaces the matches of a pattern.
-func Rewrite(ctx context.Context, root string, query Query, rewrite string) (Changes, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return Changes{}, err
-	}
+func (w *Workspace) Rewrite(query Query, rewrite string) (Changes, error) {
+	p, root := w.p, w.base
 	hits, skipped := outermost(p.hits(root, query), false)
 	out := Changes{Edits: []Edit{}, root: root}
 	out.skip(root, skipped)
@@ -384,18 +371,15 @@ func Rewrite(ctx context.Context, root string, query Query, rewrite string) (Cha
 	if len(hits)+len(skipped) == 0 {
 		return out, errNothing
 	}
-	return out, errors.Join(out.valid(texts), ctx.Err())
+	return out, errors.Join(out.valid(texts), p.ctx.Err())
 }
 
 var errNothing = errors.New("nothing matches")
 
 // Rename changes the names of declarations everywhere. The new name can use
 // the metavariables of the pattern, or $NAME for the present name.
-func Rename(ctx context.Context, root string, query Query, rewrite string) (Changes, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return Changes{}, err
-	}
+func (w *Workspace) Rename(query Query, rewrite string) (Changes, error) {
+	p, root := w.p, w.base
 	hits := p.hits(root, query)
 	if len(hits) == 0 {
 		return Changes{}, errNothing
@@ -434,15 +418,12 @@ func Rename(ctx context.Context, root string, query Query, rewrite string) (Chan
 		out.Edits = append(out.Edits, p.changes(root, edit).Edits...)
 	}
 	sortEdits(out.Edits)
-	return out, ctx.Err()
+	return out, p.ctx.Err()
 }
 
 // Delete removes blocks and arguments, unless something else refers to them.
-func Delete(ctx context.Context, root string, query Query) (Changes, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return Changes{}, err
-	}
+func (w *Workspace) Delete(query Query) (Changes, error) {
+	p, root := w.p, w.base
 	hits, skipped := outermost(p.hits(root, query), query.Pattern == nil || query.Pattern.Header())
 	if len(hits)+len(skipped) == 0 {
 		return Changes{}, errNothing
@@ -461,6 +442,25 @@ func Delete(ctx context.Context, root string, query Query) (Changes, error) {
 		out.Edits = append(out.Edits, h.edit(root, start, end, ""))
 		texts[h.path] = h.idx.text
 	}
+	// Values for a variable go with it, wherever they are set.
+	for _, h := range hits {
+		if h.node == nil || !strings.HasPrefix(h.node.key, "var.") {
+			continue
+		}
+		for _, o := range p.occurrences(h.node.dir, h.node.key, true) {
+			s := withValue(o)
+			if o.decl || s.End == o.at.end || strings.HasSuffix(o.path, ".json") {
+				continue
+			}
+			start, end := removal(o.idx.text, s.Start, s.End)
+			e := Edit{place(root, o.path, o.idx.text, start), o.idx.text[start:end], "", o.path, start, end}
+			if !slices.ContainsFunc(out.Edits, func(x Edit) bool { return x.path == e.path && x.start < e.end && e.start < x.end }) {
+				out.Edits = append(out.Edits, e)
+				texts[o.path] = o.idx.text
+			}
+		}
+	}
+	sortEdits(out.Edits)
 	var uses []string
 	for _, h := range hits {
 		if h.node == nil || h.node.key == "" {
@@ -477,7 +477,7 @@ func Delete(ctx context.Context, root string, query Query) (Changes, error) {
 		slices.Sort(uses)
 		return Changes{}, errors.New("still in use:\n  " + strings.Join(slices.Compact(uses), "\n  "))
 	}
-	return out, errors.Join(out.valid(texts), ctx.Err())
+	return out, errors.Join(out.valid(texts), p.ctx.Err())
 }
 
 // removal widens a span to whole lines, with the comment that belongs to it

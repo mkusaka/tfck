@@ -20,8 +20,8 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Diagnose large modules three to five times faster by sharing syntax between cases and skipping declarations that a case cannot affect.
 - Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
 - Compare with a base revision (`diagnose --base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.
-- Check roots against each other with `tfck repository`: shared state and missing remote state outputs. Warn about lockfiles for a single platform.
-- Show cases in the editor and complete the arguments of resources, nested blocks and module calls. Rewrite `var.names == []` to a length test with `tfck fix --unsafe`.
+- Check roots against each other: shared state and missing remote state outputs. Warn about lockfiles for a single platform.
+- Show cases in the editor and complete the arguments of resources, nested blocks and module calls. Rewrite `var.names == []` to a length test with `--fix --unsafe`.
 - Report invalid module source addresses, unknown backends, experiments, duplicate provider blocks, and references to `each`, `count`, `self`, `path` or `terraform` that `try` would hide. List unused declarations when `TFCK_UNUSED` is enabled.
 - Check the body of a resource, data source or action without instances, and the instance keys in `action_trigger`.
 - Report resource types that the provider does not have, and values outside the ranges and lists in its schema descriptions.
@@ -36,7 +36,10 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Compare replacements for each variable file, and say when `prevent_destroy` makes the plan fail.
 - Read attributes of blocks that can appear only once, such as `timeouts`, without a false error.
 - With `--base`, warn when a provider upgrade changes the default of an argument that a resource leaves out (`TFCK_PROVIDER_DEFAULT`).
-- Find and rewrite code with `tfck query` and the pattern syntax of ast-grep, or find declarations with selectors. `--info` shows docs, types and references of the declarations involved. Limit `tfck diagnose` to a symbol with the same options. Change all modules with `tfck rename`, `tfck delete` and `tfck move`.
+- One command to check, find and change code: `tfck [PLACE...] [-p PATTERN | -k SELECTOR]`. Places are directories, files, patterns such as `modules/**`, or a position. Patterns have the syntax of ast-grep. `--level info` adds docs, types and references of the symbols.
+- Change the selected code with `--fix`, `--rewrite`, `--rename`, `--delete` and `--move`, in all modules at once. `--dry-run` shows the changes instead.
+- Check a module together with the roots that call it.
+- Find unused inputs, outputs and modules across a repository (`TFCK_UNUSED`), also inputs that are only passed on to modules that do not use them.
 - In the editor, follow and rename module arguments and outputs across modules, update sources when files move, add `moved` blocks to renames, and offer formatting, workspace symbols, highlights, links and signature help.
 - Set a rule to `off`, `warn` or `error` in `.tfck.hcl`.
 - Silence a finding on one line with `# tfck:ignore CODE reason`. Stale comments are reported.
@@ -52,5 +55,5 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check provider lockfile drift before applying versioned catalogs. Enable plugin execution explicitly for trusted providers.
 - Provider findings name argument paths and point to nested arguments or block headers. Offline checks no longer reject possibly null assignments to computed-only arguments. Updated messages and ranges can change diagnostic IDs.
 - Serve diagnostics, hover, completion, references, definitions and rename over stdio. Overlay open configuration and input files in both HCL and JSON.
-- Preview and apply verified Terraform repairs with `tfck fix`. Preview as a source diff or JSON, and opt in to value-preserving rewrites with `--unsafe`.
+- Apply verified Terraform repairs with `--fix`. Preview as a source diff or JSON with `--dry-run`, and opt in to value-preserving rewrites with `--unsafe`.
 - Build candidate archives with dependency notices and checksums. See [release verification](docs/release.md) for tested platforms and open gates.

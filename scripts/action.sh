@@ -11,16 +11,17 @@ if [[ -z "$roots" ]]; then
   exit 0
 fi
 status=0
-"$tfck" repository "$TFCK_DIRECTORY" --format github --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
+places=()
 while IFS= read -r root; do
   path=$TFCK_DIRECTORY/$root
-  echo "::group::tfck $path"
+  places+=("./$path")
+  echo "::group::tfck init $path"
   # Without modules and schemas the static checks still run, and count what is missing.
   if [[ "$TFCK_INIT" == true ]] && ! "$tfck" init "$path" < /dev/null; then
     echo "::error title=tfck init::Cannot install the modules and providers of $path"
     status=1
   fi
   echo '::endgroup::'
-  "$tfck" diagnose "$path" --format github --provider-validation "$TFCK_PROVIDER_VALIDATION" ${TFCK_BASE:+--base "$TFCK_BASE"} --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
 done <<< "$roots"
+"$tfck" "${places[@]}" --format github --provider-validation "$TFCK_PROVIDER_VALIDATION" ${TFCK_BASE:+--base "$TFCK_BASE"} --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
 exit "$status"

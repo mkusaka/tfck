@@ -35,7 +35,7 @@ resource "terraform_data" "deferred" { count = var.n }
 	diagnose := func(args ...string) (int, map[string]string, analysis.Report, string) {
 		t.Helper()
 		var out, stderr bytes.Buffer
-		exit := run(append([]string{"diagnose", root, "--format", "json"}, args...), &out, &stderr)
+		exit := runIn(append([]string{root, "--format", "json"}, args...), &out, &stderr)
 		var r analysis.Report
 		if exit != 2 && json.Unmarshal(out.Bytes(), &r) != nil {
 			t.Fatal(out.String(), stderr.String())
@@ -80,7 +80,7 @@ resource "terraform_data" "deferred" { count = var.n }
 		for level, edits := range map[string]bool{"off": false, "warn": true} {
 			write(config, `rules { TFCK_EXPRESSION = "`+level+`" }`)
 			var out, stderr bytes.Buffer
-			run([]string{"fix", root}, &out, &stderr)
+			runIn([]string{root, "--fix", "--dry-run"}, &out, &stderr)
 			if strings.Contains(out.String(), "+output \"error\" { value = var.item.name }") != edits {
 				t.Fatal(level, out.String(), stderr.String())
 			}

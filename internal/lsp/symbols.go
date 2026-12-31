@@ -310,12 +310,7 @@ func (n *blockNode) text(e hcl.Expression) string {
 	return n.idx.text[r.Start.Byte:r.End.Byte]
 }
 
-func (n *blockNode) Unused() bool {
-	if n.key == "" || n.block.Type == "provider" {
-		return false
-	}
-	return !slices.ContainsFunc(n.p.occurrences(n.dir, n.key, true), func(o occurrence) bool { return !o.decl && !o.state })
-}
+func (n *blockNode) Unused() bool { return n.key != "" && n.p.unused()[n.dir][n.key].dead }
 
 func place(root, path, text string, offset int) Place {
 	before := text[:offset]
@@ -451,20 +446,24 @@ func (n *blockNode) symbol() Symbol {
 	return out
 }
 
-func command(ctx context.Context, root string) (*project, string, error) {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return nil, "", err
-	}
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return nil, "", errors.New("cannot read the directory")
-	}
-	return projects{}.project(ctx, []string{root}), root, nil
+// A Workspace answers the command line from the files on disk.
+type Workspace struct {
+	p    *project
+	base string // Displayed paths are relative to it.
+}
+
+// OpenWorkspace takes the directories with configuration. Of those, the ones
+// in search are searched, for code in files that within accepts.
+func OpenWorkspace(ctx context.Context, base string, dirs, search []string, within func(string) bool) *Workspace {
+	p := projects{}.project(ctx, nil)
+	p.dirs, p.scan, p.within = dirs, search, within
+	return &Workspace{p, base}
 }
 
 // A Query selects code by a pattern, by a selector, or by a position in a file
 // such as a diagnostic or an editor reports.
 type Query struct {
+	All          bool // Every declaration.
 	Pattern      *pattern.Pattern
 	Selector     selector.Selector
 	File         string
@@ -548,9 +547,9 @@ func (p *project) find(root string, query Query) (out []*blockNode) {
 		}
 		return nil
 	}
-	for _, dir := range p.directories() {
+	for _, dir := range p.scan {
 		for _, n := range p.nodes(root, dir) {
-			if p.ctx.Err() == nil && query.Selector.Match(n) {
+			if p.ctx.Err() == nil && p.within(filepath.Join(dir, n.file)) && (query.All && n.key != "" || !query.All && query.Selector.Match(n)) {
 				out = append(out, n)
 			}
 		}
@@ -625,20 +624,10 @@ func apply(text string, edits []Edit) (string, error) {
 	return out.String() + text[last:], nil
 }
 
-// MovePath prepares a rename of a file or directory with the paths that refer
+// Move prepares a rename of a file or directory with the paths that refer
 // to it.
-func MovePath(ctx context.Context, root, from, to string) (Changes, error) {
-	p, root, err := command(ctx, root)
-	if err != nil {
-		return Changes{}, err
-	}
-	from, err = filepath.Abs(from)
-	if err != nil {
-		return Changes{}, err
-	}
-	if to, err = filepath.Abs(to); err != nil {
-		return Changes{}, err
-	}
+func (w *Workspace) Move(from, to string) (Changes, error) {
+	p, root := w.p, w.base
 	if _, err := os.Stat(from); err != nil {
 		return Changes{}, errors.New("the path to move does not exist")
 	}
@@ -647,7 +636,7 @@ func MovePath(ctx context.Context, root, from, to string) (Changes, error) {
 	}
 	out := p.changes(root, p.renameFiles([]fileChange{{OldURI: fileURI(from), NewURI: fileURI(to)}}))
 	out.From, out.To = relative(root, from), relative(root, to)
-	return out, ctx.Err()
+	return out, p.ctx.Err()
 }
 
 // Write applies the edits and then the rename.

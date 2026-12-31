@@ -14,7 +14,7 @@ inputs:
     description: static, or rpc to also let the installed providers validate arguments
     default: static
   fail-on:
-    description: error or warning
+    description: error or warn
     default: error
 runs:
   using: composite

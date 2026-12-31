@@ -29,16 +29,18 @@ def contracts():
 def validate(binary, folder):
     validators = contracts()
 
-    def read(command, *args):
+    def read(command, target, *args):
+        words = [command, target] if command else ["."]
+        cwd = ROOT if command else ROOT / target
         result = subprocess.run(
-            [binary, command, *args, "--offline", "--format", "json"],
-            capture_output=True, cwd=ROOT, timeout=30, check=False,
+            [binary, *words, *args, "--offline", "--format", "json"],
+            capture_output=True, cwd=cwd, timeout=30, check=False,
         )
         assert result.returncode in (0, 1) and not result.stderr
         for marker in (str(ROOT), str(folder), "private-example"):
             assert marker.encode() not in result.stdout
         payload = json.loads(result.stdout)
-        contract = "diagnostics" if command == "diagnose" else "debug"
+        contract = "debug" if command else "diagnostics"
         errors = list(validators[contract].iter_errors(payload))
         if errors:
             raise AssertionError(f"{command} violates {errors[0].validator} at {errors[0].json_path}")
@@ -48,12 +50,16 @@ def validate(binary, folder):
 
     def compare(*args):
         trace = read("debug", *args)
-        report = read("diagnose", *args)
+        report = read("", *args)
+        # IDs depend on the place of the root in its repository.
+        for found in (report, trace["report"]):
+            for item in found["diagnostics"] or []:
+                item["id"] = "0" * 24
         assert report == trace["report"], "trace changed diagnostics"
         return trace
 
-    provider = ("--schema", "internal/provider/testdata/aws-schema.json",
-                "--catalog", "internal/provider/testdata/aws-catalog.json")
+    provider = ("--schema", ROOT / "internal/provider/testdata/aws-schema.json",
+                "--catalog", ROOT / "internal/provider/testdata/aws-catalog.json")
     for mode in ("symbolic", "concrete"):
         inputs = ("--var-file", "sample.inputs") if mode == "concrete" else ()
         queues = compare("examples/queues", "--mode", mode, *provider, *inputs)

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Find configuration errors before planning, without state, credentials or backend initialization, and widen what can be known at that point. The main loop is an agent or a person running `diagnose`, repairing the finding from the report alone, and running it again. The editor uses the same engine.
+Find configuration errors before planning, without state, credentials or backend initialization, and widen what can be known at that point. The main loop is an agent or a person running `tfck`, repairing the finding from the report alone, and running it again. The editor uses the same engine.
 
 Two principles decide most trade-offs:
 
@@ -34,7 +34,7 @@ Two principles decide most trade-offs:
 | `terraform test` files: references, types and decidable assertions | Done; mocked values are not checked against schemas | [Rules](rules.md#test-files) |
 | Renames, instance keys and module interfaces compared with a base revision | Done | [Rules](rules.md#comparison-with-a-base-revision) |
 | Shared state, remote state outputs and lockfile platforms | Done for literal backend settings | [Rules](rules.md#checks-between-roots) |
-| Unused variables, locals and data sources | Done, off by default | [Rules](rules.md#rule-levels) |
+| Unused variables, locals, data sources, module inputs and outputs, and modules | Done, as information | [Rules](rules.md#unused-code) |
 | Rule levels (`off`, `warn`, `error`) in `.tfck.hcl` | Done | [Rules](rules.md#rule-levels) |
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |

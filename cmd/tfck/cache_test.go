@@ -60,13 +60,13 @@ func TestSchemaCacheCLI(t *testing.T) {
 	invoke := func(want int, args ...string) (string, string) {
 		t.Helper()
 		var out, stderr bytes.Buffer
-		got := run(args, &out, &stderr)
+		got := runIn(args, &out, &stderr)
 		if got != want || strings.Contains(out.String()+stderr.String(), root) || strings.Contains(out.String()+stderr.String(), cache) {
 			t.Fatalf("exit %d, want %d; stdout %q; stderr %q", got, want, out.String(), stderr.String())
 		}
 		return out.String(), stderr.String()
 	}
-	static := []string{"diagnose", root, "--offline", "--require-complete", "--format", "json"}
+	static := []string{root, "--offline", "--require-complete", "--format", "json"}
 	miss := func() {
 		t.Helper()
 		out, _ := invoke(3, static...)
@@ -75,7 +75,7 @@ func TestSchemaCacheCLI(t *testing.T) {
 		}
 	}
 	miss()
-	invoke(0, "diagnose", root, "--provider-validation", "rpc", "--provider-bin", address+"="+link)
+	invoke(0, root, "--provider-validation", "rpc", "--provider-bin", address+"="+link)
 	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {
 		t.Fatalf("explicit executable wrote to the cache: %v, %v", entries, err)
 	}
@@ -92,9 +92,9 @@ func TestSchemaCacheCLI(t *testing.T) {
 	if out, stderr := invoke(2, "schema", root); out != "" || !strings.Contains(stderr, "cannot write schema cache") {
 		t.Fatal("schema command did not report a failed cache write")
 	}
-	invoke(0, "diagnose", root, "--provider-validation", "rpc")
+	invoke(0, root, "--provider-validation", "rpc")
 	t.Setenv("TFCK_CACHE_DIR", cache)
-	invoke(0, "diagnose", root, "--provider-validation", "rpc")
+	invoke(0, root, "--provider-validation", "rpc")
 	invoke(0, static...)
 
 	// The editor's discovered RPC pass warms a fresh cache, too.

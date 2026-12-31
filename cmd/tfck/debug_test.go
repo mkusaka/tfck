@@ -87,7 +87,7 @@ func verifyTraceShape(t *testing.T, data []byte) {
 func readTrace(t *testing.T, wantExit int, args ...string) traceEnvelope {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	if code := run(append(args, "--offline"), &out, &stderr); code != wantExit || stderr.Len() > 0 {
+	if code := runIn(append(args, "--offline"), &out, &stderr); code != wantExit || stderr.Len() > 0 {
 		t.Fatalf("exit=%d, want %d", code, wantExit)
 	}
 	verifyTraceShape(t, out.Bytes())

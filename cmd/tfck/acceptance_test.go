@@ -215,12 +215,12 @@ func runAcceptance(t *testing.T, tc acceptanceCase) {
 				t.Fatal(err)
 			}
 		}
-		args := []string{"diagnose", root, "--offline", "--mode", "symbolic", "--format", "json", "--schema", "testdata/acceptance/schema.json"}
+		args := []string{root, "--offline", "--mode", "symbolic", "--format", "json", "--schema", "testdata/acceptance/schema.json"}
 		if tc.profile != "" {
 			args = append(args, "--profile", tc.profile)
 		}
 		var out, stderr bytes.Buffer
-		exit := run(args, &out, &stderr)
+		exit := runIn(args, &out, &stderr)
 		var report struct {
 			Diagnostics []struct {
 				Code, Severity string

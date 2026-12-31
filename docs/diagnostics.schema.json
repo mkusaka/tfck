@@ -46,6 +46,7 @@
             "enum": [
               "error",
               "warning",
+              "info",
               "deferred"
             ]
           },
@@ -101,6 +102,94 @@
       "items": {
         "type": "string"
       }
+    },
+    "matches": {
+      "description": "With --level info, the selected code in the JSON format of ast-grep, where lines and columns start at 0. in and symbols are additions.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "text",
+          "range",
+          "file",
+          "lines",
+          "language",
+          "metaVariables"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "range": {
+            "type": "object"
+          },
+          "file": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "string"
+          },
+          "charCount": {
+            "type": "object"
+          },
+          "language": {
+            "const": "Hcl"
+          },
+          "metaVariables": {
+            "type": "object"
+          },
+          "in": {
+            "type": "string",
+            "description": "Address of the block around a match that is no block itself."
+          },
+          "symbols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/symbol"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "fixed": {
+      "description": "Edits that --fix has made. Ranges refer to the files before.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "range",
+          "replacement",
+          "diagnostic_id",
+          "code",
+          "safety"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "range": {
+            "type": "object"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "diagnostic_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "safety": {
+            "enum": [
+              "safe",
+              "unsafe"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
     }
   },
   "$defs": {
@@ -109,7 +198,7 @@
       "properties": {
         "file": {
           "type": "string",
-          "description": "Slash-separated path relative to the analysis root. Only local modules outside the root need leading parent segments. Empty or placeholder names indicate no source location.",
+          "description": "Slash-separated path relative to the current directory. Paths outside of it have leading parent segments. Empty or placeholder names indicate no source location.",
           "pattern": "^(?:|\\.|(?:\\.\\./)*(?!\\.{1,2}(?:/|$))[^/:\\\\\\u0000-\\u001f\\u007f-\\u009f]+(?:/(?!\\.{1,2}(?:/|$))[^/:\\\\\\u0000-\\u001f\\u007f-\\u009f]+)*)(?![\\s\\S])"
         },
         "line": {
@@ -136,6 +225,88 @@
         "end_line",
         "end_column"
       ],
+      "additionalProperties": false
+    },
+    "symbol": {
+      "type": "object",
+      "required": [
+        "address",
+        "kind",
+        "module",
+        "file",
+        "line",
+        "column",
+        "end_line"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "file": {
+          "$ref": "#/$defs/location/properties/file"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "docs": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "default": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "line",
+              "column"
+            ],
+            "properties": {
+              "file": {
+                "$ref": "#/$defs/location/properties/file"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "column": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
       "additionalProperties": false
     }
   }

@@ -19,7 +19,7 @@ func FuzzGitHubAnnotations(f *testing.F) {
 		d := analysis.Diagnostic{Code: "TFCK_TEST", Severity: "warning", Message: message, Range: analysis.Location{File: file, Line: 1, Column: 2, EndLine: 1, EndColumn: 3},
 			Details: provider.Details{Expected: expected, ProviderMessage: fromProvider}}
 		var out bytes.Buffer
-		if err := githubAnnotations(&out, ".", analysis.Report{Diagnostics: []analysis.Diagnostic{d}}); err != nil {
+		if err := githubAnnotations(&out, analysis.Report{Diagnostics: []analysis.Diagnostic{d}}); err != nil {
 			t.Fatal(err)
 		}
 		line, rest, ok := strings.Cut(out.String(), "\n")

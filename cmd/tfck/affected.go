@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
-	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/graph"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -58,6 +58,7 @@ func affected(args []string, out, errOut io.Writer) int {
 }
 
 type configDir struct {
+	files []string // names of configuration files
 	calls []string // absolute directories of local module calls
 	text  []byte   // configuration source, to find references to other files
 }
@@ -124,51 +125,6 @@ func calledDirs(dirs map[string]*configDir) map[string]bool {
 		}
 	}
 	return called
-}
-
-// repository checks the roots below a directory against each other.
-func repository(args []string, out, errOut io.Writer) int {
-	fail := func(msg string) int { fmt.Fprintln(errOut, msg); return 2 }
-	dir := "."
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		dir, args = args[0], args[1:]
-	}
-	fs := flag.NewFlagSet("repository", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	format := fs.String("format", "text", "output format")
-	failOn := fs.String("fail-on", "error", "failure threshold")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || !slices.Contains([]string{"text", "json", "sarif", "github"}, *format) || *failOn != "error" && *failOn != "warning" {
-		return fail("Usage: tfck repository [DIR] [--format text|json|sarif|github] [--fail-on error|warning]")
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	top, err := filepath.Abs(dir)
-	if err != nil {
-		return fail(err.Error())
-	}
-	dirs, err := configDirs(top)
-	if err != nil {
-		return fail("Cannot read the configuration files")
-	}
-	called := calledDirs(dirs)
-	var roots []string
-	for path := range dirs {
-		if rel, err := filepath.Rel(top, path); err == nil && filepath.IsLocal(rel) && !called[path] {
-			roots = append(roots, filepath.ToSlash(rel))
-		}
-	}
-	slices.Sort(roots)
-	r, err := analysis.CheckRepository(ctx, top, roots)
-	if err != nil {
-		return fail("Analysis unavailable. Check input files.")
-	}
-	if err := printReport(out, *format, dir, r); err != nil {
-		return 2
-	}
-	if r.Errors > 0 || *failOn == "warning" && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" }) {
-		return 1
-	}
-	return 0
 }
 
 func markDirty(dirs map[string]*configDir, dirty map[string]bool, repo, file string) {
@@ -238,33 +194,63 @@ func configFile(name string) bool {
 	return !strings.HasPrefix(name, ".") && (strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json"))
 }
 
+// Larger trees are home directories rather than repositories.
+const maxEntries = 500_000
+
 func configDirs(repo string) (map[string]*configDir, error) {
 	dirs := map[string]*configDir{}
-	parser := hclparse.NewParser()
+	entries := 0
 	err := filepath.WalkDir(repo, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			return errors.New("cannot read the configuration files")
 		}
-		if entry.IsDir() {
-			if name := entry.Name(); path != repo && strings.HasPrefix(name, ".") || name == "node_modules" {
-				return filepath.SkipDir
-			}
+		if entries++; entries > maxEntries {
+			return errors.New("too many files; run tfck in a git repository or name a directory")
+		}
+		if !entry.IsDir() {
 			return nil
 		}
+		if name := entry.Name(); path != repo && strings.HasPrefix(name, ".") || name == "node_modules" {
+			return filepath.SkipDir
+		}
+		d, err := readConfigDir(path)
+		if err != nil {
+			return errors.New("cannot read the configuration files")
+		}
+		if d != nil {
+			dirs[path] = d
+		}
+		return nil
+	})
+	return dirs, err
+}
+
+// readConfigDir returns nil for a directory without configuration.
+func readConfigDir(dir string) (*configDir, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var d *configDir
+	parser := hclparse.NewParser()
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
 		if !entry.Type().IsRegular() || !configFile(entry.Name()) {
-			return nil
+			continue
 		}
 		src, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		dir := filepath.Dir(path)
-		if dirs[dir] == nil {
-			dirs[dir] = &configDir{}
+		if d == nil {
+			d = &configDir{}
 		}
-		d := dirs[dir]
+		d.files = append(d.files, entry.Name())
 		d.text = append(append(d.text, src...), '\n')
-		// Diagnose reports syntax errors. Here a partial result is enough.
+		// The analysis reports syntax errors. Here a partial result is enough.
 		var file *hcl.File
 		if strings.HasSuffix(path, ".json") {
 			file, _ = parser.ParseJSON(src, path)
@@ -272,7 +258,7 @@ func configDirs(repo string) (map[string]*configDir, error) {
 			file, _ = parser.ParseHCL(src, path)
 		}
 		if file == nil || file.Body == nil {
-			return nil
+			continue
 		}
 		content, _, _ := file.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "module", LabelNames: []string{"name"}}}})
 		for _, b := range content.Blocks {
@@ -288,7 +274,8 @@ func configDirs(repo string) (map[string]*configDir, error) {
 				d.calls = append(d.calls, filepath.Join(dir, filepath.FromSlash(source)))
 			}
 		}
-		return nil
-	})
-	return dirs, err
+	}
+	return d, nil
 }
+
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

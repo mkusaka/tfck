@@ -21,7 +21,7 @@ func BenchmarkDiagnose(b *testing.B) {
 		b.Run(filepath.Base(root), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if code := run([]string{"diagnose", root, "--format", "json"}, io.Discard, io.Discard); code > 1 {
+				if code := runIn([]string{root, "--format", "json"}, io.Discard, io.Discard); code > 1 {
 					b.Fatal("exit", code)
 				}
 			}

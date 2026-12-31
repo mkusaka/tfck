@@ -15,12 +15,12 @@ func TestQueueReportGolden(t *testing.T) {
 		exit int
 	}{{"symbolic", 0}, {"concrete", 1}} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"diagnose", "../../examples/queues", "--offline", "--format", "json", "--schema", "../../internal/provider/testdata/aws-schema.json", "--catalog", "../../internal/provider/testdata/aws-catalog.json"}
+			args := []string{"../../examples/queues", "--offline", "--format", "json", "--schema", "../../internal/provider/testdata/aws-schema.json", "--catalog", "../../internal/provider/testdata/aws-catalog.json"}
 			if tc.exit == 1 {
 				args = append(args, "--var-file", "sample.inputs")
 			}
 			var out, errout bytes.Buffer
-			if run(args, &out, &errout) != tc.exit || errout.Len() != 0 {
+			if runIn(args, &out, &errout) != tc.exit || errout.Len() != 0 {
 				t.Fatal("unexpected CLI status or stderr")
 			}
 			want, err := os.ReadFile("testdata/" + tc.name + ".golden.json")

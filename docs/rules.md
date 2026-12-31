@@ -33,18 +33,18 @@ The validation and fallback rules apply to both profiles. Warnings about nulls t
 
 ## Cases
 
-Symbolic analysis keeps inputs unknown, so it misses errors that need one particular value. `diagnose` therefore repeats the analysis with some root inputs fixed and the others still unknown:
+Symbolic analysis keeps inputs unknown, so it misses errors that need one particular value. tfck therefore repeats the analysis with some root inputs fixed and the others still unknown:
 
 - each boolean input set to true and to false,
 - each string that the validation of an input permits,
 - each `*.tfvars` and `*.tfvars.json` file in the root, or up to two directories below it if they hold no configuration (such as `envs/prod.tfvars`), combined with the defaults and the files that Terraform loads by itself. One run then covers every environment that has a file,
 - without such files, every input with a default omitted at once. A failure means that a caller has to set an input that looks optional; remove its default to say so.
 
-A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
+A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `--fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
 
 ## Test files
 
-`tfck diagnose` in symbolic mode also reads `*.tftest.hcl` and `*.tftest.json` files, in the root, in `tests` and in directories up to two levels below the root that have no configuration of their own. Nothing is executed. Each `run` is a [case](#cases): the module that it selects is analyzed with the variables of the file and the run, and its assertions are evaluated in that module.
+Symbolic mode also reads `*.tftest.hcl` and `*.tftest.json` files, in the root, in `tests` and in directories up to two levels below the root that have no configuration of their own. Nothing is executed. Each `run` is a [case](#cases): the module that it selects is analyzed with the variables of the file and the run, and its assertions are evaluated in that module.
 
 - References to undeclared variables, resources, outputs and runs, a value of the wrong type, invalid arguments and an `expect_failures` entry without custom conditions are errors, as in `terraform test`. Runs execute in order, so a run can only read earlier ones unless the file uses `parallel`.
 - **TFCK_TEST** reports an assertion that fails with the values in the file. Only a condition, or a part of one joined with `&&`, whose references are all known is decided. Assertions are not decided when the run overrides a module, limits the plan with `target` or expects failures.
@@ -77,6 +77,18 @@ A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
+## Unused code
+
+**TFCK_UNUSED** has the level `info`, so `tfck --level info` shows it. It looks at every module and caller in the repository:
+
+- variables, locals and data sources that nothing refers to. A variable's own validation does not count;
+- the same for values that only go to another unused local, or to an input of a local module that does not use it, over any number of modules: `var.deep is never used: it only goes to module.b.deep, which is not used either`;
+- inputs that no caller sets, which therefore always have their default;
+- outputs that no caller reads;
+- modules that nothing calls, if a module next to them is called and they have no backend, provider configuration, lockfile or variable files of their own.
+
+Callers outside of the repository are not known, so for a published module this is information, not a problem. A module object that is passed on as a whole counts as a use of all outputs. Modules with JSON configuration are skipped. `tfck -k 'variable:unused, local:unused' --delete` removes such declarations with the arguments that callers pass for them.
+
 ## Rule levels
 
 Put a `.tfck.hcl` in the root module or any parent directory to change the level of a rule:
@@ -91,13 +103,12 @@ rules {
 
 The nearest file applies as a whole; files are not merged. The search ends at the directory that contains `.git`. Rules that are not listed keep their default level, and the file takes precedence over `--profile`, which still decides which checks run.
 
-`off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
+`off` hides every finding of that rule, including checks that were not performed, and `tfck --fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
 
 `TFCK_UNTYPED` lists root variables without a type. Without one, a wrong value is found only where it is used, if at all. Write `type = any` if that is intended.
 
-Three rules run only when this file sets them to `warn` or `error`. They look at the root module and report valid configuration:
+Two rules run only when this file sets them to `warn` or `error`. They look at the root module and report valid configuration:
 
-- `TFCK_UNUSED` lists variables, locals and data sources that nothing refers to. A reference from a variable's own validation does not count. Roots with JSON configuration are skipped.
 - `TFCK_UNPINNED` lists registry modules without a version, Git sources without a `ref` and providers without a version constraint.
 - `TFCK_LEGACY` lists `list.0` indexes, templates such as `"${var.a}"` that contain only an expression, and `lookup` without a default.
 
@@ -109,13 +120,13 @@ To hide a single finding, use an inline suppression instead.
 
 Use `# tfck:ignore CODE[,CODE...] reason` in a native `.tf` or `.tfvars` file. `//` and single-line `/* ... */` comments also work. List at least one public `TFCK_*` or `TFCK-V*` code; wildcards are not supported and the reason is optional. A trailing comment matches findings that start on its line. A comment on its own line matches the next line that is not blank or a comment. Before a block, it covers only findings anchored at the header. Text inside strings, heredocs or JSON is not a comment.
 
-Suppressed findings do not block `diagnose`, appear in editor diagnostics or get repaired by `fix`. The editor can add an ignore for a warning as a quick fix. Text counts suppressions, JSON lists their diagnostic IDs under `suppressed`, and SARIF retains inline-suppressed results with `suppressions[].kind` set to `inSource`. Reasons are not copied into diagnostic reports. Syntax errors, `TFCK_EVAL` and other deferred findings remain visible.
+Suppressed findings do not affect the exit status, appear in editor diagnostics or get repaired by `--fix`. The editor can add an ignore for a warning as a quick fix. Text counts suppressions, JSON lists their diagnostic IDs under `suppressed`, and SARIF retains inline-suppressed results with `suppressions[].kind` set to `inSource`. Reasons are not copied into diagnostic reports. Syntax errors, `TFCK_EVAL` and other deferred findings remain visible.
 
 `TFCK_IGNORE` warns when a comment is malformed, names an unknown code or suppresses nothing. An otherwise valid comment does not warn when tfck cannot tell whether it is stale, for example when an input is unknown, an instance was skipped, a provider check did not run, or the current mode or profile disables that check.
 
 ## Automatic fixes
 
-`tfck fix` previews verified edits in native `.tf` files under the analysis root. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. It also skips edits to local modules outside the root, names the module directory to use as the new root, and never writes those edits even with `--unsafe`. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
+`tfck --fix` applies verified edits in native `.tf` files of the selected places. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. It also skips edits to local modules outside of these places, names the directory to add, and never writes those edits even with `--unsafe`. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
 
 | Diagnostic | Safety | When an edit is available |
 | --- | --- | --- |
@@ -136,7 +147,7 @@ Suppressed findings do not block `diagnose`, appear in editor diagnostics or get
 
 These guards leave out cases such as `tolist(var.items)` (element marks can move to the whole list) and `lookup` with a marked fallback. Rewrites preserve grouping and do not delete comments. There are no automatic repairs for range mismatches, default/nullable combinations, or other decisions about intent.
 
-The command reanalyzes candidate edits together in memory. If the only remaining problems are newly revealed errors with safe name repairs, it tries those repairs in the same batch, including across local modules. It accepts the batch only once each targeted finding is gone and no new error, including one covered by an inline suppression, remains compared with the original analysis. Conflicts and unverified edits are skipped. An insertion conflicts with another edit at the same start or inside its replaced bytes; adjacent edit boundaries otherwise do not conflict. Each skipped edit is reported once, with the code and location in the attempted text if it would reveal an error. Analysis is bounded, so review skipped edits and rerun `diagnose` after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
+The command reanalyzes candidate edits together in memory. If the only remaining problems are newly revealed errors with safe name repairs, it tries those repairs in the same batch, including across local modules. It accepts the batch only once each targeted finding is gone and no new error, including one covered by an inline suppression, remains compared with the original analysis. Conflicts and unverified edits are skipped. An insertion conflicts with another edit at the same start or inside its replaced bytes; adjacent edit boundaries otherwise do not conflict. Each skipped edit is reported once, with the code and location in the attempted text if it would reveal an error. Analysis is bounded, so review skipped edits and run it again after applying changes. Writing checks that source bytes have not changed and replaces each file separately; it is not a transaction across all files.
 
 ## Comparing input validation with provider constraints
 
@@ -232,7 +243,7 @@ Output existence and value precision are independent. For unknown input objects,
 
 ## Comparison with a base revision
 
-`tfck diagnose DIR --base REV` also compares the root with its merge base with REV. The old configuration comes from Git; no state is read, so tfck cannot know whether an object exists, and every finding is a warning.
+`tfck DIR --base REV` also compares the root with its merge base with REV. The old configuration comes from Git; no state is read, so tfck cannot know whether an object exists, and every finding is a warning.
 
 - **TFCK_UNMOVED** reports a resource or module call that is gone while a new one looks like the same object: the same type and name in another module, or a similar body in the same module. Without a `moved` block the plan destroys and creates it. It also reports a change to or from `for_each`, which changes every instance key. Terraform itself moves a single instance to index 0. A plain removal is not reported.
 - **TFCK_INTERFACE** applies to modules without a backend or provider configuration, since those have callers elsewhere. It reports removed inputs and outputs, new or newly required inputs without a default, and input types that no longer accept a value of the old type. Callers in the same repository are checked directly: `tfck affected` lists their roots.
@@ -247,11 +258,11 @@ Neither fact is in a provider's schema. `tfck init DIR --provider-source --base 
 
 ## Checks between roots
 
-`tfck repository DIR` reads every root module below a directory.
+If tfck analyzes several root modules, as in `tfck envs`, it also compares them.
 
 - **TFCK_BACKEND** warns when two roots select the same state object, and reports a read of a `terraform_remote_state` output that the producing root does not declare. Roots are matched by literal backend settings for `s3`, `gcs`, `azurerm`, `http`, `consul`, `cos`, `oss` and `kubernetes`. Settings passed with `-backend-config` cannot be seen, and a partial configuration is not matched.
 
-**TFCK_LOCK**, part of `diagnose`, warns about a locked provider with a single `h1:` hash and no `zh:` hashes. Only one platform can install it.
+**TFCK_LOCK** warns about a locked provider with a single `h1:` hash and no `zh:` hashes. Only one platform can install it.
 
 ## Installed modules
 

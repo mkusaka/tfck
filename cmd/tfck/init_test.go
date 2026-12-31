@@ -37,7 +37,7 @@ echo '# created' > .terraform.lock.hcl
 	t.Setenv("TF_WORKSPACE", "production")
 	t.Setenv("TF_CLI_ARGS_init", "-backend=true")
 	var out, stderr bytes.Buffer
-	if exit := run([]string{"init", root}, &out, &stderr); exit != 0 || !strings.Contains(stderr.String(), "Commit it") {
+	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 0 || !strings.Contains(stderr.String(), "Commit it") {
 		t.Fatal(exit, out.String(), stderr.String())
 	}
 	got, err := os.ReadFile(record)
@@ -48,16 +48,16 @@ echo '# created' > .terraform.lock.hcl
 		t.Fatal("left the workspace directory behind")
 	}
 	out.Reset()
-	if exit := run([]string{"diagnose", root}, &out, &stderr); exit != 1 || !strings.Contains(out.String(), ".terraform/tfck/modules/label/main.tf:1:") {
+	if exit := runIn([]string{root}, &out, &stderr); exit != 1 || !strings.Contains(out.String(), ".terraform/tfck/modules/label/main.tf:1:") {
 		t.Fatal(exit, out.String())
 	}
 	t.Setenv("FAIL", "1")
-	if exit := run([]string{"init", root}, &out, &stderr); exit != 2 {
+	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 2 {
 		t.Fatal(exit)
 	}
 	t.Setenv("PATH", t.TempDir())
 	stderr.Reset()
-	if exit := run([]string{"init", root}, &out, &stderr); exit != 2 || !strings.Contains(stderr.String(), "needs terraform") {
+	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 2 || !strings.Contains(stderr.String(), "needs terraform") {
 		t.Fatal(exit, stderr.String())
 	}
 }

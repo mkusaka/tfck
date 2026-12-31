@@ -259,7 +259,7 @@ func verifyBatch(ctx context.Context, opt analysis.Options, before analysis.Repo
 	return v, nil
 }
 
-func revealedRepairs(ctx context.Context, v verification, inputs map[string]bool, suppressed map[string]string, previous map[string][]change, initial []*repair) ([]*repair, error) {
+func revealedRepairs(ctx context.Context, v verification, inputs map[string]bool, skip func(analysis.Diagnostic) bool, previous map[string][]change, initial []*repair) ([]*repair, error) {
 	for _, d := range v.newErrors {
 		if !safeName(d) || slices.ContainsFunc(v.report.InSource, func(ignored analysis.Diagnostic) bool { return ignored.ID == d.ID }) {
 			return nil, nil
@@ -267,7 +267,7 @@ func revealedRepairs(ctx context.Context, v verification, inputs map[string]bool
 	}
 	report := v.report
 	report.Diagnostics = v.newErrors
-	more, err := collect(ctx, report, false, inputs, suppressed, nil)
+	more, err := collect(ctx, report, false, inputs, skip, nil)
 	if err != nil {
 		return nil, err
 	}

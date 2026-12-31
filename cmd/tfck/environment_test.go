@@ -45,7 +45,7 @@ check "inputs" {
     error_message = "Unexpected precedence."
   }
 }`})
-		args := []string{"diagnose", root, "--fail-on", "warning"}
+		args := []string{root, "--fail-on", "warn"}
 		if tc.file == "second.tfvars" {
 			args = append(args, "--var-file", "first.tfvars", "--var-file", tc.file)
 		} else if tc.file == "first.tfvars" {
@@ -54,7 +54,7 @@ check "inputs" {
 			args = append(args, "--mode", "concrete")
 		}
 		var out, stderr bytes.Buffer
-		if code := run(args, &out, &stderr); code != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") || strings.Contains(out.String(), "TFCK_") {
+		if code := runIn(args, &out, &stderr); code != 0 || !strings.Contains(out.String(), "0 errors, 0 deferred") || strings.Contains(out.String(), "TFCK_") {
 			t.Fatal(tc, code, out.String(), stderr.String())
 		}
 		if tc.file != "" {
@@ -96,7 +96,7 @@ check "result" {
 			}
 			fixFixture(t, root, map[string]string{"main.tf": src, ".tfck.hcl": "rules {\n  TFCK_UNTYPED = \"off\"\n}\n"})
 			var out, stderr bytes.Buffer
-			exit := run([]string{"diagnose", root, "--mode", "concrete", "--fail-on", "warning", "--format", "json"}, &out, &stderr)
+			exit := runIn([]string{root, "--mode", "concrete", "--fail-on", "warn", "--format", "json"}, &out, &stderr)
 			var r analysis.Report
 			if stderr.Len() > 0 || json.Unmarshal(out.Bytes(), &r) != nil || strings.Contains(out.String(), "private_value") {
 				t.Fatal(exit, out.String(), stderr.String())
@@ -130,21 +130,26 @@ output "missing" { value = local.copy.absent }
 		"schema.json":  `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"resource_schemas":{"fixture_item":{"block":{"attributes":{"label":{"type":"string","optional":true},"settings":{"nested_type":{"nesting_mode":"single","attributes":{"name":{"type":"string","optional":true}}},"optional":true}}}}}}}}`,
 		"catalog.json": `{"version":1,"resources":{"fixture_item":{"label":[{"kind":"enum","values":["allowed"]}]}}}`,
 	})
-	flags := []string{"--root", root, "--schema", filepath.Join(root, "schema.json"), "--catalog", filepath.Join(root, "catalog.json")}
+	flags := []string{"--schema", filepath.Join(root, "schema.json"), "--catalog", filepath.Join(root, "catalog.json")}
 	var out, stderr bytes.Buffer
-	args := append([]string{"diagnose", "--format", "json"}, flags...)
-	symbolic := run(args, &out, &stderr)
+	args := append([]string{root, "--format", "json"}, flags...)
+	symbolic := runIn(args, &out, &stderr)
 	baseline := out.String()
 	t.Setenv("TF_VAR_labels", `["private_input_key"]`)
 	t.Setenv("TF_VAR_config", `{ private_input_field = "private_input_value" }`)
 	out.Reset()
-	if code := run(args, &out, &stderr); code != symbolic || out.String() != baseline {
+	if code := runIn(args, &out, &stderr); code != symbolic || out.String() != baseline {
 		t.Fatal("symbolic output depended on environment")
 	}
-	for _, command := range []string{"diagnose --format text", "diagnose --format json", "diagnose --format sarif", "debug", "explain local.copy", "type local.copy"} {
+	for _, command := range []string{"--format text", "--format json", "--format sarif", "debug", "explain local.copy", "type local.copy"} {
 		out.Reset()
 		args := append(strings.Fields(command), append(flags, "--mode", "concrete")...)
-		exit := run(args, &out, &stderr)
+		if strings.HasPrefix(command, "-") {
+			args = append([]string{root}, args...)
+		} else {
+			args = append(args, "--root", root)
+		}
+		exit := runIn(args, &out, &stderr)
 		raw := out.String()
 		if exit != 1 || stderr.Len() != 0 || strings.Contains(raw, "private_input_") || strings.Contains(raw, "TFCK_KEY") {
 			t.Fatal(command, exit, raw, stderr.String())
@@ -171,8 +176,8 @@ locals { stale = 1 } # tfck:ignore TFCK-V006
 		"schema.json": `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"provider":{"block":{"attributes":{"settings":{"nested_type":{"nesting_mode":"single","attributes":{"name":{"type":"string","optional":true}}},"optional":true}}}}}}}`,
 	})
 	var out, stderr bytes.Buffer
-	args := []string{"diagnose", root, "--mode", "concrete", "--format", "json", "--schema", filepath.Join(root, "schema.json")}
-	code := run(args, &out, &stderr)
+	args := []string{root, "--mode", "concrete", "--format", "json", "--schema", filepath.Join(root, "schema.json")}
+	code := runIn(args, &out, &stderr)
 	var r analysis.Report
 	if code != 1 || stderr.Len() != 0 || strings.Contains(out.String(), "private_input_") || json.Unmarshal(out.Bytes(), &r) != nil ||
 		len(r.Diagnostics) != 2 || r.Diagnostics[0].Code != "TFCK-V001" || r.Diagnostics[0].Address != "provider.fixture" || r.Diagnostics[1].Code != "TFCK_IGNORE" {
@@ -243,19 +248,19 @@ resource "aws_iam_policy" "example" { policy = var.label }
 	fixFixture(t, root, map[string]string{"main.tf": source})
 	t.Setenv("TF_VAR_label", "not_json_private_value")
 	var out, stderr bytes.Buffer
-	args := []string{"diagnose", root, "--mode", "concrete", "--format", "json", "--provider-validation", "rpc", "--provider-bin", bin}
-	if code := run(args, &out, &stderr); code != 1 || stderr.Len() != 0 || !strings.Contains(out.String(), "TFCK-V010") ||
+	args := []string{root, "--mode", "concrete", "--format", "json", "--provider-validation", "rpc", "--provider-bin", bin}
+	if code := runIn(args, &out, &stderr); code != 1 || stderr.Len() != 0 || !strings.Contains(out.String(), "TFCK-V010") ||
 		strings.Contains(out.String(), "private_value") || strings.Contains(out.String(), "provider_message") {
 		t.Fatal(code, out.String(), stderr.String())
 	}
 	fixFixture(t, root, map[string]string{"main.tf": "# tfck:ignore TFCK-V010\n" + source})
 	out.Reset()
-	if code := run(args, &out, &stderr); code != 0 || !strings.Contains(out.String(), `"suppressed"`) || strings.Contains(out.String(), "private_value") {
+	if code := runIn(args, &out, &stderr); code != 0 || !strings.Contains(out.String(), `"suppressed"`) || strings.Contains(out.String(), "private_value") {
 		t.Fatal(code, out.String(), stderr.String())
 	}
 	t.Setenv("TF_VAR_label", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}`)
 	out.Reset()
-	if code := run(append(args, "--fail-on", "warning"), &out, &stderr); code != 1 || !strings.Contains(out.String(), "TFCK_IGNORE") || strings.Contains(out.String(), `"suppressed"`) {
+	if code := runIn(append(args, "--fail-on", "warn"), &out, &stderr); code != 1 || !strings.Contains(out.String(), "TFCK_IGNORE") || strings.Contains(out.String(), `"suppressed"`) {
 		t.Fatal(code, out.String(), stderr.String())
 	}
 }
