@@ -71,12 +71,24 @@ func (w *expansionWalk) integer(m *module, e hcl.Expression) bool {
 			return true
 		}
 	case *hclsyntax.ScopeTraversalExpr:
-		if path := attrPath(e); strings.HasPrefix(path, "local.") {
-			if d := m.items[path]; d != nil && !d.invalid && !d.active {
-				if d.done && nonnegativeInteger(d.val) {
-					return true
-				}
-				return proven(d.expr)
+		if len(x.Traversal) != 2 {
+			return false
+		}
+		root := x.Traversal.RootName()
+		d := m.items[attrPath(e)]
+		if d == nil || !d.done || d.invalid || d.active {
+			return false
+		}
+		switch root {
+		case "local":
+			return nonnegativeInteger(d.val) || proven(d.expr)
+		case "var":
+			if nonnegativeInteger(d.val) {
+				return true
+			}
+			if m.parent != nil && d.origin == "assignment" && d.val.Type() == cty.Number {
+				arg := m.inputs[traversalName(x.Traversal[1])]
+				return w.integer(m.parent, arg.expr)
 			}
 		}
 	}

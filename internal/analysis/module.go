@@ -63,6 +63,7 @@ type module struct {
 	providerConfigs   hcl.Blocks
 	stateBlocks       hcl.Blocks
 	instancePath      stateAddress
+	settings          map[string]hcl.Range
 }
 
 func sorted[T any](m map[string]T) []string {
@@ -133,8 +134,11 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 }
 func (s *session) newModule(parent *module, dir, prefix string, inputs map[string]input) *module {
 	base := &hcl.EvalContext{Variables: map[string]cty.Value{
-		"path":      cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
-		"terraform": cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})}, Functions: builtin.Scope(s.Root)}
+		"path": cty.ObjectVal(map[string]cty.Value{"root": cty.StringVal("."), "module": cty.StringVal(dir), "cwd": cty.UnknownVal(cty.String)}),
+		"terraform": cty.ObjectVal(map[string]cty.Value{
+			"workspace": cty.UnknownVal(cty.String),
+			"applying":  cty.UnknownVal(cty.Bool).RefineNotNull().Mark("ephemeral"),
+		})}, Functions: builtin.Scope(s.Root)}
 	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
 func (s *session) parse(name string, b []byte) parsed {
@@ -233,11 +237,13 @@ func (m *module) read() error {
 		arena = append(arena, d)
 		m.insert(key, &arena[len(arena)-1])
 	}
+	seenChecks := map[string]hcl.Range{}
 	for _, b := range declarations {
 		if err := m.ctx.Err(); err != nil {
 			return err
 		}
 		key := strings.Join(b.Labels, ".")
+		m.declarationBody(b)
 		switch b.Type {
 		case "locals":
 			// Native syntax already separates attributes from blocks. Avoid a
@@ -258,9 +264,7 @@ func (m *module) read() error {
 					insert("local."+k, decl{expr: a.Expr, pos: a.Expr.Range()})
 				}
 			} else {
-				attrs, ds := b.Body.JustAttributes()
-				m.diags(ds)
-				for k, a := range attrs {
+				for k, a := range m.languageAttributes(b.Body) {
 					insert("local."+k, decl{expr: a.Expr, pos: a.Expr.Range()})
 				}
 			}
@@ -271,7 +275,14 @@ func (m *module) read() error {
 			key = b.Type + "." + key
 		case "resource":
 		case "check":
-			m.checks = append(m.checks, b)
+			if !hclsyntax.ValidIdentifier(key) {
+				m.add("TFCK_NAME", "error", "Invalid check name", b.DefRange)
+			} else if prev, ok := seenChecks[key]; ok {
+				m.add("TFCK_DUPLICATE", "error", "Duplicate check block", b.DefRange, prev)
+			} else {
+				seenChecks[key] = b.DefRange
+				m.checks = append(m.checks, b)
+			}
 			continue
 		case "terraform":
 			m.readProviderRequirements(b.Body)
@@ -338,6 +349,9 @@ func (m *module) run() {
 		if m.items["var."+k] == nil {
 			level := "warning"
 			if m.parent != nil {
+				if m.unknownModuleArgument(k) {
+					continue
+				}
 				level = "error"
 				m.argument(k)
 			}
@@ -358,7 +372,7 @@ func (m *module) run() {
 			if d.virtual {
 				m.possible++
 			}
-			attrs := attributes(d.block.Body)
+			attrs := call.attrs
 			for _, name := range sorted(attrs) {
 				if moduleArgument(name) {
 					for _, scope := range call.unavailable {
@@ -409,15 +423,7 @@ func (m *module) resolve(k string) cty.Value {
 		case "variable":
 			v = m.variable(b, d)
 		case "output":
-			a := attributes(b.Body)
-			m.dependsOn(a)
-			if x := a["value"]; x != nil {
-				v = m.eval(x.Expr, nil)
-				d.exact = m.exactType(x.Expr, nil, 0)
-			} else {
-				m.add("TFCK_REQUIRED", "error", "Missing output value", b.DefRange)
-			}
-			m.conditions(b.Body, "precondition", nil)
+			v = m.outputValue(b, d)
 		default:
 			v = m.instances(k, b)
 			if b.Type == "ephemeral" && d.virtual {
@@ -535,6 +541,7 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *modu
 // active only while resolving dependencies shared by the entire call.
 type moduleCall struct {
 	shape       cty.Value
+	attrs       hcl.Attributes
 	instances   []*module
 	unavailable []bindings
 	full        bool
@@ -667,6 +674,13 @@ func (m *module) moduleValue(k string, d *decl, paths []hcl.Traversal, expr hcl.
 			sample = project(cty.Zero, cty.DynamicVal)
 		}
 		_, marks := sample.UnmarkDeep()
+		if len(marks) > 0 && !full && len(paths) == 1 && len(paths[0]) > 1 {
+			// A virtual collection must lift its marks. For a single known
+			// projection, lift only marks on the selected value.
+			if selected, ds := paths[0][1:].TraverseRel(sample); !ds.HasErrors() {
+				_, marks = selected.UnmarkDeep()
+			}
+		}
 		if t.IsListType() {
 			v = cty.UnknownVal(cty.List(sample.Type())).Refine().CollectionLengthLowerBound(shape.Range().LengthLowerBound()).NewValue()
 		} else {
@@ -717,14 +731,48 @@ func (call *moduleCall) singleChild() *module {
 
 func (m *module) dependsOn(attrs hcl.Attributes) {
 	if a := attrs["depends_on"]; a != nil {
-		for _, tr := range a.Expr.Variables() {
+		items, ds := hcl.ExprList(a.Expr)
+		if ds.HasErrors() {
+			m.add("TFCK_META", "error", "depends_on requires a static list of references", a.Expr.Range())
+			return
+		}
+		for _, e := range items {
+			tr, ds := staticTraversal(e)
+			if ds.HasErrors() {
+				m.add("TFCK_META", "error", "depends_on requires a static reference", e.Range())
+				continue
+			}
 			k := referenceKey(tr)
+			end := 2
+			if address, n := resourceReference(tr); address != "" {
+				k, end = address, n
+			}
+			root := tr.RootName()
+			if len(tr) < 2 && root != "self" || (root == "resource" || root == "data" || root == "ephemeral") && len(tr) < 3 {
+				m.add("TFCK_META", "error", "depends_on requires an object reference", e.Range())
+				continue
+			}
+			if root == "ephemeral" {
+				end = 3
+			}
+			if len(tr) > end {
+				if _, index := tr[end].(hcl.TraverseIndex); index && (end > 2 || tr.RootName() != "var" && tr.RootName() != "local") {
+					end++
+				}
+				if len(tr) > end && tr.RootName() == "module" {
+					end++ // Terraform permits a module output as a dependency.
+				}
+			}
+			if len(tr) > end {
+				m.add("TFCK_META", "error", "depends_on must reference a whole object, not one of its attributes", e.Range())
+				continue
+			}
 			if k == "" {
 				continue
 			}
 			d := m.items[k]
 			if d == nil {
-				m.undeclared(k, tr.SourceRange())
+				m.undeclared(k, e.Range())
 				continue
 			}
 			m.resolve(k)

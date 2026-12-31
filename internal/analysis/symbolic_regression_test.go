@@ -84,6 +84,92 @@ resource "terraform_data" "item" { for_each = `+tc.each+` }
 	}
 }
 
+func TestSymbolicConditionalComprehensionAcrossModule(t *testing.T) {
+	opt := snapshot(t, `variable "rules" {
+  type = list(object({name = string, allow = list(object({protocol = string}))}))
+}
+locals {
+  rules = [for r in var.rules : {name = r.name, allow = lookup(r, "allow", [])}]
+}
+module "child" {
+  source = "./child"
+  rules  = local.rules
+}
+`)
+	opt.Files["child/main.tf"] = []byte(`variable "rules" {
+  type = list(object({name = string, allow = list(object({protocol = string}))}))
+}
+resource "fixture_rules" "rules" {
+  for_each = length(var.rules) > 0 ? {for r in var.rules : r.name => r} : {}
+  required { cidr = "static" }
+  dynamic "ingress" {
+    for_each = lookup(each.value, "allow", [])
+    content { cidr = ingress.value.protocol }
+  }
+}`)
+	opt.Provider = dynamicSchema(t)
+	if r := check(t, opt); len(r.Diagnostics) != 0 {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
+func TestSymbolicMergedKeysAndFlattenedElements(t *testing.T) {
+	opt := snapshot(t, `variable "on" { type = bool }
+variable "rows" { type = map(list(object({name = string}))) }
+locals {
+  selected = {for k,v in {added = "value"} : k => v if var.on}
+  merged = merge({base = "value"}, local.selected)
+  flat = flatten([for rows in var.rows : [for row in rows : {label = row.name}]])
+}
+resource "fixture_rules" "sample" {
+  for_each = {for k,v in local.merged : k => v if var.on}
+  required { cidr = "static" }
+  dynamic "ingress" {
+    for_each = local.flat
+    content { cidr = ingress.value.label }
+  }
+}
+`)
+	opt.Provider = dynamicSchema(t)
+	if r := check(t, opt); len(r.Diagnostics) != 0 {
+		t.Fatal(r.Diagnostics)
+	}
+}
+
+func TestSymbolicFiniteValidation(t *testing.T) {
+	for _, tc := range []struct {
+		condition string
+		nullable  bool
+		level     string
+	}{
+		{`var.flag == true || var.flag == false`, false, ""},
+		{`var.flag != true && var.flag != false`, false, "error"},
+		{`var.flag == true || var.flag == false`, true, "deferred"},
+		{`var.flag != true && var.flag != false && var.flag != null`, true, "error"},
+		{`var.flag`, false, "deferred"},
+		{`var.flag || var.other`, false, "deferred"},
+	} {
+		t.Run(tc.condition+fmt.Sprint(tc.nullable), func(t *testing.T) {
+			opt := snapshot(t, fmt.Sprintf(`variable "other" { type = bool }
+variable "flag" {
+  type = bool
+  nullable = %t
+  validation {
+    condition = %s
+    error_message = "Input must satisfy the predicate."
+  }
+}`, tc.nullable, tc.condition))
+			r := check(t, opt)
+			if tc.level == "" && len(r.Diagnostics) == 0 {
+				return
+			}
+			if len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_CONDITION" || r.Diagnostics[0].Severity != tc.level {
+				t.Fatal(r.Diagnostics)
+			}
+		})
+	}
+}
+
 func TestSymbolicFilteredRepresentative(t *testing.T) {
 	const source = `variable "items" {
   type = map(object({ label = string }))

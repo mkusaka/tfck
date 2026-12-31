@@ -160,7 +160,10 @@ func TestNestedComputedAttributeCanBeRead(t *testing.T) {
 	opt := snapshot(t, `resource "example_item" "item" {
  details { name = "label" }
 }
-output "id" { value = example_item.item.details[0].id }
+output "id" {
+ value = example_item.item.details[0].id
+ sensitive = true
+}
 `)
 	const schema = `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"resource_schemas":{"example_item":{"block":{"block_types":{"details":{"nesting_mode":"list","block":{"attributes":{"name":{"type":"string","required":true},"id":{"type":"string","computed":true}}}}}}}}}}}`
 	path := filepath.Join(opt.Root, "schema.json")

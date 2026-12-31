@@ -6,6 +6,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -189,17 +190,6 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 			}
 		}
 	}
-	if !v.IsKnown() && v.Type().Equals(cty.Set(cty.DynamicPseudoType)) {
-		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "toset" && !call.ExpandFinal && len(call.Args) == 1 {
-			if f, ok := call.Args[0].(*hclsyntax.ForExpr); ok && f.KeyExpr == nil {
-				// HCL loses the element type for a comprehension of unknown size.
-				// Reuse the representative-element inference before converting.
-				if sample := m.eval(f, vars); sample.Type().Equals(cty.List(cty.String)) {
-					return cty.UnknownVal(cty.Set(cty.String)).WithMarks(v.Marks(), sample.Marks())
-				}
-			}
-		}
-	}
 	if !v.IsKnown() && v.Type() == cty.DynamicPseudoType {
 		if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && strings.TrimPrefix(call.Name, "core::") == "try" && !call.ExpandFinal && len(call.Args) > 0 {
 			f := m.fact(call.Args[0], ctx)
@@ -228,61 +218,21 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 				}
 			}
 		}
-		if f, ok := e.(*hclsyntax.ForExpr); ok {
-			coll, _ := f.CollExpr.Value(ctx)
-			u, marks := coll.Unmark()
-			if u.Type().IsCollectionType() {
-				inner := ctx.NewChild()
-				inner.Variables = bindings{f.ValVar: cty.UnknownVal(u.Type().ElementType()).WithMarks(marks)}
-				if f.KeyVar != "" {
-					kt := cty.String
-					if u.Type().IsListType() {
-						kt = cty.Number
-					} else if u.Type().IsSetType() {
-						kt = u.Type().ElementType()
-					}
-					inner.Variables[f.KeyVar] = cty.UnknownVal(kt).WithMarks(marks)
-				}
-				m.possible++
-				defer func() { m.possible-- }()
-				var filterMarks, keyMarks cty.ValueMarks
-				if f.CondExpr != nil {
-					cond, ds := f.CondExpr.Value(inner)
-					m.evalDiags(f.CondExpr, inner, cond, ds, vars, f)
-					if ds.HasErrors() || cond.IsNull() {
-						return v.WithMarks(cond.Marks())
-					}
-					cond, filterMarks = cond.Unmark()
-					if include, err := convert.Convert(cond, cty.Bool); err == nil && include.IsKnown() && include.False() {
-						empty := cty.EmptyTupleVal
-						if f.KeyExpr != nil {
-							empty = cty.EmptyObjectVal
-						}
-						return empty.WithMarks(marks, v.Marks(), filterMarks)
-					}
-				}
-				if f.KeyExpr != nil {
-					key, ds := f.KeyExpr.Value(inner)
-					m.evalDiags(f.KeyExpr, inner, key, ds, vars, f)
-					keyMarks = key.Marks()
-				}
-				sample, ds := f.ValExpr.Value(inner)
-				m.evalDiags(f.ValExpr, inner, sample, ds, vars, f)
-				vt := sample.Type()
-				if f.Group {
-					vt = cty.List(vt)
-				}
-				if f.KeyExpr != nil {
-					vt = cty.Map(vt)
-				} else {
-					vt = cty.List(vt)
-				}
-				return cty.UnknownVal(vt).WithMarks(marks, v.Marks(), filterMarks, keyMarks, sample.Marks())
-			}
-		}
 	}
-	return v
+	return m.collectionValue(e, ctx, v, vars, 0, true)
 }
+func (m *module) valueForMarks(e hcl.Expression, vars bindings) (value cty.Value) {
+	defer func() {
+		if recover() != nil {
+			value = cty.DynamicVal
+		}
+	}()
+	if v, ds := e.Value(m.context(e, vars)); !ds.HasErrors() {
+		return v
+	}
+	return cty.DynamicVal
+}
+
 func (m *module) checkObjectKeys(e hcl.Expression, ctx *hcl.EvalContext) {
 	e = unparen(e)
 	if tuple, ok := e.(*hclsyntax.TupleConsExpr); ok {
@@ -343,18 +293,24 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	nullable := flag("nullable", true)
 	sensitive, ephemeral := flag("sensitive", false), flag("ephemeral", false)
+	if m.constant(attrs["const"], cty.Bool, false) == cty.True && (sensitive || ephemeral) {
+		m.add("TFCK_META", "error", "A const variable cannot be sensitive or ephemeral", attrs["const"].Expr.Range())
+	}
 	d.defaults = defs
 	d.exact = typ.WithoutOptionalAttributesDeep()
 	d.nonNull = !nullable
 	coerce := func(in input, env string) cty.Value {
 		v := in.v
+		if !ephemeral && v.HasMarkDeep("ephemeral") {
+			m.add("TFCK_EPHEMERAL", "error", "An input receiving an ephemeral value requires ephemeral = true", in.r)
+		}
 		if v.IsNull() && !nullable {
 			msg := "Variable cannot be null"
 			if env != "" {
 				msg = env + " cannot be null"
 			}
 			m.add("TFCK_NULL", "error", msg, in.r)
-			return cty.UnknownVal(typ)
+			return cty.UnknownVal(typ).WithSameMarks(v)
 		}
 		m.checkLiteralExtras(in.expr, typ)
 		if defs != nil && !v.IsNull() {
@@ -372,12 +328,13 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 				details.Actual = diagnosticType(in.v)
 			}
 			m.addDetails(details, "TFCK_TYPE", "error", "Input does not match type constraint", in.r, b.DefRange)
-			return cty.UnknownVal(typ)
+			_, marks := v.UnmarkDeep()
+			return cty.UnknownVal(typ).WithMarks(marks)
 		}
 		if !v.IsNull() && env == "" {
 			m.warnCoercion(in.expr, in.r, v.Type(), out.Type())
 		}
-		return out
+		return builtin.NormalizeSetLengths(out)
 	}
 	v := cty.UnknownVal(typ)
 	def := attrs["default"]
@@ -445,17 +402,79 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	return d.val
 }
+func (m *module) outputValue(b *hcl.Block, d *decl) cty.Value {
+	a := attributes(b.Body)
+	m.dependsOn(a)
+	sensitive := m.constant(a["sensitive"], cty.Bool, false) == cty.True
+	ephemeral := m.constant(a["ephemeral"], cty.Bool, false) == cty.True
+	if m.parent == nil && ephemeral {
+		m.add("TFCK_EPHEMERAL", "error", "Root outputs cannot be declared ephemeral", a["ephemeral"].Expr.Range())
+	}
+	var typ cty.Type
+	var defaults *typeexpr.Defaults
+	if x := a["type"]; x != nil {
+		var ds hcl.Diagnostics
+		typ, defaults, ds = typeexpr.TypeConstraintWithDefaults(x.Expr)
+		m.diags(ds)
+	}
+	v := cty.DynamicVal
+	if x := a["value"]; x != nil {
+		v = m.eval(x.Expr, nil)
+		d.exact = m.exactType(x.Expr, nil, 0)
+		if typ != cty.NilType && typ != cty.DynamicPseudoType {
+			if defaults != nil {
+				v = defaults.Apply(v)
+			}
+			if converted, err := convert.Convert(v, typ); err == nil {
+				v = converted
+			} else {
+				m.addDetails(provider.Details{Expected: provider.TypeName(typ)}, "TFCK_TYPE", "error", "Output does not match its type constraint", x.Expr.Range())
+				_, marks := v.UnmarkDeep()
+				v = cty.UnknownVal(typ.WithoutOptionalAttributesDeep()).WithMarks(marks)
+			}
+			d.exact = typ.WithoutOptionalAttributesDeep()
+		}
+		if !ephemeral && v.HasMarkDeep("ephemeral") {
+			message := "An output with an ephemeral value requires ephemeral = true"
+			if m.parent == nil {
+				message = "Root outputs cannot return ephemeral values"
+			}
+			m.add("TFCK_EPHEMERAL", "error", message, x.Expr.Range())
+		}
+		if m.parent == nil && !sensitive && v.HasMarkDeep("sensitive") {
+			m.add("TFCK_SENSITIVE", "error", "A root output with a sensitive value requires sensitive = true", x.Expr.Range())
+		}
+	}
+	if sensitive {
+		v = v.Mark("sensitive")
+	}
+	if ephemeral {
+		v = v.Mark("ephemeral")
+	}
+	m.conditions(b.Body, "precondition", nil)
+	return v
+}
+
 func (m *module) conditions(body hcl.Body, name string, vars bindings) {
 	m.checkConditions(body, name, vars, "")
 }
 func (m *module) checkConditions(body hcl.Body, name string, vars bindings, variable string) {
 	for _, b := range blocks(body, name) {
-		a := attributes(b.Body)["condition"]
-		if a == nil {
-			m.add("TFCK_REQUIRED", "error", "Missing condition", b.DefRange)
-			continue
+		attrs := attributes(b.Body)
+		if msg := attrs["error_message"]; msg != nil {
+			m.checkReferenceExpr(msg.Expr, vars)
 		}
+		a := attrs["condition"]
+		if a == nil || len(a.Expr.Variables()) == 0 {
+			continue // Condition syntax was checked before evaluation.
+		}
+		before := m.report.Errors
 		v, _ := m.eval(a.Expr, vars).Unmark()
+		if !v.IsKnown() && name == "validation" && before == m.report.Errors {
+			if d := m.items["var."+variable]; d != nil && d.origin == "symbolic_input" && d.exact == cty.Bool {
+				v = finiteBoolCondition(a.Expr, variable, d.nonNull)
+			}
+		}
 		if !v.IsKnown() {
 			m.add("TFCK_CONDITION", "deferred", "Condition needs additional inputs", a.Expr.Range())
 			continue
@@ -472,6 +491,45 @@ func (m *module) checkConditions(body hcl.Body, name string, vars bindings, vari
 			}
 		}
 	}
+}
+
+// Enumerate the complete boolean domain, including null when allowed. Only
+// pure boolean syntax is replayed; calls, projections, and other inputs are excluded.
+func finiteBoolCondition(e hcl.Expression, name string, nonNull bool) cty.Value {
+	var pure func(hcl.Expression) bool
+	pure = func(e hcl.Expression) bool {
+		switch x := unparen(e).(type) {
+		case *hclsyntax.LiteralValueExpr:
+			return x.Val.IsNull() || x.Val.Type() == cty.Bool
+		case *hclsyntax.ScopeTraversalExpr:
+			return len(x.Traversal) == 2 && attrPath(x) == "var."+name
+		case *hclsyntax.UnaryOpExpr:
+			return x.Op == hclsyntax.OpLogicalNot && pure(x.Val)
+		case *hclsyntax.BinaryOpExpr:
+			switch x.Op {
+			case hclsyntax.OpLogicalAnd, hclsyntax.OpLogicalOr, hclsyntax.OpEqual, hclsyntax.OpNotEqual:
+				return pure(x.LHS) && pure(x.RHS)
+			}
+		}
+		return false
+	}
+	if !pure(e) {
+		return cty.DynamicVal
+	}
+	values := []cty.Value{cty.False, cty.True}
+	if !nonNull {
+		values = append(values, cty.NullVal(cty.Bool))
+	}
+	var result cty.Value
+	for _, value := range values {
+		ctx := &hcl.EvalContext{Variables: bindings{"var": cty.ObjectVal(bindings{name: value})}}
+		v, ds := e.Value(ctx)
+		if ds.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.Bool || result != cty.NilVal && !result.RawEquals(v) {
+			return cty.DynamicVal
+		}
+		result = v
+	}
+	return result
 }
 
 // Cross-input predicates cannot blame a single assignment.

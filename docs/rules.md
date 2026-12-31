@@ -4,16 +4,27 @@ The validation and fallback rules apply to both profiles. Speculative null-use w
 
 ## Instance expansion
 
-- **TFCK_COUNT** is deferred if tfck cannot prove an unknown count is a non-negative integer, as with an unconstrained `var.n`. The proof handles non-negative integer literals, conditionals, `length`, `min` and `max`, local aliases, addition and multiplication.
+- **TFCK_COUNT** is deferred if tfck cannot prove a count is plan-known and a non-negative integer. The integer proof handles literals, conditionals, `length`, `min` and `max`, local aliases, addition and multiplication, and numeric arguments forwarded through local modules. Proving the integer contract does not prove a data-source-dependent count is plan-known.
 - **TFCK_KEYS** is deferred if tfck cannot establish a valid collection type and plan-known keys. Unknown input maps or sets of strings and key-preserving projections need no deferral. Unknown map values do not determine instance keys.
 - **TFCK_APPLY_KEYS** is a warning with possible certainty. It identifies a count or instance key that may depend on an omitted managed resource attribute marked computed in the provider schema, such as a set made from resource IDs. A configured attribute derived from inputs does not trigger it. For partially evaluated expansions, ambiguity takes precedence over an apply dependency, so data sources, missing schema information and ambiguous paths stay deferred. An unambiguous apply dependency warns. If validity is also unproven, tfck emits both the warning and the deferred check. Only a plan-known dependency with proven validity is silent for these expansion checks.
 - **TFCK_NULL_META** warns in strict symbolic mode about nullable inputs used directly for expansion or potentially null elements in a plan-known string set. A possibly null set element does not defer the key check. Concrete null keys still fail in both profiles.
-- **TFCK_CONDITION** stays deferred when a condition cannot be decided. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
+- **TFCK_CONDITION** stays deferred when a condition cannot be decided. For a validation using only boolean operators, literals and its own symbolic boolean input, tfck checks both booleans (and null if allowed). It decides the validation only if every case evaluates to the same boolean. A comprehension filter proven false for every element yields an empty result without evaluating representative keys or values.
 - A representative instance supplies types for checks inside the instance. Its type does not by itself prove a conditional result mismatch when an arm reads an instance that might not exist. tfck keeps mismatches that do not depend on that assumption, including ordinary incompatible arms and an index guaranteed by a count lower bound.
+
+## Terraform language checks
+
+- **TFCK_ARGUMENT**, **TFCK_BLOCK** and **TFCK_REQUIRED** check names and required items in language blocks, including conditions and provider requirements. Module inputs are checked against a loaded child; backend, cloud and provider-specific bodies are not treated as fixed argument lists. Reserved provider meta-arguments are errors. **TFCK_META** covers invalid forms such as nonconstant lifecycle flags and nonstatic dependency lists. tfck does not check `required_version` or resolve expressions used to install modules.
+- **TFCK_SENSITIVE** reports a root output that returns a sensitive value, including a marked member of a collection, without `sensitive = true`. Child outputs pass sensitivity to their callers. `nonsensitive()` clears sensitivity on its argument, not on separately marked members.
+- **TFCK_EPHEMERAL** reports ephemeral root outputs, child outputs and inputs missing `ephemeral = true`, and ephemeral `count` values or `for_each` keys. An ephemeral map value need not affect the keys. Managed and data arguments can receive ephemeral values only at schema-declared write-only attributes; without a schema this check is skipped. `terraform_data` uses its built-in schema. Provider, provisioner, connection and ephemeral resource arguments, locals and lifecycle conditions can accept ephemeral values. For a known-empty expansion tfck checks top-level argument lifetimes without running provider validation; it does not evaluate native nested block values.
+- **TFCK_LIFECYCLE_PATH** checks `ignore_changes` traversal syntax and paths against a known schema. `all`, constant indices and map keys are supported. For `replace_triggered_by`, tfck also checks attribute paths on referenced resources when their schemas are known. Terraform can leave those paths unchecked until plan.
+
+`TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison.
 
 ## Dynamic blocks
 
-When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. Expression and schema errors inside it have possible certainty. The representative does not establish that a block will exist. `TFCK_DYNAMIC` remains deferred if no single element type is known. Provider cardinality checks report an error if no possible count satisfies the limits, defer if only some counts satisfy them, and otherwise stay silent.
+When a dynamic block's collection is unknown, tfck evaluates one representative using the iterator's key and element types. It preserves element types through supported comprehensions, conditionals and collection functions. Expression and schema errors inside the representative have possible certainty. `TFCK_DYNAMIC` remains deferred if no single element type is known.
+
+Provider cardinality checks combine static blocks with conservative collection bounds from types, cty refinements and expressions. For example, `enabled ? [rule] : []` contributes zero or one block. A comprehension filter can lower the minimum, and converting to a set or normalizing set-backed blocks can collapse duplicates. If no count in the interval satisfies the provider's limits, tfck reports an error. It defers when only some counts satisfy them and stays silent when all do. Bounded counts do not replace representative validation of block contents.
 
 Attribute repairs and `TFCK_HIDDEN_ATTRIBUTE` use the collection's exact element shape when it is known, including with custom iterators and nested dynamic blocks. They do not infer a shape from one element of a heterogeneous collection.
 
@@ -41,6 +52,7 @@ Suppressed findings do not block `diagnose`, appear in editor diagnostics or get
 | --- | --- | --- |
 | `TFCK_EXPRESSION`, `TFCK_REFERENCE` | Safe | Misspelled object attribute or declaration reference; only one identifier is replaced |
 | `TFCK-V001` | Safe | Unsupported provider argument at its name in native HCL, including in static or dynamic nested blocks, not a block type |
+| `TFCK_ARGUMENT`, `TFCK_BLOCK` | Safe | Close language argument or block name when the range identifies that name in native HCL |
 | `TFCK_EXTRA` | Safe | Discarded literal object key with a unique replacement that does not collide |
 | `TFCK_HIDDEN_ATTRIBUTE` | Safe | Exact object shape under `try`, `can` or `lookup`; quoted keys must match their raw source spelling |
 | `TFCK_TRY` | Unsafe | A successful literal makes later literal expressions unreachable; preceding attempts are kept |

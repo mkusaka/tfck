@@ -154,9 +154,21 @@ module "child" {
 }
 locals { value = module.child[0].result }
 `)
-		o.Files["child/main.tf"] = []byte(`variable "hidden" { type = any }
+		child := `variable "hidden" { type = any }
 output "result" { value = var.hidden }
-`)
+`
+		if flag == "ephemeral" {
+			child = `variable "hidden" {
+ type = any
+ ephemeral = true
+}
+output "result" {
+ value = var.hidden
+ ephemeral = true
+}
+`
+		}
+		o.Files["child/main.tf"] = []byte(child)
 		o.Query = "local.value"
 		r := check(t, o)
 		raw, _ := json.Marshal([]any{r, r.Nodes})
