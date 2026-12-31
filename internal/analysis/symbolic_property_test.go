@@ -87,7 +87,7 @@ func (m propertyModule) valid() bool {
 // The non-empty samples exercise both arms, all dynamic levels and a grouped
 // duplicate key. The empty sample skips all collection-driven instances.
 func generatePropertyModule(r *rand.Rand) propertyModule {
-	kinds := []string{"clean", "clean", "clean", "dead filter", "attribute typo", "dynamic typo", "provider typo", "child typo", "count typo", "invalid count", "invalid each", "null set key", "nullable each", "module feedback"}
+	kinds := []string{"clean", "clean", "clean", "dead filter", "attribute typo", "dynamic typo", "provider typo", "child typo", "tuple typo", "count typo", "invalid count", "invalid each", "null set key", "nullable each", "module feedback"}
 	kind := kinds[r.IntN(len(kinds))]
 	nullable := kind == "nullable each" || r.IntN(2) == 0
 	items := "local.alias"
@@ -115,6 +115,8 @@ func generatePropertyModule(r *rand.Rand) propertyModule {
 		arg = "cidrr"
 	case "child typo":
 		out = "module.child.lable"
+	case "tuple typo":
+		out = "var.pair[3]"
 	case "invalid each":
 		label = "local.z_first"
 	}
@@ -262,9 +264,9 @@ func checkPropertyInputs(m propertyModule) error {
 	return nil
 }
 
-func propertyFinding(r Report, at Location) bool {
+func propertyFinding(r Report, want Diagnostic, definite bool) bool {
 	return slices.ContainsFunc(r.Diagnostics, func(d Diagnostic) bool {
-		return d.Range == at && d.Severity == "error"
+		return d.Code == want.Code && d.Address == want.Address && d.Range == want.Range && d.Severity == "error" && (!definite || d.Certainty == "definite")
 	})
 }
 
@@ -329,6 +331,7 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 		}
 
 		concrete := make([]Report, len(m.samples))
+		partial := make([]Report, len(m.samples))
 		allClean := true
 		for i, sample := range m.samples {
 			input := opt
@@ -355,6 +358,13 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 				return fmt.Errorf("warm concrete report differs for %s (strict=%t)", sample.name, strict)
 			}
 			concrete[i] = r
+			// Supplying a subset of the same assignments must not invalidate a
+			// definite error; omitted inputs still follow symbolic semantics.
+			refined := opt
+			refined.Vars = input.Vars
+			lines := strings.Split(strings.TrimSuffix(sample.vars, "\n"), "\n")
+			refined.Files[refined.Vars[0]] = []byte(strings.Join(lines[:1+(i+len(m.kind))%(len(lines)-1)], "\n"))
+			partial[i] = check(t, refined)
 			if m.valid() && r.Errors != 0 {
 				return fmt.Errorf("valid sample %s failed: %v", sample.name, r.Diagnostics)
 			}
@@ -423,14 +433,17 @@ func checkSymbolicProperties(t *testing.T, opt Options, m propertyModule) error 
 			switch d.Certainty {
 			case "definite":
 				for i, r := range concrete {
-					if r.Errors == 0 {
-						return fmt.Errorf("definite %s at %v has clean sample %s", d.Code, d.Range, m.samples[i].name)
+					if !propertyFinding(partial[i], d, true) {
+						return fmt.Errorf("learning part of %s removed definite %s at %v", m.samples[i].name, d.Code, d.Range)
+					}
+					if !propertyFinding(r, d, true) {
+						return fmt.Errorf("definite %s at %v is absent from sample %s (findings: %v)", d.Code, d.Range, m.samples[i].name, r.Diagnostics)
 					}
 				}
 			case "possible":
 				witness := false
 				for i, r := range concrete {
-					witness = witness || m.samples[i].nonempty && propertyFinding(r, d.Range)
+					witness = witness || m.samples[i].nonempty && propertyFinding(r, d, false)
 				}
 				if !witness {
 					return fmt.Errorf("possible %s at %v has no non-empty witness", d.Code, d.Range)

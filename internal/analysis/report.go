@@ -145,14 +145,8 @@ func (s *session) add(code, level, msg string, r hcl.Range, related ...hcl.Range
 // addDetails keeps details out of the ID. A waiver then survives a changed
 // input value, and an ID never encodes one.
 func (s *session) addDetails(details provider.Details, code, level, msg string, r hcl.Range, related ...hcl.Range) *Diagnostic {
-	certainty := "definite"
-	if level == "deferred" {
-		certainty = "unknown"
-	} else if s.possible > 0 {
-		// The finding holds for every instance or element, if any exists.
-		certainty = "possible"
-	}
-	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: certainty, Message: msg, Range: s.loc(r)}
+	// A conditional finding holds for every instance or element, if any exists.
+	d := Diagnostic{Address: safeAddress(s.address), Code: code, Severity: level, Certainty: findingCertainty(level, s.possible > 0), Message: msg, Range: s.loc(r)}
 	if s.ruleSource != "" && strings.HasPrefix(code, "TFCK-V") {
 		d.Provider, d.ProviderVersion, _ = s.Provider.DiagnosticProvenance(s.ruleSource, code)
 	}

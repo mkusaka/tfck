@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/provider"
 )
 
 func TestGeneratedMarkedInputsNeverRendered(t *testing.T) {
@@ -21,7 +24,13 @@ func TestGeneratedMarkedInputsNeverRendered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("catalog.json", `{"version":1,"resources":{"terraform_data":{"input":[{"kind":"enum","values":["accepted"]}]}}}`)
+	const catalog = `{"version":1,"resources":{"terraform_data":{"input":[{"kind":"enum","values":["accepted"]}]}}}`
+	write("catalog.json", catalog)
+	catalogPath := filepath.Join(root, "catalog.json")
+	reg, err := provider.Load("", catalogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range 12 {
 		marker := fmt.Sprintf("fixture-%016x-%016x", rng.Uint64(), rng.Uint64())
 		mark := []string{"sensitive", "ephemeral", "sensitive = true\n  ephemeral"}[i%3]
@@ -56,7 +65,7 @@ resource "terraform_data" "key" {
 			for _, profile := range []string{"compatible", "strict"} {
 				for _, format := range []string{"json", "text", "sarif"} {
 					var out, stderr bytes.Buffer
-					status := run([]string{"diagnose", root, "--catalog", filepath.Join(root, "catalog.json"), "--offline", "--mode", mode, "--profile", profile, "--format", format}, &out, &stderr)
+					status := run([]string{"diagnose", root, "--catalog", catalogPath, "--offline", "--mode", mode, "--profile", profile, "--format", format}, &out, &stderr)
 					if bytes.Contains(out.Bytes(), []byte(marker)) || bytes.Contains(stderr.Bytes(), []byte(marker)) {
 						t.Fatalf("case %d (%s/%s/%s): marked value escaped", i, mode, profile, format)
 					}
@@ -67,6 +76,22 @@ resource "terraform_data" "key" {
 					if status != wantStatus || !bytes.Contains(out.Bytes(), []byte(keyCode)) || !bytes.Contains(out.Bytes(), []byte(providerCode)) || format != "text" && !json.Valid(out.Bytes()) {
 						t.Fatalf("case %d (%s/%s/%s): expected key and provider findings, exit %d", i, mode, profile, format, status)
 					}
+				}
+				for _, command := range []string{"debug", "type", "explain"} {
+					args := []string{command, root}
+					if command != "debug" {
+						args = []string{command, "local.rows", "--root", root}
+					}
+					var out, stderr bytes.Buffer
+					run(append(args, "--catalog", catalogPath, "--offline", "--mode", mode, "--profile", profile), &out, &stderr)
+					if !json.Valid(out.Bytes()) || !bytes.Contains(out.Bytes(), []byte(`"redacted"`)) || bytes.Contains(out.Bytes(), []byte(marker)) || bytes.Contains(stderr.Bytes(), []byte(marker)) {
+						t.Fatalf("case %d (%s/%s/%s): invalid or unredacted query output", i, mode, profile, command)
+					}
+				}
+				diagnostics := editorDiagnostics(t.Context(), analysis.Options{Provider: reg, Strict: profile == "strict", Concrete: mode == "concrete"}, root, nil)
+				encoded, err := json.Marshal(diagnostics)
+				if err != nil || len(diagnostics) == 0 || bytes.Contains(encoded, []byte(marker)) {
+					t.Fatalf("case %d (%s/%s): invalid or unredacted editor diagnostics", i, mode, profile)
 				}
 			}
 		}

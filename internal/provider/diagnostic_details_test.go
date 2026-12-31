@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -98,6 +99,39 @@ func TestRPCDetailsForDroppedNestedInputs(t *testing.T) {
 	}
 	if calls != len(blocks) {
 		t.Fatal("RPC not dispatched")
+	}
+}
+
+func TestMarkedRPCPathCannotEchoValue(t *testing.T) {
+	const marker = "fixture_private_key"
+	b, err := compile(&tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+		"secret":  {AttributeType: cty.String},
+		"entries": {AttributeType: cty.List(cty.Object(map[string]cty.Type{"public": cty.String}))},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.rpc = func(_ context.Context, _ string, _ cty.Value, _ cty.Type, show bool) []Diagnostic {
+		if show {
+			t.Fatal("marked configuration was visible")
+		}
+		entry := tftypes.NewAttributePath().WithAttributeName("entries").WithElementKeyInt(0)
+		return []Diagnostic{
+			rpcDiagnostic(false, entry.WithAttributeName(marker), marker, marker, cty.NilVal),
+			rpcDiagnostic(false, entry.WithAttributeName("public"), marker, marker, cty.NilVal),
+		}
+	}
+	r := Registry{types: map[string]*block{"example": b}}
+	for _, mark := range []string{"sensitive", "ephemeral"} {
+		ds := r.Validate(t.Context(), "example", map[string]cty.Value{"secret": cty.StringVal(marker).Mark(mark)})
+		if len(ds) != 2 || ds[0].Attribute != "" || ds[0].Severity != "error" || ds[1].Attribute != "entries.public" {
+			t.Fatalf("expected generic and schema-addressed errors: %v", ds)
+		}
+		for _, d := range ds {
+			if strings.Contains(d.Message, marker) || d.Details != (Details{}) {
+				t.Fatal("marked value reached diagnostic output")
+			}
+		}
 	}
 }
 
