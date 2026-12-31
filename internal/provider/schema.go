@@ -623,7 +623,7 @@ func (f field) checkFlags(path string, v cty.Value, ds *diagnostics) {
 		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.", Details{Expected: "omit this argument", Actual: Display(v)})
 	}
 	if f.deprecated {
-		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute.", Details: Details{Expected: "non-deprecated argument", Actual: Display(v)}})
+		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute.", Expected: "non-deprecated argument", Actual: Display(v)})
 	}
 }
 

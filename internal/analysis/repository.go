@@ -32,20 +32,21 @@ func stateIdentity(kind string, setting func(string) cty.Value) string {
 	if !ok {
 		return ""
 	}
-	id := kind
-	for _, field := range strings.Fields(fields) {
+	var id strings.Builder
+	id.WriteString(kind)
+	for field := range strings.FieldsSeq(fields) {
 		name, optional := strings.CutSuffix(field, "?")
 		v := setting(name)
 		if v == cty.NilVal && optional {
-			id += "\x00"
+			id.WriteString("\x00")
 			continue
 		}
 		if v == cty.NilVal || v.IsMarked() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
 			return ""
 		}
-		id += "\x00" + name + "=" + strings.Trim(v.AsString(), "/")
+		id.WriteString("\x00" + name + "=" + strings.Trim(v.AsString(), "/"))
 	}
-	return id
+	return id.String()
 }
 
 type stateOwner struct {

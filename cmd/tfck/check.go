@@ -528,7 +528,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		}
 	}
 	merged.Diagnostics = slices.DeleteFunc(merged.Diagnostics, func(d analysis.Diagnostic) bool {
-		return level != "info" && d.Severity == "info" || level == "error" && d.Severity != "error"
+		return !showFinding(d.Severity, level)
 	})
 	full := jsonReport{Report: merged, Fixed: r.fixed}
 	if level == "info" {

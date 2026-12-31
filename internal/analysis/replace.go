@@ -164,13 +164,13 @@ func replacedBy(old, now *objectEntry, facts provider.SourceFacts, schemas *prov
 			continue
 		}
 		name, was, is := path, was, is
-		if i := strings.LastIndexByte(path, '.'); i >= 0 {
+		if parent, last, ok := strings.CutLast(path, "."); ok {
 			// Several blocks may have changed places, so only one can be compared.
-			before, after := old.nested(path[:i]), now.nested(path[:i])
+			before, after := old.nested(parent), now.nested(parent)
 			if len(before) != 1 || len(after) != 1 {
 				continue
 			}
-			name, was, is = path[i+1:], old.owner.attributesOf(before[0].Body), now.owner.attributesOf(after[0].Body)
+			name, was, is = last, old.owner.attributesOf(before[0].Body), now.owner.attributesOf(after[0].Body)
 		}
 		a := is[name]
 		if a == nil {
@@ -323,8 +323,8 @@ func (m *module) compareDefaults(before, after map[string]*objectEntry) {
 				continue // Without a default the service chooses, in either version.
 			}
 			name, blocks := path, hcl.Blocks{e.block}
-			if i := strings.LastIndexByte(path, '.'); i >= 0 {
-				name, blocks = path[i+1:], e.nested(path[:i])
+			if before, after, ok := strings.CutLast(path, "."); ok {
+				name, blocks = after, e.nested(before)
 			}
 			omits := slices.IndexFunc(blocks, func(b *hcl.Block) bool {
 				a := e.owner.attributesOf(b.Body)[name]

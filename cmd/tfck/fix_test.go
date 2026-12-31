@@ -400,7 +400,7 @@ transient = "transient_input_marker"
 		if format == "json" && strings.Contains(out, "inline_source_marker") || format == "text" && strings.Count(out, "inline_source_marker") != 1 {
 			t.Fatalf("format %s should show the source value only on the diff context line", format)
 		}
-		for _, line := range strings.Split(out, "\n") {
+		for line := range strings.SplitSeq(out, "\n") {
 			if strings.Contains(line, "inline_source_marker") && !strings.HasPrefix(line, "   samples = ") {
 				t.Fatal("inline value outside its source line")
 			}

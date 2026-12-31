@@ -88,7 +88,7 @@ func (n *blockNode) start() int {
 func (p *project) hits(root string, query Query) (out []hit) {
 	if query.Pattern == nil {
 		for _, n := range p.find(root, query) {
-			m := pattern.Match{Span: pattern.Span{Start: n.start(), End: n.end}}
+			m := pattern.Match{Start: n.start(), End: n.end}
 			out = append(out, hit{Match: m, path: filepath.Join(n.dir, n.file), file: n.file, idx: n.idx, node: n})
 		}
 		return out

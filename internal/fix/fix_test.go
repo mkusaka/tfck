@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,8 +49,7 @@ func TestApplySplices(t *testing.T) {
 			start = max(start+1, end) + rng.IntN(3)
 		}
 		want := string(src)
-		for j := len(edits) - 1; j >= 0; j-- {
-			e := edits[j]
+		for _, e := range slices.Backward(edits) {
 			want = want[:e.Start] + e.text + want[e.End:]
 		}
 		if got := apply(src, edits); string(got) != want {

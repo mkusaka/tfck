@@ -7,7 +7,7 @@ import (
 
 func TestInventory(t *testing.T) {
 	m := Functions("")
-	for _, name := range strings.Fields(`abs abspath alltrue anytrue base64decode base64encode base64gzip base64sha256
+	for name := range strings.FieldsSeq(`abs abspath alltrue anytrue base64decode base64encode base64gzip base64sha256
 base64sha512 basename bcrypt can ceil chomp chunklist cidrhost
 cidrnetmask cidrsubnet cidrsubnets coalesce coalescelist compact concat contains
 convert csvdecode dirname distinct element endswith ephemeralasnull file

@@ -15,10 +15,10 @@ import (
 // A trailing ! marks a required argument, and a colon separates a block label.
 func languageSchema(args, blocks string) *hcl.BodySchema {
 	s := &hcl.BodySchema{}
-	for _, arg := range strings.Fields(args) {
+	for arg := range strings.FieldsSeq(args) {
 		s.Attributes = append(s.Attributes, hcl.AttributeSchema{Name: strings.TrimSuffix(arg, "!"), Required: strings.HasSuffix(arg, "!")})
 	}
-	for _, block := range strings.Fields(blocks) {
+	for block := range strings.FieldsSeq(blocks) {
 		name, label, labeled := strings.Cut(block, ":")
 		b := hcl.BlockHeaderSchema{Type: name}
 		if labeled {

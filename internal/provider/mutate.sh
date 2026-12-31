@@ -102,6 +102,11 @@ mutate edit_policy KeepGap \
     's/src\[from:to\]/src[0:to]/' 's/src\[from:to\]/src[from:from]/' \
     '/return append/s/ dst,/ dst[:0],/'
 
+cd ../analysis
+mutate format_policy FormatVerbs \
+    "/if c == '\['/s/ || c == '\*'//" "/return c ==/s/ || c == '#'//" "/if c != '%'/s/!=/==/" \
+    's/^\t*verb = false$/verb = true/' 's/if verb {/if !verb {/'
+
 cd ../lsp
 mutate text_policy ClampByteRange \
     's/start = a/start = 0/' 's/end = b/end = start/' 's/start = 0/start = size/' \
@@ -118,4 +123,6 @@ mutate exit_policy ReportExit \
     's/return 2/return 0/' 's/return 1/return 3/' 's/return 3/return 1/' \
     's/return 0/return 4/' 's/errors ||/!errors ||/' \
     's/failOnWarning \&\& warnings/failOnWarning || warnings/' 's/deferred \&\& requireComplete/deferred || requireComplete/'
+mutate level_policy ShowFinding \
+    '/return level ==/s/==/!=/' 's/level != "error" || //' 's/ || severity == "error"//' 's/if severity == "info"/if severity != "info"/'
 echo "Killed $killed mutations."

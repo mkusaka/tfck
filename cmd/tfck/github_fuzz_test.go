@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/mkusaka/tfck/internal/analysis"
-	"github.com/mkusaka/tfck/internal/provider"
 )
 
 // Text from a module or a provider must not add a workflow command or change
@@ -17,7 +16,7 @@ func FuzzGitHubAnnotations(f *testing.F) {
 	f.Add("a,b:c/%0A.tf", "x\n::error::y", "%", "\r\n::add-mask::z")
 	f.Fuzz(func(t *testing.T, file, message, expected, fromProvider string) {
 		d := analysis.Diagnostic{Code: "TFCK_TEST", Severity: "warning", Message: message, Range: analysis.Location{File: file, Line: 1, Column: 2, EndLine: 1, EndColumn: 3},
-			Details: provider.Details{Expected: expected, ProviderMessage: fromProvider}}
+			Expected: expected, ProviderMessage: fromProvider}
 		var out bytes.Buffer
 		if err := githubAnnotations(&out, analysis.Report{Diagnostics: []analysis.Diagnostic{d}}); err != nil {
 			t.Fatal(err)

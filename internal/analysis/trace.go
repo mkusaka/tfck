@@ -64,15 +64,16 @@ func attrPath(e hcl.Expression) string {
 	if ds.HasErrors() || len(tr) == 0 {
 		return ""
 	}
-	p := tr.RootName()
+	var p strings.Builder
+	p.WriteString(tr.RootName())
 	for _, step := range tr[1:] {
 		a, ok := step.(hcl.TraverseAttr)
 		if !ok {
 			return ""
 		}
-		p += "." + a.Name
+		p.WriteString("." + a.Name)
 	}
-	return p
+	return p.String()
 }
 func (m *module) origin(e hcl.Expression, scope bindings) (hcl.Range, []hcl.Range, bool) {
 	var in input

@@ -1,6 +1,7 @@
 package pattern
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -213,12 +214,8 @@ type bindings struct {
 
 func (b *bindings) clone() bindings {
 	out := bindings{src: b.src, exact: b.exact, partial: b.partial, single: map[string]Span{}, multi: map[string][]Span{}}
-	for k, v := range b.single {
-		out.single[k] = v
-	}
-	for k, v := range b.multi {
-		out.multi[k] = v
-	}
+	maps.Copy(out.single, b.single)
+	maps.Copy(out.multi, b.multi)
 	return out
 }
 

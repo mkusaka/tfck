@@ -99,7 +99,8 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 	}
 	severity := map[string]int{"warning": 2, "info": 3, "deferred": 3, "hint": 4}[di.Severity]
 	r := location(doc, target)
-	msg := di.Message
+	var msg strings.Builder
+	msg.WriteString(di.Message)
 	data := object{}
 	if di.ID != "" {
 		data["id"], data["certainty"] = di.ID, di.Certainty
@@ -116,7 +117,7 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 	} {
 		if detail.value != "" {
 			data[detail.key] = detail.value
-			msg += "\n" + detail.label + ": " + shortDetail(detail.value)
+			msg.WriteString("\n" + detail.label + ": " + shortDetail(detail.value))
 		}
 	}
 	if relocated {
@@ -130,7 +131,7 @@ func (w *workspace) render(root string, di Diagnostic, related bool) (string, ob
 			data["ignoreGuard"] = editGuard(doc, b, r, di.Code, ignoreAction)
 		}
 	}
-	item := object{"range": r, "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": msg}
+	item := object{"range": r, "severity": max(1, severity), "source": "tfck", "code": di.Code, "message": msg.String()}
 	if len(data) > 0 {
 		item["data"] = data
 	}

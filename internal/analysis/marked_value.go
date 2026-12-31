@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -337,8 +338,8 @@ func mergeOverride(expr hclsyntax.Expression, result, key cty.Value, ctx *hcl.Ev
 	}
 	selected := cty.NilVal
 	var outerMarks []cty.ValueMarks
-	for i := len(x.Args) - 1; i >= 0; i-- {
-		v, ds := read(x.Args[i], ctx)
+	for _, v := range slices.Backward(x.Args) {
+		v, ds := read(v, ctx)
 		if ds.HasErrors() {
 			return cty.NilVal
 		}
