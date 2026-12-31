@@ -400,17 +400,15 @@ func (m *module) read() error {
 		m.declarationBody(b)
 		m.readProviderRequirements(b.Body)
 	}
-	if m.FixSources {
-		local := true
-		for p := m; p != nil; p = p.parent {
-			local = local && !p.installed
+	local := true
+	for p := m; p != nil; p = p.parent {
+		local = local && !p.installed
+	}
+	if local {
+		if m.report.LocalDirs == nil {
+			m.report.LocalDirs = make(map[string]bool)
 		}
-		if local {
-			if m.report.LocalDirs == nil {
-				m.report.LocalDirs = make(map[string]bool)
-			}
-			m.report.LocalDirs[m.dir] = true
-		}
+		m.report.LocalDirs[m.dir] = true
 	}
 	return nil
 }

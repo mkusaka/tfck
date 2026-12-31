@@ -4,17 +4,20 @@
 
 ```sh
 tfck query -p 'instance_type = $TYPE'                     # an ast-grep pattern
-tfck query -k 'variable#region' --refs                    # a selector: position, docs and who uses it
-tfck query modules/app/main.tf:12:9                       # the declaration of the name there
+tfck query -k 'variable#region'                           # a selector
+tfck query -p 'count = $_' --info                         # with the declarations it refers to: docs, type, who uses them
 tfck query -p 'lookup($M, $K)' -r '$M[$K]' -U             # rewrite
 tfck rename -p 'variable $N { $$$ }' -r 'app_$N' -U
 tfck delete -k 'variable:unused' modules/app
 tfck move modules/app modules/service -U
+tfck diagnose live -k 'variable#region'                   # only the findings about it
 ```
 
-Text output starts each match with `file:line:column`. Lines and columns start at 1 and columns count characters. A declaration or block follows with its address, docs, type and default, anything else with its text and the block around it. `docs` is the description, or the comment above the block. `url` leads to the documentation of a resource type or module in the public registry. Defaults and values of sensitive variables and outputs are left out of these fields, but the text of a match is always source code. Exit status 1 means that nothing matched.
+Text output is `file:line:column` and the first line of the match. Lines and columns start at 1 and columns count characters. Exit status 1 means that nothing matched.
 
-`--json` prints the format of ast-grep, also as `--json=compact` and `--json=stream`: `text`, `range`, `file`, `lines` and `metaVariables`, with lines and columns from 0. It adds `symbol` with `address`, `kind`, `name`, `module`, `file`, `line`, `column`, `end_line` (from 1), `docs`, `type`, `default`, `value`, `url` and the `references` and `source` of `--refs` and `--source`, or `in` with the address of the block around the match.
+`--info` adds what is known about the symbols of a match. For a declaration or block that is the declaration itself, for other code every declaration that it refers to. The argument of a module call leads to the variable in the module, and `module.app.id` to the output. Each comes with its position, `docs` (the description, or the comment above), type, default or value, the `url` of the documentation of a resource type or module in the public registry, and all references. Defaults and values of sensitive variables and outputs are left out of these fields, but the text of a match is always source code.
+
+`--json` prints the format of ast-grep, also as `--json=compact` and `--json=stream`: `text`, `range`, `file`, `lines` and `metaVariables`, with lines and columns from 0. It adds `in`, the address of the block around the match, and with `--info` a list `symbols` with `address`, `kind`, `name`, `module`, `file`, `line`, `column`, `end_line` (from 1), `docs`, `type`, `default`, `value`, `url` and `references`.
 
 ## Patterns
 
@@ -61,9 +64,11 @@ Selectors find declarations and blocks by name, by the value of an argument or b
 | `:not(...)`, `:is(...)`, `:has(...)` | Negation, alternatives, and blocks that contain a match |
 | `:unused` | Declarations that nothing refers to, in their module or in a call below the directory. Outputs of a root module are always unused |
 
-Instead of a pattern or selector, a position such as `modules/app/main.tf:12:9` leads to the declaration of the name there, also into a called module, or to the block around it. Without a column the first text of the line counts.
-
 Unlike esquery, there are no sibling combinators or `:nth-child`. As in esquery, `!=` also matches blocks without the argument. The words in brackets are always arguments: `[type=A]` is the `type` argument of a DNS record, while `[@type^=aws_]` is the resource type. A `dynamic` block answers to the name of the blocks it makes, with the arguments in its `content`. Nested blocks of JSON configuration are not listed.
+
+## Diagnosing a symbol
+
+`tfck diagnose DIR` accepts `-p` and `-k` as well. It checks the whole root module, but reports only findings inside the matching code. For a declaration this includes the places that refer to it, such as an argument in a call whose value does not fit the variable. The search covers the root module and the local modules that it calls. The exit status depends on the reported findings alone, and is 2 if nothing matches.
 
 ## Changes
 
@@ -71,8 +76,8 @@ All changes are printed first, with exit status 1. `-U` or `--update-all` applie
 
 `tfck query -p ... -r ...` replaces each match with the text, in which placeholders stand for what they captured. It changes nothing if a file would no longer be valid HCL. Of nested matches it changes the outer one, so a second run can find more.
 
-`tfck rename` takes one or more declarations. `-r` is the new name, with the placeholders of the pattern, or `$NAME` for the present name with a selector or position. It covers references, calls of the module and their outputs, variable files and `.tftest.hcl` files, and refuses names that are taken. Renaming a resource or a module call adds a `moved` block, because the next plan would otherwise destroy the object and create another. Names inside strings and in configuration outside the directory are not changed. State addresses in scripts are not either.
+`tfck rename` takes one or more declarations. `-r` is the new name, with the placeholders of the pattern, or `$NAME` for the present name with a selector. It covers references, calls of the module and their outputs, variable files and `.tftest.hcl` files, and refuses names that are taken. Renaming a resource or a module call adds a `moved` block, because the next plan would otherwise destroy the object and create another. Names inside strings and in configuration outside the directory are not changed. State addresses in scripts are not either.
 
 `tfck delete` removes blocks and arguments with the comment above a block or argument. If anything outside the deleted code still refers to a declaration, it lists those places and changes nothing. After the deletion of a resource the next plan destroys the object, unless a `removed` block says otherwise.
 
-`tfck move` updates local module sources, and paths after `${path.module}/` in functions such as `file` and `templatefile`, before it moves the file or directory.
+`tfck move` is `mv` that also updates paths: the `source` of calls to and inside the moved module, and paths after `${path.module}/` in functions such as `file` and `templatefile`. A `.tf` file that stays in its directory needs none of that. Moving one to another module does not move the declarations that it uses.

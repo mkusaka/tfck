@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,45 +41,38 @@ resource "aws_security_group" "sg" {
 		}
 		return out.String() + errOut.String()
 	}
-	if got, want := call(0, "query", "-k", "variable#size", root, "--refs"), `modules/app/main.tf:1:11 var.size
-  docs: How many.
-  type: number
-  default: 1
-  references: 
-    live/main.tf:4:3
-    modules/app/main.tf:12:15
+	if got, want := call(0, "query", "-p", "count = $C", root, "--info"), `modules/app/main.tf:12:3 count = var.size
+  in aws_security_group.sg
+  var.size modules/app/main.tf:1:11
+    docs: How many.
+    type: number
+    default: 1
+    references: live/main.tf:4:3
+      modules/app/main.tf:12:15
 `; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	var found []struct {
-		File   string
-		Text   string
-		Symbol map[string]any
+		File    string
+		Symbols []map[string]any
 	}
-	if err := json.Unmarshal([]byte(call(0, "query", "--json", "-k", "module", root)), &found); err != nil || len(found) != 1 || found[0].File != "live/main.tf" || found[0].Symbol["line"] != 2.0 || found[0].Symbol["docs"] != "The application." {
+	if err := json.Unmarshal([]byte(call(0, "query", "--json", "--info", "-k", "module", root)), &found); err != nil || len(found) != 1 || found[0].File != "live/main.tf" || len(found[0].Symbols) != 1 || found[0].Symbols[0]["line"] != 2.0 || found[0].Symbols[0]["docs"] != "The application." {
 		t.Error(found, err)
 	}
-	if got := call(0, "query", "-k", "aws_security_group > ingress[from_port=22]", root); !strings.HasPrefix(got, "modules/app/main.tf:13:3 aws_security_group.sg.ingress") {
+	if got := call(0, "query", "-k", "aws_security_group > ingress[from_port=22]", root); got != "modules/app/main.tf:13:3 dynamic \"ingress\" { ...\n" {
 		t.Error(got)
 	}
-	if strings.Contains(call(0, "query", "-k", "variable", root), "hidden_value") {
+	if strings.Contains(call(0, "query", "-k", "variable", "--info", root), "hidden_value") {
 		t.Error("printed a sensitive default")
 	}
-	if got := call(0, "query", "-k", "*:unused", root); !strings.Contains(got, "var.secret") || strings.Contains(got, "var.size") {
+	if got := call(0, "query", "-k", "*:unused", root); !strings.Contains(got, `"secret"`) || strings.Contains(got, `"size"`) {
 		t.Error(got)
 	}
-	for position, want := range map[string]string{
-		"modules/app/main.tf:12:16": "modules/app/main.tf:1:11 var.size", // a reference
-		"modules/app/main.tf:12:11": "modules/app/main.tf:1:11 var.size",
-		"live/main.tf:4":            "modules/app/main.tf:1:11 var.size", // an argument of the call
-		"modules/app/main.tf:15":    "modules/app/main.tf:15:5 aws_security_group.sg.ingress.content",
-		"modules/app/main.tf:3":     "modules/app/main.tf:1:11 var.size",
-	} {
-		if got := call(0, "query", filepath.Join(root, position), root); !strings.HasPrefix(got, want+"\n") {
-			t.Errorf("%s: %s", position, got)
-		}
+	// Arguments and outputs of a call lead into the module.
+	if got := call(0, "query", "-p", "size = $_", "--info", root); !strings.Contains(got, "\n  var.size modules/app/main.tf:1:11\n") {
+		t.Error(got)
 	}
-	call(1, "query", filepath.Join(root, "live/main.tf:99"), root)
+	call(2, "query", "modules/app/main.tf:12:9", root)
 	call(1, "query", "-k", "output", root)
 	call(2, "query", "-k", "output[", root)
 	call(2, "rename", "-k", "variable", "-r", "x", root)
@@ -149,10 +143,10 @@ resource "aws_instance" "web" {
 		}
 		return out.String() + errOut.String()
 	}
-	if got := call(0, "query", "-p", "instance_type = $T"); got != "app/main.tf:18:3 instance_type = \"t3.micro\"\n  in: aws_instance.web\n" {
+	if got := call(0, "query", "-p", "instance_type = $T"); got != "app/main.tf:18:3 instance_type = \"t3.micro\"\n" {
 		t.Error(got)
 	}
-	if got := call(0, "query", "-p", `resource "aws_instance" $N $BODY`); !strings.HasPrefix(got, "app/main.tf:16:26 aws_instance.web\n") {
+	if got := call(0, "query", "-p", `resource "aws_instance" $N $BODY`); !strings.HasPrefix(got, "app/main.tf:16:1 resource \"aws_instance\" \"web\" { ...\n") {
 		t.Error(got)
 	}
 	var found []struct {
@@ -202,5 +196,56 @@ resource "aws_instance" "web" {
 }
 `; got != want {
 		t.Errorf("got\n%s", got)
+	}
+}
+
+func TestDiagnoseSelection(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{
+		"live/main.tf": `module "app" {
+  source = "../app"
+  size   = "many"
+}
+output "a" { value = var.missing }
+`,
+		"app/main.tf": `variable "size" { type = number }
+variable "names" {
+  type    = list(string)
+  default = []
+}
+locals {
+  x = var.names + 1
+  y = local.nowhere
+}
+`,
+	})
+	live := filepath.Join(root, "live")
+	for _, tc := range []struct {
+		exit int
+		args []string
+		want []string // Lines with an error.
+	}{
+		{1, nil, []string{"../app/main.tf:7", "../app/main.tf:8", "main.tf:3", "main.tf:5"}},
+		{1, []string{"-k", "variable#size"}, []string{"main.tf:3"}},         // the argument that a caller gives
+		{1, []string{"-k", "variable#names"}, []string{"../app/main.tf:7"}}, // a reference
+		{1, []string{"-p", "y = $_"}, []string{"../app/main.tf:8"}},
+		{1, []string{"--pattern", "output $_ $_"}, []string{"main.tf:5"}},
+		{2, []string{"-k", "variable#other"}, nil},
+		{2, []string{"-k", "variable", "-p", "$A"}, nil},
+	} {
+		var out, errOut bytes.Buffer
+		if got := run(append([]string{"diagnose", live}, tc.args...), &out, &errOut); got != tc.exit {
+			t.Errorf("%v: exit %d: %s%s", tc.args, got, &out, &errOut)
+		}
+		var got []string
+		for line := range strings.Lines(out.String()) {
+			if place, _, ok := strings.Cut(line, " error "); ok {
+				got = append(got, place[:strings.LastIndexByte(place, ':')])
+			}
+		}
+		slices.Sort(got)
+		if got = slices.Compact(got); !slices.Equal(got, tc.want) {
+			t.Errorf("%v: got %q, want %q\n%s", tc.args, got, tc.want, &out)
+		}
 	}
 }

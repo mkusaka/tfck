@@ -42,7 +42,7 @@ const usage = `Agents: start with tfck docs, or tfck docs search "QUERY" with an
 tfck checks Terraform configurations without state.
 
 Usage
-  tfck diagnose [DIR] [options]    Check a root module (alias: check)
+  tfck diagnose [DIR] [options]    Check a root module (alias: check); -p PATTERN or -k SELECTOR limits the report
   tfck fix [DIR] [options]         Preview fixes; use --write to apply them
   tfck debug [DIR] [options]       Print redacted intermediate results
   tfck type EXPR [options]         Inspect the type of an expression
@@ -56,7 +56,8 @@ Usage
   tfck schema [DIR]                Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV   List root modules that changes since REV can affect
   tfck repository [DIR]            Check root modules against each other: shared state and remote state outputs
-  tfck query -p PATTERN [DIR]      Find code with an ast-grep pattern, or declarations with -k 'variable#region'; -r rewrites
+  tfck query -p PATTERN [DIR]      Find code with an ast-grep pattern, or declarations with -k 'variable#region';
+                                   --info adds docs and references, -r rewrites
   tfck rename -p PATTERN -r NEW    Rename declarations in all modules; -U applies
   tfck delete -p PATTERN [DIR]     Remove blocks and arguments that nothing refers to; -U applies
   tfck move OLD NEW [DIR]          Move a file or directory and update paths; -U applies
@@ -166,6 +167,12 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 		fs.BoolVar(&write, "write", false, "write verified fixes")
 		fs.BoolVar(&unsafe, "unsafe", false, "include opt-in rewrites")
 	}
+	only := map[string]string{}
+	if command == "diagnose" || command == "check" {
+		for name, key := range map[string]string{"p": "-p", "pattern": "-p", "k": "-k", "kind": "-k", "strictness": "--strictness"} {
+			fs.Func(name, "limit the report", func(s string) error { only[key] = s; return nil })
+		}
+	}
 	var vars, binaries files
 	fs.Var(&vars, "var-file", "concrete input file")
 	fs.Var(&binaries, "provider-bin", "trusted executable, optionally prefixed with ADDRESS=")
@@ -180,6 +187,13 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	}
 	if *base != "" && command != "diagnose" && command != "check" {
 		return fail("--base applies to diagnose")
+	}
+	var selected lsp.Query
+	if len(only) > 0 {
+		var err error
+		if selected, err = selection(only); err != nil {
+			return fail(err.Error() + "\nSee tfck query --help")
+		}
 	}
 	if *failOn != "warning" && *failOn != "error" {
 		return fail(usage)
@@ -346,6 +360,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	if *suppress != "" && waive(&r, *suppress) != nil {
 		return fail("Invalid suppression file")
 	}
+	if len(only) > 0 {
+		if err := limit(ctx, &r, *root, selected); err != nil {
+			return fail(err.Error())
+		}
+	}
 	switch {
 	case command == "debug" || command == "explain":
 		err = enc.Encode(map[string]any{"schema_version": r.Version, "nodes": r.Nodes, "query": r.Answer, "report": r})
@@ -357,6 +376,41 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	failOnWarning := *failOn == "warning"
 	warnings := failOnWarning && slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "warning" })
 	return reportExit(err != nil, r.Errors > 0, warnings, failOnWarning, r.Deferred > 0, *complete)
+}
+
+// limit keeps what concerns the selected code.
+func limit(ctx context.Context, r *analysis.Report, root string, selected lsp.Query) error {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	dirs := []string{root}
+	for dir := range r.LocalDirs {
+		if dir = filepath.Join(root, dir); !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs[1:])
+	area, err := lsp.Locate(ctx, dirs, selected)
+	if err != nil {
+		return err
+	}
+	outside := func(d analysis.Diagnostic) bool {
+		at := d.Range
+		return !area.Overlaps(filepath.Join(root, filepath.FromSlash(at.File)), at.Line, at.Column, at.EndLine, at.EndColumn)
+	}
+	r.Diagnostics = slices.DeleteFunc(r.Diagnostics, outside)
+	r.InSource = slices.DeleteFunc(r.InSource, outside)
+	r.Errors, r.Deferred = 0, 0
+	for _, d := range r.Diagnostics {
+		switch d.Severity {
+		case "error":
+			r.Errors++
+		case "deferred":
+			r.Deferred++
+		}
+	}
+	return nil
 }
 
 func printReport(out io.Writer, format, root string, r analysis.Report) error {
