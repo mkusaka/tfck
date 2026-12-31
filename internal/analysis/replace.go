@@ -158,16 +158,46 @@ func replacedBy(old, now *objectEntry, facts provider.SourceFacts, schemas *prov
 		return nil
 	}
 	out := map[string]replacement{}
-	for _, name := range facts.Types[resource].Replace {
-		a := is[name]
-		if a == nil || ignoresChanges(now.owner, now.block, name) {
+	for _, path := range facts.Types[resource].Replace {
+		root, _, _ := strings.Cut(path, ".")
+		if ignoresChanges(now.owner, now.block, root) {
 			continue
 		}
-		if details, changed := changedArgument(old, now, was[name], a, schemas.FieldType(resource, name)); changed {
-			out[name] = replacement{details, a.Expr.Range()}
+		name, was, is := path, was, is
+		if i := strings.LastIndexByte(path, '.'); i >= 0 {
+			// Several blocks may have changed places, so only one can be compared.
+			before, after := old.nested(path[:i]), now.nested(path[:i])
+			if len(before) != 1 || len(after) != 1 {
+				continue
+			}
+			name, was, is = path[i+1:], old.owner.attributesOf(before[0].Body), now.owner.attributesOf(after[0].Body)
+		}
+		a := is[name]
+		if a == nil {
+			continue
+		}
+		if details, changed := changedArgument(old, now, was[name], a, schemas.FieldType(resource, path)); changed {
+			out[path] = replacement{details, a.Expr.Range()}
 		}
 	}
 	return out
+}
+
+// nested returns the written blocks at a path, or none if a dynamic block can
+// add more.
+func (e *objectEntry) nested(path string) hcl.Blocks {
+	at := hcl.Blocks{e.block}
+	for name := range strings.SplitSeq(path, ".") {
+		var next hcl.Blocks
+		for _, b := range at {
+			if slices.ContainsFunc(e.owner.blocksOf(b.Body, "dynamic"), func(d *hcl.Block) bool { return len(d.Labels) == 1 && d.Labels[0] == name }) {
+				return nil
+			}
+			next = append(next, e.owner.blocksOf(b.Body, name)...)
+		}
+		at = next
+	}
+	return at
 }
 
 // resources lists managed resources with the module that can evaluate them.
@@ -286,28 +316,39 @@ func (m *module) compareDefaults(before, after map[string]*objectEntry) {
 			continue
 		}
 		old, now := m.BaseSource.Types[resource], m.Source.Types[resource]
-		for _, name := range sorted(now.Defaults) {
-			value, known := old.Defaults[name]
-			if !known || value == "" || now.Defaults[name] == "" || value == now.Defaults[name] || ignoresChanges(e.owner, e.block, name) {
+		for _, path := range sorted(now.Defaults) {
+			value, known := old.Defaults[path]
+			root, _, _ := strings.Cut(path, ".")
+			if !known || value == "" || now.Defaults[path] == "" || value == now.Defaults[path] || ignoresChanges(e.owner, e.block, root) {
 				continue // Without a default the service chooses, in either version.
 			}
-			if a := attrs[name]; a != nil {
-				if v := e.owner.valueForMarks(a.Expr, bindings{"each": cty.DynamicVal, "count": cty.DynamicVal}); !v.IsNull() || v.IsMarked() {
-					continue
+			name, blocks := path, hcl.Blocks{e.block}
+			if i := strings.LastIndexByte(path, '.'); i >= 0 {
+				name, blocks = path[i+1:], e.nested(path[:i])
+			}
+			omits := slices.IndexFunc(blocks, func(b *hcl.Block) bool {
+				a := e.owner.attributesOf(b.Body)[name]
+				if a == nil {
+					return true
 				}
+				v := e.owner.valueForMarks(a.Expr, bindings{"each": cty.DynamicVal, "count": cty.DynamicVal})
+				return v.IsNull() && !v.IsMarked()
+			})
+			if omits < 0 {
+				continue
 			}
 			effect := "updates"
-			if slices.Contains(now.Replace, name) {
+			if slices.Contains(now.Replace, path) {
 				effect = "replaces"
 			}
-			at := e.block.DefRange
+			at := blocks[omits].DefRange
 			if call, _, installed := strings.Cut(strings.TrimPrefix(address, "module."), "."); installed && strings.HasPrefix(address, "module.") && inInstalledModule(at.Filename) {
 				if d := m.items["module."+call]; d != nil {
 					at = d.pos // The caller cannot edit installed code.
 				}
 			}
-			m.addDetails(provider.Details{Actual: now.Defaults[name] + ", was " + value}, "TFCK_PROVIDER_DEFAULT", "warning",
-				"The default of "+name+" changes between versions "+was+" and "+is+" of "+strings.TrimPrefix(source, "registry.terraform.io/")+", which "+effect+" "+address+" unless the argument is set", at)
+			m.addDetails(provider.Details{Actual: now.Defaults[path] + ", was " + value}, "TFCK_PROVIDER_DEFAULT", "warning",
+				"The default of "+path+" changes between versions "+was+" and "+is+" of "+strings.TrimPrefix(source, "registry.terraform.io/")+", which "+effect+" "+address+" unless the argument is set", at)
 		}
 	}
 }
