@@ -56,7 +56,7 @@ Checks should follow from the language, a schema or the provider itself. Rules t
 
 No check may touch a real resource or need a sandbox. A provider is asked only for its schema and to validate configuration, as in `terraform validate`; tfck never configures it. That rules out importing, planning and reading through a provider, although some providers answer such requests without a configuration.
 
-Forced replacement cannot be read from a schema. A provider reports it only when planning.
+Forced replacement cannot be read from a schema, only from a plan or the provider's source. Against the definitions in built providers, the source reader made no wrong claim for the SDK resources of AWS 6.75.0 and Google 8.12.0 (3,199 and 4,848 arguments) and found 98% and 83% of them. For Azure 5.16.0, compared with offline plans of 500 resource types, it found 74%, also without a wrong claim. Resources written with the newer plugin framework were not measured. Arguments in nested blocks and changes that arrive through variable files are not compared yet.
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 

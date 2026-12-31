@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -104,8 +105,12 @@ func (inv *inventory) add(m *module, prefix string, depth int) {
 // objects and callers. Neither revision's state is read, so an object may not
 // exist, and every finding is a warning.
 func (m *module) compareBase() {
-	opt := Options{Root: m.Base, Provider: m.Provider}.withShared()
-	s := &session{Options: opt, rootDir: m.Base, ctx: m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}}
+	root, err := filepath.EvalSymlinks(m.Base) // Local modules must be below the real directory.
+	if err != nil {
+		return
+	}
+	opt := Options{Root: root, Provider: m.Provider}.withShared()
+	s := &session{Options: opt, rootDir: root, ctx: m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}}
 	base := s.newModule(nil, ".", "", nil)
 	if err := base.read(); err != nil {
 		return // The root is new, or was not a directory.
@@ -117,6 +122,7 @@ func (m *module) compareBase() {
 	defer func() { m.possible-- }()
 	m.compareObjects(before, after)
 	m.compareInterface(base)
+	m.compareReplacements(root)
 }
 
 func (m *module) compareObjects(before, after *inventory) {

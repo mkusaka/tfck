@@ -34,7 +34,8 @@ type Options struct {
 	Query             string
 	Cases             bool // Also analyze permitted values of root inputs one by one.
 
-	Base       string // Directory of the same root in a base revision to compare with.
+	Base       string              // Directory of the same root in a base revision to compare with.
+	Replacing  map[string][]string // Arguments that replace a resource; see provider.Replacements.
 	assume     *assumption
 	wholeCases bool // Tests compare this with skipping unaffected declarations.
 	disk       *diskFiles
