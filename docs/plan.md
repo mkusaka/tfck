@@ -42,9 +42,25 @@ Two principles decide most trade-offs:
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
-2. **More automatic fixes**, where the intent is certain. Range mismatches, null and default combinations and removed resources stay manual.
-3. **Fewer deferred checks** in roots that use many modules. The remaining categories are listed in [trials](trials.md).
+1. **Test files.** `terraform test` files (`*.tftest.hcl`) are configuration too: 347 of them exist in the surveyed repositories. Check references to variables, outputs and earlier runs, the types of supplied variables, and the names and types in mocked resources.
+2. **Editor.** Show cases in the language server, and complete provider arguments from the schema cache.
+3. **More automatic fixes**, where the intent is certain, such as `var.names == []`. Range mismatches, null and default combinations and removed resources stay manual.
+4. **Language-level gaps.** Terraform rejects these and tfck is still silent: full validation of module source addresses, experiments and language editions, action targets, provisioner plugins that are not installed, some invalid built-in references under `try` or `depends_on`, a `dynamic` block for a plain attribute, and nested values in resources without instances. `required_version` is left out on purpose, because tfck does not know which executable will run.
+5. **Checks across revisions and roots.** See below.
+
+### Wider checks that need no state
+
+| Check | What it finds | What it needs |
+| --- | --- | --- |
+| Addresses compared with a base revision | A renamed or removed resource, or a switch between `count` and `for_each`, without a `moved` block: the plan would destroy and create it | Both revisions from Git |
+| Module interface compared with a base revision | An input or output that callers in the same repository still use, removed or narrowed | Both revisions from Git |
+| Backend settings across roots | Two roots that write the same state | Literal backend settings; partial configuration stays unchecked |
+| `terraform_remote_state` outputs | A read of an output that the producing root does not declare | Producer in the same repository, matched by backend settings |
+| Lockfile platforms | A provider with only `h1:` hashes of one platform, so `init` fails on another | The lockfile |
+| Duplicate names | Two resources of one type with the same literal unique name, or `create_before_destroy` with a fixed name | A reviewed list of unique arguments, since schemas do not record uniqueness |
+| Unused variables, locals and data sources | Dead configuration; 185 surveyed directories have an unused variable | Nothing, but it is advice and would be off by default |
+
+The first two answer the most expensive questions of a review and fit `tfck affected`, which already compares revisions. Forced replacement cannot be read from a schema. The provider reports it only while planning against a prior object.
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 
@@ -70,12 +86,12 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 - Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 generated modules across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
 - Run `bash internal/provider/prove.sh` and `bash internal/provider/mutate.sh`. The scripts count proved contracts and killed mutations. Proofs trust extraction, Gobra and its integer and slice models; they do not verify the callers' construction of those inputs.
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
-- Run `bash scripts/performance.sh` on Linux. The 30-sample local run under Go 1.27.5 measured 650.3 ms cold CLI p95, 16.1 ms edit-to-hover p95, 90.4 ms full diagnostics p95 and 45.3 MiB peak RSS. Results are workload-specific.
+- Run `bash scripts/performance.sh` on Linux for the latency and memory budgets. See [performance](architecture.md#performance) for measurements of real modules and for profiling.
 
 | Evidence | Coverage and boundaries |
 | --- | --- |
-| [Gobra proofs](../internal/provider/README.md#proof-reproducibility) | Default and constraint decisions, expansion and budget decisions, diagnostic certainty and exit precedence, provider package and RPC policies, edit conflicts and preserved byte gaps, editor byte ranges and UTF-16 column steps. |
-| Generated properties | A definite finding is checked at the same site with partial and complete sampled inputs; symbolic and concrete runs are compared with cached runs. Generated cases check redaction in diagnostic and trace formats and editor diagnostics, and compare whole-file splices with right-to-left edits. |
+| [Gobra proofs](../internal/provider/README.md#proof-reproducibility) | Default and constraint decisions, length bounds, expansion and budget decisions, the spread of a change to calling modules, diagnostic certainty and exit precedence, provider package and RPC policies, edit conflicts and preserved byte gaps, editor byte ranges and UTF-16 column steps. |
+| Generated properties | Findings for one input value hold for random other inputs, a variable file gives the same errors as a concrete run, and override files equal a module merged by hand. A definite finding is checked at the same site with partial and complete sampled inputs; symbolic and concrete runs are compared with cached runs. Generated cases check redaction in diagnostic and trace formats and editor diagnostics, and compare whole-file splices with right-to-left edits. |
 | Example tests and external checks | HCL parsing, refinement and instance selection, input precedence, cty conversions, root and symlink handling, token targeting and edit rebasing, editor rename and transport, provider path selection and live RPC. Unicode round trips are also fuzzed. These checks do not prove all paths or inputs. |
 
 ### Unchecked findings on real modules
@@ -91,8 +107,8 @@ Without providers, 97 of the 100 deferred findings are missing schemas. With sta
 
 ### Hosted evidence
 
-For each new commit run the [hosted evidence check](release.md) against that exact revision. Pending, skipped, cancelled, incomplete and stale evidence must not authorize a release. Performance budgets are enforced in the Linux compatibility job: 3 s for a cold run, 100 ms from an edit to hover and to full static diagnostics, and 512 MiB of memory on 10,000 declarations. At [668ab28](https://github.com/mkusaka/tfck/actions/runs/52786093774) the measured p95 values were 30.7 ms, 1.3 ms, 16.6 ms and 43.0 MiB.
+For each new commit run the [hosted evidence check](release.md) against that exact revision. Pending, skipped, cancelled, incomplete and stale evidence must not authorize a release. Performance budgets are enforced in the Linux compatibility job: 3 s for a cold run, 100 ms from an edit to hover and to full static diagnostics, and 512 MiB of memory on 10,000 declarations.
 
 ## History
 
-The seven original stages (compatibility baseline, CLI analysis, modules and providers, function coverage, machine output and performance, distribution, editor) were completed at 59139b4. Their exit criteria measured tests, latency and packaging, but not how much of a real module was checked: 211 findings were still deferred on three modules, and providers were neither discovered nor used by the trials. The work since then has been driven by that number, by an [acceptance table](../cmd/tfck/acceptance_test.go) with one row per promise, and by false alarms found on public code. Detailed measurements from the first stages are in the git history of this file.
+Work after the first seven stages has been driven by three measures: how much of a real module stays unchecked, an [acceptance table](../cmd/tfck/acceptance_test.go) with one row per promise, and false alarms found on public code. Older plans and measurements are in the Git history of this file.
