@@ -85,6 +85,8 @@ The nearest file applies as a whole; files are not merged. The search ends at th
 
 `off` hides every finding of that rule, including checks that were not performed, and `tfck fix` does not repair it. Text output counts hidden findings and JSON lists their IDs under `suppressed`. `warn` and `error` change findings and the exit status but not deferred checks, which would otherwise look like results. Diagnostic IDs do not change. Syntax errors always stay errors, and `TFCK_EVAL` cannot be configured.
 
+`TFCK_UNUSED` runs only when this file sets it to `warn` or `error`. It lists variables, locals and data sources of the root module that nothing refers to. A reference from a variable's own validation does not count. Roots with JSON configuration are skipped.
+
 An unknown rule, level or block is an error with exit status 2. The editor shows it as `TFCK_CONFIG`, uses the default levels, and reanalyzes when the file changes on disk.
 
 To hide a single finding, use an inline suppression instead.

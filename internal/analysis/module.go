@@ -164,6 +164,9 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 		}
 	}
 	m.checkProviderVersions(pins)
+	if opt.assume == nil {
+		m.checkUnused()
+	}
 	if opt.Base != "" && opt.assume == nil {
 		m.compareBase()
 	}
@@ -471,6 +474,7 @@ func (m *module) run() {
 		}
 	}
 	m.checkScopedBlocks()
+	m.duplicateProviders()
 	if m.assume == nil {
 		m.checkProviderAliases()
 	}
@@ -858,6 +862,13 @@ func (m *module) dependsOn(attrs hcl.Attributes) {
 				k, end = address, n
 			}
 			root := tr.RootName()
+			if root == "path" {
+				m.checkBuiltins([]hcl.Traversal{tr}, nil)
+			}
+			if root == "each" || root == "count" {
+				m.add("TFCK_META", "error", root+" is not available in depends_on", e.Range())
+				continue
+			}
 			if len(tr) < 2 && root != "self" || (root == "resource" || root == "data" || root == "ephemeral") && len(tr) < 3 {
 				m.add("TFCK_META", "error", "depends_on requires an object reference", e.Range())
 				continue

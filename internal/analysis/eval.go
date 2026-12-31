@@ -180,6 +180,9 @@ func (m *module) eval(e hcl.Expression, vars bindings) (result cty.Value) {
 	}
 	m.checkObjectKeys(e, ctx)
 	v, ds := m.value(e, ctx, vars, 0, true)
+	if !ds.HasErrors() {
+		m.checkBuiltins(m.syntaxOf(e).variables, vars)
+	}
 	if ds.HasErrors() {
 		m.evalDiags(e, ctx, v, ds, vars, nil)
 		return cty.DynamicVal

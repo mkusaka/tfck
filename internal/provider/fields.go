@@ -11,6 +11,17 @@ type Field struct {
 	Required, Block bool
 }
 
+// PlainAttribute reports whether a name is an argument that cannot be written
+// as blocks. Older providers accept both forms for lists of objects.
+func (r *Registry) PlainAttribute(resource, name string) bool {
+	b := r.schema(resource)
+	if b == nil {
+		return false
+	}
+	f, ok := b.fields[name]
+	return ok && !f.isBlock && !((f.ty.IsListType() || f.ty.IsSetType()) && f.ty.ElementType().IsObjectType())
+}
+
 // Fields lists what can be set at a block path of a resource. It leaves out
 // computed-only and deprecated arguments.
 func (r *Registry) Fields(resource string, path []string) []Field {

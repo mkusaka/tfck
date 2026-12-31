@@ -149,6 +149,7 @@ func (m *module) declarationBody(b *hcl.Block) {
 			m.add("TFCK_META", "error", "Root outputs cannot be deprecated", a.NameRange)
 		}
 	case "terraform":
+		m.terraformSettings(attrs, body.Blocks)
 		if a := attrs["language"]; a != nil && hcl.ExprAsKeyword(a.Expr) == "" {
 			m.add("TFCK_META", "error", "language requires a bare edition keyword", a.Expr.Range())
 		}
@@ -411,12 +412,18 @@ func (m *module) moduleAttributes(b *hcl.Block) hcl.Attributes {
 	// shortcut: check literal source and version only, until init-time
 	// evaluation of const variables, locals and functions is available.
 	source := ""
+	for _, name := range []string{"source", "version"} {
+		if a := attrs[name]; a != nil {
+			m.constantSource(a)
+		}
+	}
 	if a := attrs["source"]; a != nil {
 		if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.IsKnown() {
 			if v.IsNull() || v.Type() != cty.String || v.AsString() == "" {
 				m.add("TFCK_META", "error", "Module source requires a nonempty string", a.Expr.Range())
 			} else {
 				source = v.AsString()
+				m.moduleSource(source, a, attrs["version"])
 			}
 		}
 	}
