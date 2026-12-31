@@ -118,7 +118,10 @@ func TestOverrideDoesNotHideDuplicateBaseSettings(t *testing.T) {
 
 func TestJSONOverridesAndMissingBase(t *testing.T) {
 	opt := snapshot(t, `
-variable "message" { default = 1 }
+variable "message" {
+  type    = any
+  default = 1
+}
 locals { value = var.replaced }
 output "result" { value = local.value }
 resource "terraform_data" "example" { not_a_setting = true }

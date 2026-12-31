@@ -12,7 +12,17 @@ import (
 )
 
 func (m *module) warnCoercion(e hcl.Expression, r hcl.Range, actual, expected cty.Type) {
-	if !m.Strict || !actual.IsPrimitiveType() || !expected.IsPrimitiveType() || actual.Equals(expected) {
+	if !actual.IsPrimitiveType() || !expected.IsPrimitiveType() || actual.Equals(expected) {
+		return
+	}
+	if text, changed := m.changedNumber(e, expected); changed {
+		m.addDetails(provider.Details{Expected: provider.Display(cty.StringVal(text)), Actual: provider.Display(literalString(e))},
+			"TFCK_COERCE", "warning", "This number loses digits when it becomes a string", r)
+		return
+	}
+	// A quoted number or boolean is a plain mistake. Other conversions work as
+	// written and are only of interest in the strict profile.
+	if !m.Strict && !(actual == cty.String && quoted(e)) {
 		return
 	}
 	switch x := unparen(e).(type) {
@@ -33,7 +43,7 @@ func (m *module) warnCoercion(e hcl.Expression, r hcl.Range, actual, expected ct
 }
 
 func (m *module) checkResourceCoercion(schema cty.Type, key string, e hcl.Expression, v cty.Value) {
-	if !m.Strict || !schema.IsObjectType() || !schema.HasAttribute(key) || !v.Type().IsPrimitiveType() || v.IsNull() {
+	if !schema.IsObjectType() || !schema.HasAttribute(key) || !v.Type().IsPrimitiveType() || v.IsNull() {
 		return
 	}
 	t := schema.AttributeType(key)
@@ -122,4 +132,29 @@ func (m *module) checkLiteralExtras(e hcl.Expression, t cty.Type) {
 			}
 		}
 	}
+}
+
+func quoted(e hcl.Expression) bool {
+	t, ok := unparen(e).(*hclsyntax.TemplateExpr)
+	return ok && t.IsStringLiteral()
+}
+
+func literalString(e hcl.Expression) cty.Value {
+	v, _ := e.Value(nil)
+	s, err := convert.Convert(v, cty.String)
+	if err != nil {
+		return cty.NilVal
+	}
+	return s
+}
+
+// changedNumber finds a literal such as 1.10 whose string form is not what was
+// written: as a version it becomes "1.1".
+func (m *module) changedNumber(e hcl.Expression, expected cty.Type) (text string, changed bool) {
+	x, ok := unparen(e).(*hclsyntax.LiteralValueExpr)
+	if !ok || expected != cty.String || x.Val.IsNull() || x.Val.Type() != cty.Number || !x.Range().CanSliceBytes(m.sources[x.Range().Filename]) {
+		return "", false
+	}
+	text = string(x.Range().SliceBytes(m.sources[x.Range().Filename]))
+	return text, literalString(x).AsString() != text
 }

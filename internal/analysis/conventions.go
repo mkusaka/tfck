@@ -21,11 +21,12 @@ func (m *module) missingType(b *hcl.Block, resource string) bool {
 	return missing
 }
 
-// checkConventions runs only the checks that a rule file enables. They report
-// valid configuration that makes a plan harder to reproduce or to analyze.
+// checkConventions reports valid configuration that makes a plan harder to
+// reproduce or to analyze. Only the check for types runs by default: without
+// them, neither Terraform nor tfck can reject a wrong value early.
 func (m *module) checkConventions() {
 	enabled := func(code string) bool { level := m.Rules[code]; return level != "" && level != "off" }
-	if enabled("TFCK_UNTYPED") {
+	if m.Rules["TFCK_UNTYPED"] != "off" {
 		for _, key := range sorted(m.items) {
 			if d := m.items[key]; strings.HasPrefix(key, "var.") && d.block != nil && attributes(d.block.Body)["type"] == nil {
 				m.add("TFCK_UNTYPED", "warning", key+" has no type, so tfck and Terraform accept any value", d.pos)

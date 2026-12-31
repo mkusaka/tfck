@@ -60,7 +60,7 @@ resource "sample" "reverse" {
 	}
 	for _, strict := range []bool{false, true} {
 		opt.Strict = strict
-		want := map[int]string{}
+		want := map[int]string{6: "string/number", 7: "string/number"}
 		if strict {
 			want = map[int]string{6: "string/number", 7: "string/number", 8: "string/bool", 9: "number/string", 23: "string/number", 26: "number/string", 27: "number/string", 31: "number/string", 35: "bool/string"}
 		}
@@ -122,7 +122,10 @@ func TestLiteralKeyProfiles(t *testing.T) {
   }
 }
 locals { duplicate = { name = "a", name = "b" } }
-variable "unconstrained" { default = { arbitrary = true } }
+variable "unconstrained" {
+  type    = any
+  default = { arbitrary = true }
+}
 `
 	opt := snapshot(t, src)
 	lines := strings.Split(src, "\n")
@@ -153,6 +156,37 @@ variable "unconstrained" { default = { arbitrary = true } }
 			default:
 				t.Errorf("unexpected diagnostic: %+v", d)
 			}
+		}
+	}
+}
+
+func TestNumbersThatLoseDigits(t *testing.T) {
+	for source, want := range map[string]string{
+		`variable "version" {
+  type    = string
+  default = 1.10
+}`: "1.10",
+		`variable "version" {
+  type    = string
+  default = 1.12
+}`: "",
+		`variable "size" {
+  type    = number
+  default = 1.10
+}`: "",
+		`variable "account" {
+  type    = string
+  default = 012345678901
+}`: "012345678901",
+	} {
+		got := ""
+		for _, d := range check(t, snapshot(t, source)).Diagnostics {
+			if d.Code == "TFCK_COERCE" {
+				got = strings.Trim(d.Expected, "\"")
+			}
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", source, got, want)
 		}
 	}
 }

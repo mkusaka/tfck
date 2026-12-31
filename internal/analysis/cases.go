@@ -59,7 +59,7 @@ func (m *module) assumptions() []assumption {
 		add := func(v cty.Value) {
 			out = append(out, assumption{label: key + " is " + provider.Display(v), values: map[string]input{name: {v: v, r: d.block.DefRange}}})
 		}
-		if d.exact == cty.Bool {
+		if d.exact == cty.Bool || d.exact == cty.DynamicPseudoType && defaults[name].v != cty.NilVal && defaults[name].v.Type() == cty.Bool {
 			add(cty.True)
 			add(cty.False)
 		} else if d.exact == cty.String {
@@ -76,7 +76,7 @@ func (m *module) assumptions() []assumption {
 	}
 	// Published modules often declare an input as optional that they need. That
 	// is a contract to review rather than a failing plan.
-	if m.Strict && len(defaults) > 0 {
+	if len(defaults) > 0 {
 		out = append(out, assumption{label: "every input with a default is omitted", values: defaults})
 	}
 	return out

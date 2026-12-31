@@ -63,7 +63,8 @@ output "port" { value = local.ports[var.env] }
 		{"disabled resource", `output "x" { value = terraform_data.a[0].id }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\"", "main.tf:37 Invalid index, when var.create is false"}},
 		{"through a local", `output "x" { value = local.size[local.alias] }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\"", "main.tf:37 Invalid index, when var.env is \"stg\""}},
 		{"already reported", `output "x" { value = local.size[var.env] }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\"", "main.tf:37 The validation of var.env permits a value that has no entry in this collection"}},
-		{"omitted inputs only in strict", `output "x" { value = var.names[0] }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\""}},
+		{"omitted inputs", `output "x" { value = var.names[0] }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\"", "main.tf:37 Invalid index, when every input with a default is omitted"}},
+		{"untyped boolean", "variable \"on\" { default = true }\nresource \"terraform_data\" \"d\" { count = var.on ? 1 : 0 }\n" + `output "x" { value = terraform_data.d[0].id }`, "", nil, []string{"m/main.tf:3 Invalid index, when var.env is \"prod\"", "main.tf:37 var.on has no type, so tfck and Terraform accept any value", "main.tf:39 Invalid index, when var.on is false"}},
 		{"variable files", `output "x" { value = var.names[0] }`, "", map[string]string{
 			"prod.tfvars": "env = \"prod\"\nnames = [\"a\"]\n", "dev.tfvars": "env = \"dev\"\n", "odd.tfvars.json": `{"env":"qa","names":["a"]}`, "broken.tfvars": "env = ",
 			"envs/eu/dev.tfvars": "env = \"dev\"\n", "other/main.tf": "", "other/x.tfvars": "env = \"dev\"\n",

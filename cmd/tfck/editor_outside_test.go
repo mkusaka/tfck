@@ -110,14 +110,14 @@ output "broken" { value = var.missing }`
 
 	// Only the caller knows the variable is a number. The standalone child
 	// pass must not overwrite the caller's diagnostic for the open buffer.
-	const overlay = `variable "value" {}
+	const overlay = `variable "value" { type = any }
 output "broken" { value = var.value.missing }`
 	send("textDocument/didOpen", 0, obj{"textDocument": obj{"uri": childURI, "version": 1, "text": overlay}})
 	await(childURI, "TFCK_EXPRESSION", 1, false)
 	edit := func(version int, text string) {
 		send("textDocument/didChange", 0, obj{"textDocument": obj{"uri": childURI, "version": version}, "contentChanges": []obj{{"text": text}}})
 	}
-	edit(2, `variable "value" {}`)
+	edit(2, `variable "value" { type = any }`)
 	await(childURI, "", 2, false)
 	edit(3, overlay)
 	await(childURI, "TFCK_EXPRESSION", 3, false)
