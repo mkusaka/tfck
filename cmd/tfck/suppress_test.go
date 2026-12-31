@@ -1,0 +1,193 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mkusaka/tfck/internal/analysis"
+)
+
+func TestInlineSuppression(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{"main.tf": `locals { good = { name = 1 } }
+# tfck:ignore TFCK_REFERENCE,TFCK_TRY internal-waiver-reason
+
+/* a comment
+   on two lines */
+output "absent" { value = var.undeclared }
+output "misspelled" { value = local.good.nmae } // tfck:ignore TFCK_EXPRESSION
+locals { noop = try(null) } /* tfck:ignore TFCK_TRY */
+`})
+	call := func(format string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		if code := run([]string{"diagnose", root, "--format", format, "--fail-on", "warning"}, &out, &stderr); code != 0 || stderr.Len() != 0 || strings.Contains(out.String(), "internal-waiver-reason") {
+			t.Fatalf("exit %d: %s %s", code, &out, &stderr)
+		}
+		return out.String()
+	}
+	var report analysis.Report
+	if raw := call("json"); json.Unmarshal([]byte(raw), &report) != nil || report.Errors != 0 || len(report.Diagnostics) != 0 || len(report.Suppressed) != 3 {
+		t.Fatal(raw)
+	}
+	if raw := call("text"); !strings.Contains(raw, "0 errors, 0 deferred, 3 suppressed") || strings.Contains(raw, "TFCK_") {
+		t.Fatal(raw)
+	}
+	var sarifReport struct {
+		Runs []struct {
+			Results []struct {
+				RuleID       string
+				Suppressions []struct{ Kind string }
+			}
+		}
+	}
+	if raw := call("sarif"); json.Unmarshal([]byte(raw), &sarifReport) != nil || len(sarifReport.Runs) != 1 || len(sarifReport.Runs[0].Results) != 3 {
+		t.Fatal(raw)
+	}
+	for _, result := range sarifReport.Runs[0].Results {
+		if result.RuleID == "TFCK_IGNORE" || len(result.Suppressions) != 1 || result.Suppressions[0].Kind != "inSource" {
+			t.Fatal(result)
+		}
+	}
+	if code, out, stderr := fixOutput(root, "--write", "--unsafe", "--format", "json"); code != 0 || out != "[]\n" || stderr != "" {
+		t.Fatal(code, out, stderr)
+	}
+}
+
+func TestInlineSuppressionFixVerification(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{"main.tf": `locals { item = { name = 1 } }
+output "hidden" { value = local.item.nmae } # tfck:ignore TFCK_EXPRESSION
+output "chain" { value = local.itme.nmae } # tfck:ignore TFCK_EXPRESSION
+output "repair" { value = local.itme.name }
+`})
+	if code, out, stderr := fixOutput(root, "--write", "--format", "json"); code != 0 || strings.Count(out, `"diagnostic_id"`) != 1 || !strings.Contains(stderr, "verification") {
+		t.Fatal(code, out, stderr)
+	}
+	src := fixRead(t, root, "main.tf")
+	if !strings.Contains(src, "local.item.nmae } # tfck:ignore") || !strings.Contains(src, "local.itme.nmae } # tfck:ignore") || !strings.Contains(src, `"repair" { value = local.item.name }`) {
+		t.Fatal(src)
+	}
+}
+
+func TestInlineSuppressionAnchorsAndStaleComments(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{
+		"main.tf": `# tfck:ignore TFCK-V002,TFCK_REFERENCE
+resource "fixture_probe" "here" {
+  other = var.not_declared
+}
+locals {
+  quoted = "# tfck:ignore TFCK_REFERENCE"
+  text = <<-EOT
+    # tfck:ignore TFCK_NONEXISTENT
+    EOT
+  plain = 1 # tfck:ignore TFCK_CAN
+  unknown = try(0) # tfck:ignore TFCK_TRY,TFCK_NONEXISTENT
+  missing = 1 # tfck:ignore
+  wildcard = 1 # tfck:ignore *
+  /* tfck:ignore TFCK_TRY
+  */ unrelated = try(0)
+  /* tfck:ignore TFCK_TRY */ prefix = try(0)
+}
+`,
+		"other.tf.json": `{"output":{"bad":{"value":"${var.other_missing} # tfck:ignore TFCK_REFERENCE"}}}`,
+		"schema.json":   `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/fixture":{"resource_schemas":{"fixture_probe":{"block":{"attributes":{"value":{"type":"bool","required":true}}}}}}}}`,
+	})
+	// The schema's required argument is named value. Only the header finding
+	// is suppressed; the body reference and schema checks keep their anchors.
+	var out, stderr bytes.Buffer
+	code := run([]string{"diagnose", root, "--schema", filepath.Join(root, "schema.json"), "--format", "json"}, &out, &stderr)
+	var report analysis.Report
+	if code != 1 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Suppressed) != 2 {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	seen := map[string][]int{}
+	for _, d := range report.Diagnostics {
+		seen[d.Code] = append(seen[d.Code], d.Range.Line)
+	}
+	if len(seen["TFCK_REFERENCE"]) != 2 || len(seen["TFCK_TRY"]) != 2 || len(seen["TFCK_IGNORE"]) != 4 || len(seen["TFCK-V002"]) != 0 {
+		t.Fatal(seen, out.String())
+	}
+}
+
+func TestInlineSuppressionUnavailableChecks(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{"main.tf": `variable "n" { type = number }
+# tfck:ignore TFCK-V001
+resource "fixture_item" "x" {
+  count = var.n # tfck:ignore TFCK_COUNT
+}
+output "x" { value = var.n } # tfck:ignore TFCK_REQUIRED
+locals { plain = 1 } # tfck:ignore TFCK_NULL_USE
+locals { also_plain = 1 } # tfck:ignore TFCK_COERCE
+locals { unchecked = 1 } # tfck:ignore TFCK-V007
+locals { no_rpc = 1 } # tfck:ignore TFCK-V010
+`})
+	var out, stderr bytes.Buffer
+	if code := run([]string{"diagnose", root, "--format", "json", "--fail-on", "warning", "--require-complete"}, &out, &stderr); code != 3 || strings.Contains(out.String(), "TFCK_IGNORE") || !strings.Contains(out.String(), "TFCK_COUNT") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	fixFixture(t, root, map[string]string{"main.tf": `# tfck:ignore TFCK_RANGE,TFCK_ENUM,TFCK_NULL_USE
+locals { x = 1 }
+`})
+	out.Reset()
+	if code := run([]string{"diagnose", root, "--mode", "concrete", "--profile", "strict", "--fail-on", "warning"}, &out, &stderr); code != 0 || strings.Contains(out.String(), "TFCK_IGNORE") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
+func TestInlineSuppressionPartialAndSkippedExpressions(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{"main.tf": `variable "obj" { type = any }
+output "value" { value = var.obj.field } # tfck:ignore TFCK_EXPRESSION
+resource "terraform_data" "disabled" {
+  count = 0
+  input = try(1) # tfck:ignore TFCK_TRY
+}
+locals { stale = 0 } # tfck:ignore TFCK_TRY
+`})
+	var out, stderr bytes.Buffer
+	if code := run([]string{"diagnose", root, "--format", "json", "--fail-on", "warning"}, &out, &stderr); code != 1 || stderr.Len() > 0 {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	var report analysis.Report
+	if json.Unmarshal(out.Bytes(), &report) != nil || len(report.Diagnostics) != 1 || report.Diagnostics[0].Code != "TFCK_IGNORE" || report.Diagnostics[0].Range.Line != 7 {
+		t.Fatal(out.String())
+	}
+}
+
+func TestInlineSuppressionInputAndSyntax(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{
+		"main.tf":          `variable "n" { type = number }`,
+		"terraform.tfvars": "# tfck:ignore TFCK_TYPE\nn = \"not a number\"\n",
+	})
+	var out, stderr bytes.Buffer
+	args := []string{"diagnose", root, "--mode", "concrete", "--format", "json", "--fail-on", "warning"}
+	if code := run(args, &out, &stderr); code != 0 || !strings.Contains(out.String(), `"suppressed"`) {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	fixFixture(t, root, map[string]string{"terraform.tfvars.json": `{"n": "# tfck:ignore TFCK_TYPE"}`})
+	out.Reset()
+	if code := run(args, &out, &stderr); code != 1 || !strings.Contains(out.String(), "TFCK_TYPE") || strings.Contains(out.String(), "TFCK_IGNORE") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	files := map[string][]byte{"main.tf": []byte(`output "x" { value = } # tfck:ignore TFCK_EXPRESSION`)}
+	ds := editorDiagnostics(t.Context(), analysis.Options{}, root, files)
+	if len(ds) != 1 || ds[0].Code != "TFCK_EXPRESSION" || ds[0].Severity != "error" {
+		t.Fatal(ds)
+	}
+	files = map[string][]byte{
+		"main.tf":      []byte(`variable "n" { type = number }`),
+		"other.tfvars": []byte("n = \"not a number\" // tfck:ignore TFCK_TYPE\n"),
+	}
+	for _, d := range editorDiagnostics(t.Context(), analysis.Options{}, root, files) {
+		if d.File == "other.tfvars" {
+			t.Fatal(d)
+		}
+	}
+}

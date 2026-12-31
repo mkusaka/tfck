@@ -142,6 +142,7 @@ func editorProviderSession(explicit bool, attach func(context.Context, string) (
 // diagnostics belong in the preview; sibling files keep the selected context.
 func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, files map[string][]byte) []lsp.Diagnostic {
 	opt.Root, opt.Files = root, files
+	opt.IgnoreEnvironment = opt.IgnoreEnvironment || !opt.Concrete
 	view, closeCache := opt.Provider.WithCachedSchemas(ctx, root)
 	defer closeCache()
 	opt.Provider = view

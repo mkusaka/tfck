@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"github.com/mkusaka/tfck/internal/analysis"
 	"os"
 	"strings"
+
+	"github.com/mkusaka/tfck/internal/analysis"
 )
 
 func readWaivers(file string) (map[string]string, error) {
@@ -37,7 +38,7 @@ func waive(r *analysis.Report, file string) error {
 	}
 	kept := r.Diagnostics[:0]
 	for _, d := range r.Diagnostics {
-		if _, ok := reasons[d.ID]; ok && d.Severity != "deferred" {
+		if _, ok := reasons[d.ID]; ok && d.Suppressible() {
 			r.Suppressed = append(r.Suppressed, d.ID)
 			if d.Severity == "error" {
 				r.Errors--
