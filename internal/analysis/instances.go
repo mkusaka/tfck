@@ -102,7 +102,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			return cty.DynamicVal
 		}
 		before := m.report.Errors
+		m.expanding = true
 		raw := m.eval(x.Expr, nil)
+		m.expanding = false
 		if severity := marks.Status(raw, "ephemeral"); severity != "" {
 			m.add("TFCK_EPHEMERAL", severity, "count cannot use an ephemeral value", x.Expr.Range())
 			if severity == "error" {
@@ -183,7 +185,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		return one(bindings{})
 	}
 	before := m.report.Errors
+	m.expanding = true
 	raw := m.eval(x.Expr, nil)
+	m.expanding = false
 	m.checkMetaNull(x.Expr)
 	outer, payload := marks.Split(raw)
 	v, keyMarks := outer.Unmark()

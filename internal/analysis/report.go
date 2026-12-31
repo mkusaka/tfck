@@ -111,6 +111,7 @@ type session struct {
 	seen        map[string]bool
 	probed      map[probeKey]bool
 	possible    int
+	expanding   bool // Evaluating count or for_each.
 	validating  bool // Evaluating the body of a declaration without instances.
 	unevaluated int  // Inside dynamic blocks with unknown elements.
 	budget      int

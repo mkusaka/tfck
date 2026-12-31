@@ -1,6 +1,6 @@
 # Validation and fallback diagnostics
 
-The validation and fallback rules apply to both profiles. Speculative null-use warnings require strict symbolic mode. A warning does not increment the error count. A finding with possible certainty describes a reachable problem under some inputs. An error inside an instance or comprehension of unknown size is still an error with possible certainty, because every instance or element would fail. A deferred diagnostic means a check could not be performed with the available information. An unknown value alone does not cause deferral if the check was performed on a representative instance.
+The validation and fallback rules apply to both profiles. Warnings about nulls that only an unseen caller could pass require strict symbolic mode. A warning does not increment the error count. A finding with possible certainty describes a reachable problem under some inputs. An error inside an instance or comprehension of unknown size is still an error with possible certainty, because every instance or element would fail. A deferred diagnostic means a check could not be performed with the available information. An unknown value alone does not cause deferral if the check was performed on a representative instance.
 
 ## Instance expansion
 
@@ -172,7 +172,9 @@ A condition such as `var.config != null ? try(var.config.name, "default") : "off
 
 For a declared optional object key, input conversion supplies either the configured value, a default, or null. In each case a subsequent `lookup` on that key returns the supplied value. tfck requires a proven non-null object and a literal key before warning.
 
-Strict symbolic mode additionally reports **TFCK_NULL_USE** when an operation may consume a nullable variable where a non-null value is expected. Treat this as a contract review. Nullability alone does not establish that the problematic path executes.
+**TFCK_NULL_USE** warns when a null that is visible in the configuration reaches an operation that fails on null, such as `count = var.on ? 1 : 0`. The null can be written in a conditional arm, as the default of `lookup` or the last argument of `try`, or come from an `optional` attribute without a default. A default of the receiving input does not help, because Terraform applies it only if the argument is omitted; `nullable = false` does. Values that also decide `count`, `for_each` or the surrounding condition are taken to be guarded.
+
+Strict symbolic mode also reports it when an operation may consume a nullable variable where a non-null value is expected. Treat this as a contract review. Nullability alone does not establish that the problematic path executes.
 
 ## Hidden attributes and implicit conversions
 

@@ -13,11 +13,15 @@ import (
 // and lazy arguments need path facts, so do not descend into them blindly.
 func (m *module) checkNullUse(e hcl.Expression, ctx *hcl.EvalContext) {
 	warn := func(arg hcl.Expression) {
-		if m.Concrete || !m.Strict || !strings.HasPrefix(attrPath(arg), "var.") {
+		if path := attrPath(arg); m.Concrete || !strings.HasPrefix(path, "var.") && (m.Strict || !strings.HasPrefix(path, "local.") && !strings.HasPrefix(path, "each.value.")) {
 			return
 		}
 		f := m.fact(arg, ctx)
 		if !f.Safe || f.NonNull || f.Null {
+			return
+		}
+		if !m.Strict {
+			m.checkReachingNull(arg)
 			return
 		}
 		m.possible++
@@ -39,6 +43,9 @@ func (m *module) checkNullUse(e hcl.Expression, ctx *hcl.EvalContext) {
 		switch strings.TrimPrefix(x.Name, "core::") {
 		case "length", "keys", "values", "flatten", "distinct", "reverse", "sort", "compact", "lower", "upper", "trimspace", "split", "join", "concat", "contains", "setunion", "lookup", "zipmap", "sum", "one", "alltrue", "anytrue":
 			warn(x.Args[0])
+			if len(x.Args) == 2 && strings.HasSuffix(x.Name, "join") {
+				warn(x.Args[1])
+			}
 		}
 	case *hclsyntax.ForExpr:
 		warn(x.CollExpr)

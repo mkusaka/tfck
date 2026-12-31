@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -19,10 +20,16 @@ import (
 type reach struct {
 	literals []validationWitness
 	inputs   []inputReach
+	nulls    []hcl.Range // Where null is written or an optional attribute is read.
 	steps    int
+	// owners gives each module's declaration on the way, whose for_each
+	// defines each.value there.
+	owners map[*module]*decl
 	// gates are inputs that decide whether the argument exists at all. A
 	// choice made by the same input may never be used.
 	gates map[string]bool
+	// tested are inputs and locals in the conditions around the current arm.
+	tested map[string]bool
 }
 
 type inputReach struct {
@@ -44,6 +51,10 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 	case *hclsyntax.LiteralValueExpr, *hclsyntax.TemplateExpr, *hclsyntax.UnaryOpExpr:
 		if len(field) > 0 || len(e.Variables()) > 0 || len(chain) > 0 {
 			return // A validation on the way may exclude the value.
+		}
+		if x, ok := e.(*hclsyntax.LiteralValueExpr); ok && x.Val.IsNull() {
+			r.nulls = append(r.nulls, e.Range())
+			return
 		}
 		if v, ds := e.Value(nil); !ds.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type().IsPrimitiveType() {
 			r.literals = append(r.literals, validationWitness{v, e.Range()})
@@ -68,7 +79,11 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 		}
 	case *hclsyntax.IndexExpr:
 		if key, ok := r.key(m, x.Key); ok {
+			nulls := len(r.nulls)
 			r.walk(m, x.Collection, append([]string{key}, field...), chain)
+			if key == anyElement {
+				r.nulls = r.nulls[:nulls] // The key usually selects a set entry.
+			}
 		}
 	case *hclsyntax.RelativeTraversalExpr:
 		if steps, ok := traversalSteps(x.Traversal); ok {
@@ -85,14 +100,21 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 			}
 			if key, ok := r.key(m, x.Args[1]); ok {
 				r.walk(m, x.Args[0], append([]string{key}, field...), chain)
-				if len(x.Args) == 3 && key == anyElement {
+				if len(x.Args) == 3 && (key == anyElement || !m.valueOutside(x.Args[0]).IsKnown() && !r.gated(m.inputsOf(x.Args[0]))) {
 					r.walk(m, x.Args[2], field, chain)
 				}
 			}
+		case "try":
+			// The first argument may fail, or tfck would call the rest unreachable.
+			if n := len(x.Args); n > 1 && !m.fact(x.Args[0], nil).Safe && readsOnlyInputs(x.Args[0]) {
+				r.walk(m, x.Args[n-1], field, chain)
+			}
 		case "coalesce":
+			nulls := len(r.nulls)
 			for _, arg := range x.Args {
 				r.walk(m, arg, field, chain)
 			}
+			r.nulls = r.nulls[:nulls]
 		}
 	case *hclsyntax.ScopeTraversalExpr:
 		r.reference(m, x.Traversal, field, chain)
@@ -136,6 +158,10 @@ func traversalSteps(tr hcl.Traversal) (steps []string, ok bool) {
 }
 
 func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []inputReach) {
+	if tr.RootName() == "each" {
+		r.eachValue(m, tr, field)
+		return
+	}
 	d := m.items[referenceKey(tr)]
 	if d == nil {
 		return
@@ -145,13 +171,25 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 		return
 	}
 	field = append(steps, field...)
+	if key := m.prefix + referenceKey(tr); r.gates[key] || r.tested[key] {
+		// The value also decides whether the argument exists or which arm
+		// applies, most often by a test for null.
+		nulls := len(r.nulls)
+		defer func() { r.nulls = r.nulls[:min(nulls, len(r.nulls))] }()
+	}
 	switch tr.RootName() {
 	case "local":
 		if d.expr != nil {
 			r.walk(m, d.expr, field, chain)
 		}
 	case "var":
-		if d.block == nil || !d.done || d.invalid || d.val.ContainsMarked() || slices.Contains(field, anyElement) {
+		if d.block == nil || !d.done || d.invalid || d.val.ContainsMarked() {
+			return
+		}
+		if omittable(d, field) {
+			r.nulls = append(r.nulls, tr.SourceRange())
+		}
+		if slices.Contains(field, anyElement) {
 			return
 		}
 		here := inputReach{m: m, path: strings.Join(append([]string{referenceKey(tr)}, field...), ".")}
@@ -163,7 +201,15 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 			if len(m.blocksOf(d.block.Body, "validation")) > 0 {
 				chain = append(slices.Clone(chain), here)
 			}
+			if r.owners == nil {
+				r.owners = map[*module]*decl{}
+			}
+			r.owners[m.parent] = m.caller
+			nulls := len(r.nulls)
 			r.walk(m.parent, in.expr, field, chain)
+			if len(field) == 0 && d.nonNull {
+				r.nulls = r.nulls[:nulls] // The input's default replaces null.
+			}
 			return
 		}
 		if set || m.parent != nil {
@@ -172,7 +218,9 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 		here.chain = chain
 		r.inputs = append(r.inputs, here)
 		if def := m.attributesOf(d.block.Body)["default"]; def != nil {
+			nulls := len(r.nulls)
 			r.walk(m, def.Expr, field, chain)
+			r.nulls = r.nulls[:nulls] // The case of omitted inputs covers these.
 		}
 	}
 }
@@ -192,10 +240,14 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 	}
 	// An input that the condition inspects is restricted in the arms, except
 	// by a test for null.
-	inputs, literals := len(r.inputs), len(r.literals)
+	inputs, literals, nulls := len(r.inputs), len(r.literals), len(r.nulls)
+	outer := r.tested
+	r.tested = maps.Clone(deciding)
+	maps.Copy(r.tested, outer)
 	for _, arm := range []hclsyntax.Expression{x.TrueResult, x.FalseResult} {
 		r.walk(m, arm, field, chain)
 	}
+	r.tested = outer
 	if nullTest(x.Condition) {
 		return
 	}
@@ -211,7 +263,7 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 	}
 	r.inputs = kept
 	if dropped {
-		r.literals = r.literals[:literals]
+		r.literals, r.nulls = r.literals[:literals], r.nulls[:nulls]
 	}
 }
 
@@ -278,6 +330,9 @@ func (m *module) expansionInputs(blocks []hcl.Expression) map[string]bool {
 	}
 	d := m.current
 	for p := m; p != nil && d != nil && d.block != nil; p, d = p.parent, p.caller {
+		if p == m && m.expanding {
+			continue // This is the expression that decides.
+		}
 		attrs := p.attributesOf(d.block.Body)
 		for _, name := range []string{"count", "for_each"} {
 			if a := attrs[name]; a != nil {
@@ -421,6 +476,110 @@ func (m *module) reportReachable(w validationWitness, want cty.Type, rules []pro
 	if rejected {
 		m.possible++
 		m.addDetails(details, "TFCK_VALUE", "warning", "This value can reach "+name+", which does not accept it", w.at, use)
+		m.possible--
+	}
+}
+
+// eachValue follows a field of each.value to the input that for_each iterates.
+func (r *reach) eachValue(m *module, tr hcl.Traversal, field []string) {
+	d := r.owners[m]
+	if d == nil || d.block == nil || len(tr) < 3 || traversalName(tr[1]) != "value" {
+		return
+	}
+	steps, ok := traversalSteps(tr[2:])
+	source := m.attributesOf(d.block.Body)["for_each"]
+	if !ok || source == nil {
+		return
+	}
+	field = append(append([]string{anyElement}, steps...), field...)
+	e := source.Expr
+	for range 8 {
+		path := attrPath(e)
+		if local := m.items[path]; strings.HasPrefix(path, "local.") && local != nil && local.expr != nil {
+			e = local.expr
+			continue
+		}
+		if parts := strings.Split(path, "."); parts[0] == "var" && len(parts) > 1 && m.items["var."+parts[1]] != nil {
+			if input := m.items["var."+parts[1]]; input.done && omittable(input, append(parts[2:], field...)) {
+				r.nulls = append(r.nulls, tr.SourceRange())
+			}
+		}
+		return
+	}
+}
+
+// omittable reports whether a caller can leave out an attribute that has no
+// default, so that it is null.
+func omittable(d *decl, field []string) bool {
+	if d.optional == cty.NilType {
+		return false
+	}
+	t, defaults := d.optional, d.defaults
+	for i, name := range field {
+		switch {
+		case name == anyElement && (t.IsMapType() || t.IsListType() || t.IsSetType()):
+			t, name = t.ElementType(), ""
+		case t.IsMapType():
+			t, name = t.ElementType(), ""
+		case t.IsObjectType() && t.HasAttribute(name):
+			if i == len(field)-1 {
+				if !t.AttributeOptional(name) {
+					return false
+				}
+				if defaults == nil {
+					return true
+				}
+				def, ok := defaults.DefaultValues[name]
+				return !ok || def.IsNull()
+			}
+			t = t.AttributeType(name)
+		default:
+			return false
+		}
+		if defaults != nil {
+			defaults = defaults.Children[name]
+		}
+	}
+	return false
+}
+
+// readsOnlyInputs excludes try(aws_x.y[0], null), which only guards against an
+// expansion without instances.
+func readsOnlyInputs(e hcl.Expression) bool {
+	for _, tr := range e.Variables() {
+		if root := tr.RootName(); root != "var" && root != "each" {
+			return false
+		}
+	}
+	return true
+}
+
+// checkReachingNull reports a null that callers in view can pass to an
+// operation that fails on it. Whether an unknown caller might pass null is a
+// question for the strict profile.
+func (m *module) checkReachingNull(e hcl.Expression) {
+	if m.assume != nil || m.validating || m.current == nil {
+		return
+	}
+	if strings.HasPrefix(attrPath(e), "each.") && len(m.blockGates) > 0 {
+		return // The dynamic block may exist only if the attribute is set.
+	}
+	r := reach{steps: 256, gates: m.expansionInputs(m.blockGates), owners: map[*module]*decl{m: m.current}}
+	if m.current.block == nil || m.current.block.Type == "variable" {
+		r.gates, r.owners = nil, nil
+	}
+	r.walk(m, e, nil, nil)
+	for _, at := range r.nulls {
+		key := probeKey{"null", "", attrPath(e), at}
+		if m.probed[key] {
+			continue
+		}
+		if m.probed == nil {
+			m.probed = map[probeKey]bool{}
+		}
+		m.probed[key] = true
+		m.possible++
+		m.add("TFCK_NULL_USE", "warning", "This can be null and reaches an operation that fails on null", at, e.Range())
 		m.possible--
 	}
 }
