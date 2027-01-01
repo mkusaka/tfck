@@ -30,3 +30,6 @@ jobs:
         if: always()
       - run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 30m
         if: always()
+      # Current providers must reject what tfck reads from their source.
+      - run: bash scripts/oracle.sh hashicorp/aws hashicorp/google hashicorp/azurerm cloudflare/cloudflare
+        if: always()

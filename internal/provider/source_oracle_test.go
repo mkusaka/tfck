@@ -144,7 +144,9 @@ func TestLimitsMatchProvider(t *testing.T) {
 				after, done2 := ask(typ, config, b.ty)
 				if !done || !done2 {
 					skipped++
-				} else if slices.ContainsFunc(after, func(text string) bool { return !slices.Contains(before, text) }) {
+				} else if leaf := path[strings.LastIndex(path, ".")+1:]; slices.ContainsFunc(after, func(text string) bool {
+					return !slices.Contains(before, text) && strings.Contains(text, leaf)
+				}) {
 					rejected++
 				} else if slices.ContainsFunc(after, func(text string) bool { return strings.Contains(text, strconv.Quote(strings.Split(path, ".")[0])) }) {
 					skipped++ // Another error there, such as the number of blocks, comes first.

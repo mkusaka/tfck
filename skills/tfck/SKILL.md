@@ -40,7 +40,7 @@ tfck -p 'instance_type = $TYPE'               # $X is one node, $$$ any number, 
 tfck -k 'aws_instance[instance_type="t3.micro"]'
 tfck -k 'variable#size'                       # with its type, default, docs and references
 tfck -k ':unused'                             # what nothing uses
-tfck --complete 'resource "aws_sqs_queue" "q" { '   # the arguments that can follow
+tfck --complete 'resource "aws_sqs_queue" "q" { '   # its arguments, with values, limits and defaults
 tfck type 'local.subnets' --root DIR          # the type of an expression
 ```
 

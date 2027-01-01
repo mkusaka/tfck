@@ -100,7 +100,7 @@ tfck modules/app --complete 'locals { a = var.'                       # names, w
 tfck main.tf:12:3 --complete ''                                       # at a position in a file
 ```
 
-Each line has the text, its type, what is known about it and where it is declared, separated by tabs. `--format json` prints a list with `text`, `detail`, `docs` and `declared`. Arguments and types come from the schemas that `tfck init` cached; permitted values, limits, defaults and replacements need `--provider-source`. A module without a lockfile uses that of a root that calls it.
+Each line has the text, its type, what is known about it and where it is declared, separated by tabs. `--format json` prints a list with `text`, `detail`, `docs` and `declared`. Arguments and types come from the schemas that `tfck init` cached; permitted values, limits, defaults, replacements and arguments that exclude or need each other come from `--provider-source`. A module without a lockfile uses that of a root that calls it.
 
 ## Changes
 
