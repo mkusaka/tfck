@@ -64,7 +64,6 @@ Median wall time, processor time and memory for the JSON report of all modules i
 | terraform-aws-vpc, with examples and submodules | 0.24 s | 1.4 s | 360 MB |
 | terraform-aws-eks, with examples and submodules | 0.48 s | 2.0 s | 460 MB |
 | terraform-google-kubernetes-engine, with examples and submodules | 1.1 s | 12 s | 580 MB |
-| A private repository with 1,800 files and web ACLs | 0.75 s | 3.4 s | 530 MB |
 
 The JSON report verifies repairs with a second analysis, which the text report leaves out.
 
