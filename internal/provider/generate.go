@@ -13,11 +13,11 @@ type resources map[string]map[string][]Constraint
 
 type catalog struct {
 	Version    int               `json:"version"`
-	Provenance map[string]source `json:"provenance,omitempty"`
+	Provenance map[string]origin `json:"provenance,omitempty"`
 	Resources  resources         `json:"resources"`
 }
 
-type source struct {
+type origin struct {
 	Provider string `json:"provider"`
 	Version  string `json:"version"`
 	SHA256   string `json:"sha256"`
@@ -39,7 +39,7 @@ func GenerateCatalog(w io.Writer, paths ...string) error {
 	if len(paths) == 0 {
 		return invalidCatalog
 	}
-	doc := catalog{Version: 1, Resources: make(resources), Provenance: make(map[string]source)}
+	doc := catalog{Version: 1, Resources: make(resources), Provenance: make(map[string]origin)}
 	versions := make(map[string]string)
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -56,7 +56,7 @@ func GenerateCatalog(w io.Writer, paths ...string) error {
 		}
 		versions[m.Provider] = m.Version
 		digest := sha256.Sum256(data)
-		src := source{m.Provider, m.Version, hex.EncodeToString(digest[:])}
+		src := origin{m.Provider, m.Version, hex.EncodeToString(digest[:])}
 		for name, group := range m.Resources {
 			if _, exists := doc.Resources[name]; exists || len(group) == 0 {
 				return invalidCatalog

@@ -58,7 +58,7 @@ func (r *Registry) loadCatalog(path string) error {
 		return nil
 	}
 	r.rules = make(resources, len(doc.Resources))
-	r.provenance = make(map[string]source, len(doc.Provenance))
+	r.provenance = make(map[string]origin, len(doc.Provenance))
 	for name, src := range doc.Provenance {
 		src.Provider = SourceAddress(src.Provider)
 		if src.Provider == "" {

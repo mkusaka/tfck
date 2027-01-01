@@ -1,4 +1,4 @@
-package provider
+package source
 
 import (
 	"archive/tar"
@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mkusaka/tfck/internal/testutil"
 )
 
 // literal is a file with one schema literal. Each field is forced to replace
@@ -61,7 +63,7 @@ func TestSourceSchemaChoice(t *testing.T) {
 		{"another type is adjusted", "x_queue", map[string]string{"s/queue.go": literal(q, all...), "s/z.go": "package p\nfunc f() { s.ForceNew = false }"}, all},
 	} {
 		tc.files["go.mod"] = "module example.com/provider\n"
-		got, _, err := sourceArguments(t.Context(), sourceArchive(t, tc.files), map[string][]string{tc.typ: all}, nil)
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, tc.files), map[string][]string{tc.typ: all}, nil)
 		if err != nil || !slices.Equal(got[tc.typ].Replace, tc.want) {
 			t.Errorf("%s: %v %v, want %v", tc.name, got[tc.typ].Replace, err, tc.want)
 		}
@@ -71,7 +73,7 @@ func TestSourceSchemaChoice(t *testing.T) {
 func TestSourceDataSources(t *testing.T) {
 	const s = "={Type: schema.TypeString, Optional: true, ForceNew: true, ValidateFunc: validation.StringIsNotEmpty}"
 	source := "import \"" + validationPackage + "\"\n"
-	want := map[string][]Constraint{"a": {{Kind: "length_range", Min: 1, Max: 1<<63 - 1}}}
+	want := map[string][]Limit{"a": {{Kind: "length_range", Min: 1, Max: 1<<63 - 1}}}
 	for _, tc := range []struct {
 		name, file, mentions string
 		found                bool
@@ -84,10 +86,10 @@ func TestSourceDataSources(t *testing.T) {
 	} {
 		text := strings.Replace(literal(tc.mentions, "a"+s), "package p\n", "package p\n"+source, 1)
 		files := map[string]string{tc.file: text, "s/reg.go": "package p\nvar _ = \"x_queue\"\nfunc f() { d.SetNew(\"out\", 1) }"}
-		got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"data.x_queue": {"a"}}, nil)
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"data.x_queue": {"a"}}, nil)
 		facts := got["data.x_queue"]
 		// Nothing of a data source is planned, so only limits remain.
-		if err != nil || (facts.Limits != nil) != tc.found || tc.found && !reflect.DeepEqual(facts, ArgumentFacts{Defaults: facts.Defaults, Limits: want}) || len(facts.Defaults) != 0 {
+		if err != nil || (facts.Limits != nil) != tc.found || tc.found && !reflect.DeepEqual(facts, Facts{Defaults: facts.Defaults, Limits: want}) || len(facts.Defaults) != 0 {
 			t.Errorf("%s: %+v %v", tc.name, facts, err)
 		}
 	}
@@ -104,34 +106,34 @@ func TestSourceAgreementAndAdjustments(t *testing.T) {
 `
 	}
 	const limit = "validation.StringIsNotEmpty"
-	limits := []Constraint{{Kind: "length_range", Min: 1, Max: 1<<63 - 1}}
-	both := []Constraint{limits[0], {Kind: "conflicts_with", Fields: []string{"other"}}}
+	limits := []Limit{{Kind: "length_range", Min: 1, Max: 1<<63 - 1}}
+	both := []Limit{limits[0], {Kind: "conflicts_with", Fields: []string{"other"}}}
 	inner := `"n": {Type: schema.TypeInt, Optional: true, Default: 2, ForceNew: true, ValidateFunc: validation.IntAtMost(3)}, "gone": {Type: schema.TypeInt, Optional: true}`
 	base := schema(inner, limit, "1", "true", `"other"`)
 	names := map[string][]string{"x_queue": {"name", "other", "rule"}}
-	read := func(files map[string]string) ArgumentFacts {
+	read := func(files map[string]string) Facts {
 		t.Helper()
 		files["go.mod"] = "module example.com/provider\n"
-		got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), names, nil)
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), names, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return got["x_queue"]
 	}
-	check := func(name string, got, want ArgumentFacts) {
+	check := func(name string, got, want Facts) {
 		t.Helper()
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v\nwant %+v", name, got, want)
 		}
 	}
-	full := ArgumentFacts{
+	full := Facts{
 		Replace:  []string{"name", "rule.n"},
 		Defaults: map[string]string{"name": "1", "other": "", "rule": "", "rule.n": "2"},
-		Limits:   map[string][]Constraint{"name": both, "rule.n": {{Kind: "integer_range", Min: -1 << 63, Max: 3}}},
+		Limits:   map[string][]Limit{"name": both, "rule.n": {{Kind: "integer_range", Min: -1 << 63, Max: 3}}},
 	}
 	check("same twice", read(map[string]string{"s/a.go": base, "s/b.go": base}), full)
 	differs := schema(`"n": {Type: schema.TypeInt, Optional: true, Default: 5}`, "validation.StringLenBetween(1, 2)", "9", "false", "")
-	check("disagreement", read(map[string]string{"s/a.go": base, "s/b.go": differs}), ArgumentFacts{Defaults: map[string]string{"other": "", "rule": ""}})
+	check("disagreement", read(map[string]string{"s/a.go": base, "s/b.go": differs}), Facts{Defaults: map[string]string{"other": "", "rule": ""}})
 	adjust := func(field string) map[string]string {
 		return map[string]string{"s/a.go": base, "s/z.go": "package p\nvar _ = \"x_queue\"\nfunc f() { s." + field + " = nil }"}
 	}
@@ -207,8 +209,8 @@ var _ = map[string]*schema.Schema{
 		"vendor/" + module + "/vendored/v.go": "package vendored\nfunc Forced() *schema.Schema { return &schema.Schema{Type: schema.TypeString, Optional: true, ForceNew: true} }\n",
 	}
 	names := []string{"size", "mode", "kind", "outside", "loop", "missing", "vendored", "block", "long", "cycle", "object", "blocks", "positional", "badlist", "scalar"}
-	got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_queue": names}, nil)
-	want := ArgumentFacts{
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_queue": names}, nil)
+	want := Facts{
 		Replace: []string{"block.inner", "vendored"},
 		Defaults: map[string]string{
 			"size": "1", "vendored": "", "block": "", "long": "", "cycle": "", "object": "", "object.attr": `"d"`,
@@ -232,7 +234,7 @@ func TestSourceArchiveEntries(t *testing.T) {
 		{"s/link.go", tar.TypeSymlink, ""},
 		{"s/queue_test.go", tar.TypeReg, forced},
 		{"s/queue.txt", tar.TypeReg, forced},
-		{"s/queue.go", tar.TypeReg, forced + strings.Repeat(" ", maxSourceFile+1-len(forced))},
+		{"s/queue.go", tar.TypeReg, forced + strings.Repeat(" ", maxFile+1-len(forced))},
 	}
 	archive := func(extra string, size int) []byte {
 		var out bytes.Buffer
@@ -262,8 +264,8 @@ func TestSourceArchiveEntries(t *testing.T) {
 		return out.Bytes()
 	}
 	names := map[string][]string{"x_queue": {"a"}}
-	read := func(ctx context.Context, data []byte) (map[string]ArgumentFacts, error) {
-		got, _, err := sourceArguments(ctx, bytes.NewReader(data), names, nil)
+	read := func(ctx context.Context, data []byte) (map[string]Facts, error) {
+		got, _, err := Read(ctx, bytes.NewReader(data), names, nil)
 		return got, err
 	}
 	if got, err := read(t.Context(), archive("", 0)); err != nil || len(got) != 0 {
@@ -288,7 +290,7 @@ func TestSourceArchiveEntries(t *testing.T) {
 		ctx  context.Context
 		data []byte
 	}{"canceled": {canceled, archive(forced, 0)}, "not a tar": {t.Context(), plain.Bytes()}, "cut": {t.Context(), cut.Bytes()}} {
-		if got, err := read(tc.ctx, tc.data); err != errProviderSource || got != nil {
+		if got, err := read(tc.ctx, tc.data); err != errUnreadable || got != nil {
 			t.Error(name, got, err)
 		}
 	}

@@ -14,6 +14,8 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/magodo/terraform-client-go/tfclient/typ"
+	"github.com/mkusaka/tfck/internal/provider/source"
+	"github.com/mkusaka/tfck/internal/testutil"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -40,7 +42,7 @@ func TestReadProviderSources(t *testing.T) {
 		"example.com/sdk@v1.0.0/types/enums.go":      "package types\ntype Mode string\nfunc (Mode) Values() []Mode { return []Mode{\"fast\", \"slow\"} }\n",
 		"example.com/sdk@v1.0.0/types/enums_test.go": "package types\nfunc (Mode) Values() []Mode { return []Mode{\"test\"} }\n",
 		"example.com/sdk@v1.0.0/types/deep/x.go":     "package deep\nfunc {",
-		"example.com/sdk@v1.0.0/LICENSE":             strings.Repeat("text ", rangeSize/4),
+		"example.com/sdk@v1.0.0/LICENSE":             strings.Repeat("text ", 1<<16),
 	} {
 		w, err := z.Create(name)
 		if err == nil {
@@ -53,7 +55,7 @@ func TestReadProviderSources(t *testing.T) {
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	source := sourceArchive(t, map[string]string{
+	text := testutil.SourceArchive(t, map[string]string{
 		"go.mod": "module example.com/provider\nrequire example.com/sdk v1.0.0\n",
 		"enum/enum.go": `package enum
 import "github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
@@ -82,7 +84,7 @@ func item() *schema.Resource { return &schema.Resource{Schema: map[string]*schem
 		case publicRegistry:
 			io.WriteString(w, release)
 		case "codeload.github.com":
-			w.Write(source)
+			w.Write(text)
 		case "proxy.golang.org":
 			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(module.Bytes()))
 		default:
@@ -92,7 +94,7 @@ func item() *schema.Resource { return &schema.Resource{Schema: map[string]*schem
 	})
 	root := t.TempDir()
 	lockFile(t, root, address, "1.0.0")
-	read := func() (string, ArgumentFacts) {
+	read := func() (string, source.Facts) {
 		t.Helper()
 		var log strings.Builder
 		if err := ReadProviderSources(t.Context(), root, "", &log); err != nil {

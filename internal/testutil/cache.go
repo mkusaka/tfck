@@ -1,4 +1,4 @@
-// Package testutil provides process-wide test isolation.
+// Package testutil helps the tests of several packages.
 package testutil
 
 import (

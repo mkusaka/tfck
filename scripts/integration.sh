@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../internal/provider"
 platform=$(go env GOHOSTOS)_$(go env GOHOSTARCH)
 # Release archive digests from HashiCorp's versioned SHA256SUMS.
 case "$platform" in

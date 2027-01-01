@@ -3,17 +3,52 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/lsp"
 	"github.com/mkusaka/tfck/internal/provider"
 )
+
+// serveEditor is tfck lsp.
+func serveEditor(args []string, out, errOut io.Writer) int {
+	s, root, operand, err := parseInspection(args)
+	if err == nil && operand != "" {
+		err = errors.New("LSP uses document URIs to select modules")
+	}
+	if err != nil {
+		return failure(errOut, err)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	reg, err := provider.Load(s.schema, s.catalog)
+	if err != nil {
+		return failure(errOut, "Cannot load schema or catalog")
+	}
+	defer reg.Close()
+	opt := s.analysis(root, reg)
+	opt.Cache = new(analysis.SyntaxCache)
+	start := editorCases(opt)
+	if s.rpc() {
+		start = editorRPC(opt, s.schema, s.catalog, s.binaries)
+	}
+	analyze := func(ctx context.Context, root string, files map[string][]byte) []lsp.Diagnostic {
+		return editorDiagnostics(ctx, opt, root, files)
+	}
+	if lsp.ServeWithProviders(ctx, os.Stdin, out, analyze, start, editorArguments(ctx, opt)) != nil {
+		return failure(errOut, "LSP transport failed")
+	}
+	return 0
+}
 
 func editorRPC(opt analysis.Options, schema, catalog string, binaries []string) lsp.ProviderSession {
 	return editorProviderSession(len(binaries) > 0, func(ctx context.Context, root string) (lsp.Analyzer, func(), []string) {

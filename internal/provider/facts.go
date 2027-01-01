@@ -1,0 +1,72 @@
+package provider
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/mkusaka/tfck/internal/provider/source"
+)
+
+// WithSource adds what the source of the locked providers says about values.
+// A live provider or a reviewed catalog takes precedence.
+func (r *Registry) WithSource(facts SourceFacts) {
+	r.source, r.sourced, r.sourceVersions = facts.Types, new(sync.Map), facts.Versions
+}
+
+// KnownInPlan reports whether a provider can compute a result during planning.
+// Only its source tells. Without it, this is assumed of collections of objects:
+// aws_acm_certificate.domain_validation_options is the usual for_each argument.
+func (r *Registry) KnownInPlan(resource, attribute string) bool {
+	key := qualifiedResource(resource)
+	address, _ := resourceParts(key)
+	if slices.Contains(r.facts(key).Planned, attribute) {
+		return true
+	}
+	if r.sourceVersions[address] != "" {
+		return false
+	}
+	t := r.Type(resource)
+	if !t.IsObjectType() || !t.HasAttribute(attribute) {
+		return false
+	}
+	t = t.AttributeType(attribute)
+	return t.IsCollectionType() && t.ElementType().IsObjectType()
+}
+
+// limited copies a block with the limits of its fields. Groups stay behind if
+// one of their members is a block, whose presence is not known here.
+func (b *block) limited(prefix string, limits map[string][]source.Limit) *block {
+	out := *b
+	out.fields = make(map[string]field, len(b.fields))
+	for name, f := range b.fields {
+		path := prefix + name
+		for _, limit := range limits[path] {
+			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase}
+			if len(c.Fields) == 0 {
+				if c.Kind == "regex" {
+					c.pattern, _ = regexp.Compile(c.Pattern)
+				}
+				if c.Kind != "regex" || c.pattern != nil {
+					f.limits = append(slices.Clip(f.limits), c)
+				}
+				continue
+			}
+			if prefix == "" && !slices.ContainsFunc(append([]string{name}, c.Fields...), func(name string) bool {
+				member, ok := b.fields[name]
+				return !ok || member.nested != nil
+			}) {
+				if out.groups == nil {
+					out.groups = map[string][]Constraint{}
+				}
+				out.groups[name] = append(out.groups[name], c)
+			}
+		}
+		if f.nested != nil && strings.Count(path, ".") < 12 {
+			f.nested = f.nested.limited(path+".", limits)
+		}
+		out.fields[name] = f
+	}
+	return &out
+}

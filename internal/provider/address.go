@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tfaddr "github.com/hashicorp/terraform-registry-address"
+	"github.com/mkusaka/tfck/internal/provider/source"
 )
 
 const builtinTerraform = "terraform.io/builtin/terraform"
@@ -66,7 +67,7 @@ func (r *Registry) schema(resource string) *block {
 }
 
 // facts returns what the source of the provider says about a type.
-func (r *Registry) facts(key string) ArgumentFacts {
+func (r *Registry) facts(key string) source.Facts {
 	if f, ok := r.source[key]; ok || r.sourced == nil {
 		return f
 	}
@@ -75,7 +76,7 @@ func (r *Registry) facts(key string) ArgumentFacts {
 		types, _ := readReplacements(address, v)
 		return types[name]
 	}
-	return ArgumentFacts{}
+	return source.Facts{}
 }
 
 func (r *Registry) declaredSchema(resource string) *block {

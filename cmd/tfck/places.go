@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -283,7 +284,7 @@ func commandFor(word string) string {
 	if slices.Contains(actions, word) {
 		return ". Did you mean --" + word + "?"
 	}
-	if best, _ := provider.ClosestMatch(word, commands); best != "" {
+	if best, _ := provider.ClosestMatch(word, slices.Sorted(maps.Keys(commands))); best != "" {
 		return ". Did you mean tfck " + best + "?"
 	}
 	return ""
