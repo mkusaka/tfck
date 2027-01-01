@@ -376,7 +376,7 @@ resource "terraform_data" "tracked" {
 		dir   string
 		names []string
 	}{
-		{"opaque", nil}, {"ordinary", []string{"output.unused", "var.defaulted"}}, {"standalone", nil}, {"tested", []string{""}},
+		{"opaque", []string{"output.keep"}}, {"ordinary", []string{"output.unused", "var.defaulted"}}, {"standalone", nil}, {"tested", []string{""}},
 	} {
 		names := slices.Sorted(maps.Keys(got[filepath.Join(root, "modules", tc.dir)]))
 		if !slices.Equal(names, tc.names) {

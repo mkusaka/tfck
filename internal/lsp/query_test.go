@@ -331,7 +331,7 @@ moved {
 variable "up" {}
 output "o" { value = [var.j, var.up] }
 `,
-	"js/main.tf.json": `{"variable":{"v":{}}}`,
+	"js/main.tf.json": `{"variable":{"v":{}},"output":{"o":{"value":"${var.\u0076}"}}}`,
 	"lib/b/main.tf": `terraform {
   required_providers {}
 }

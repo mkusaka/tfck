@@ -102,7 +102,7 @@ These checks need no values, so they also cover branches that are not taken, loo
 - outputs that no caller reads;
 - modules that nothing calls, if a module next to them is called and they have no backend, provider configuration, lockfile or variable files of their own.
 
-Callers outside of the repository are not known, so for a published module this is information, not a problem. A module object that is passed on as a whole counts as a use of all outputs. Modules with JSON configuration are skipped. `tfck -k 'variable:unused, local:unused' --delete` removes such declarations with the arguments that callers pass for them.
+Callers outside of the repository are not known, so for a published module this is information, not a problem. A module object that is passed on as a whole counts as a use of all outputs. A module is skipped if a JSON file spells a name that it refers to with escapes. `tfck -k 'variable:unused, local:unused' --delete` removes such declarations with the arguments that callers pass for them.
 
 ## Rule levels
 

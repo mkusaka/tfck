@@ -97,6 +97,8 @@ func (idx *index) output(call string, step hcl.Traverser) {
 	start := end - len(a.Name)
 	if start >= 0 && end <= len(idx.text) && idx.text[start:end] == a.Name {
 		idx.outputs = append(idx.outputs, outputRef{call, a.Name, extentRange{start, end}})
+	} else {
+		idx.unlocated = true
 	}
 }
 
