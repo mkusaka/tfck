@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	replacementFormat   = 7
+	replacementFormat   = 8
 	maxReplacementsFile = 16 << 20
 	publicRegistry      = "registry.terraform.io"
 )
@@ -164,7 +164,7 @@ func writeReplacements(p lockedProvider, types map[string]ArgumentFacts, partial
 
 // Only names that are safe in a URL path.
 var (
-	sourceRepository = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$`)
+	sourceRepository = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9_-][A-Za-z0-9._-]*?)(?:\.git)?/?$`)
 	sourceTag        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 )
 

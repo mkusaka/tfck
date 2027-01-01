@@ -3,6 +3,8 @@ package provider
 import (
 	"testing"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -49,5 +51,33 @@ func checkDocumentedText(t *testing.T, text string) {
 	}
 	if c := documentedConstraint(cty.String, text); c != nil && len(c.Values) == 0 {
 		t.Fatal("empty list")
+	}
+}
+
+func TestDocumentedPermits(t *testing.T) {
+	s, n := cty.StringVal, cty.NumberIntVal
+	enum := Constraint{Kind: "enum", Values: []string{"Ab"}}
+	fold := Constraint{Kind: "enum", Values: []string{"Ab", "c"}, IgnoreCase: true}
+	between := Constraint{Kind: "integer_range", Min: 2, Max: 4}
+	length := Constraint{Kind: "length_range", Min: 2, Max: 3}
+	re := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"a": {AttributeType: cty.String, Optional: true}}}).limited("", map[string][]Constraint{"a": {{Kind: "regex", Pattern: "^a"}}}).fields["a"].limits[0]
+	for _, tc := range []struct {
+		c    Constraint
+		v    cty.Value
+		want bool
+	}{
+		{enum, s("Ab"), true}, {enum, s("ab"), true}, {enum, s(""), true}, {enum, s("ac"), false}, {fold, s("aB"), true}, {fold, s("C"), true}, {fold, s("d"), false},
+		{between, n(1), false}, {between, n(2), true}, {between, n(4), true}, {between, n(5), false}, {between, cty.NumberFloatVal(2.5), true}, {between, cty.NumberFloatVal(4.5), false},
+		{length, s("a"), false}, {length, s("ab"), true}, {length, s("abcd"), false}, {length, s(""), true},
+		{re, s("ab"), true}, {re, s("ba"), false}, {re, s(""), true},
+		// A value of another type is judged elsewhere.
+		{enum, n(1), true}, {between, s("1"), true}, {length, n(1), true}, {re, n(1), true}, {Constraint{Kind: "regex"}, s("x"), true},
+	} {
+		if got := tc.c.Permits(tc.v); got != tc.want {
+			t.Errorf("%s permits %#v = %v", tc.c.Kind, tc.v, got)
+		}
+	}
+	if documentedConstraint(cty.Number, "Between 5 and 5.") != nil || documentedConstraint(cty.Number, "Between 1 and 99999999999999999999.") != nil {
+		t.Fatal("not a range")
 	}
 }
