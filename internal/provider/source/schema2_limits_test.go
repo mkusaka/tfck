@@ -198,7 +198,7 @@ func TestValidatorShadowingAndGroups(t *testing.T) {
 		{"a", "ConflictsWith", "b"}, {"c", "ConflictsWith", "a"},
 		{"a", "ExactlyOneOf", "b"}, {"b", "ExactlyOneOf", "a"},
 	} {
-		f.addLimits(entry.name, argument{groups: map[string][]string{entry.kind: {entry.peer}}})
+		f.addLimits(entry.name, argument{groups: []argumentGroup{{kind: entry.kind, names: []string{entry.peer}}}}, "", func(string) bool { return true })
 	}
 	want := map[string][]Limit{
 		"a": {{Kind: "conflicts_with", Fields: []string{"b"}}, {Kind: "exactly_one_of", Fields: []string{"b"}}},

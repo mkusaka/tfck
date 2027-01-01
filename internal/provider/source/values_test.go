@@ -192,8 +192,9 @@ func TestSourceValidators(t *testing.T) {
 func TestSourceGroups(t *testing.T) {
 	const s = "{Type: schema.TypeString, Optional: true"
 	got := readFields(t, map[string]string{
-		// A peer behind a block path leaves the whole group out.
+		// A peer behind a block path leaves the whole group out, unless each pair counts.
 		"a": s + ", ConflictsWith: []string{\"b\", \"c.0.d\"}}",
+		"p": s + ", ExactlyOneOf: []string{\"b\", \"c.0.d\"}}",
 		"b": s + "}",
 		"c": s + ", AtLeastOneOf: []string{\"e\", \"c\", \"d\", \"d\"}}",
 		"d": s + ", AtLeastOneOf: []string{\"c\", \"d\", \"e\"}}",
@@ -210,6 +211,7 @@ func TestSourceGroups(t *testing.T) {
 		"o": s + ", ConflictsWith: []string{\"n\"}}",
 	}).Limits
 	want := map[string][]Limit{
+		"a": {{Kind: "conflicts_with", Fields: []string{"b"}}},
 		"c": {{Kind: "at_least_one_of", Fields: []string{"d", "e"}}},
 		"g": {{Kind: "required_with", Fields: []string{"f"}}},
 		"f": {{Kind: "required_with", Fields: []string{"g"}}},

@@ -227,6 +227,79 @@ func TestFrameworkGroups(t *testing.T) {
 	}
 }
 
+func TestNestedFrameworkGroups(t *testing.T) {
+	const imports = "import (\"" + frameworkPackages + "/path\"; \"" + frameworkHelpers + "stringvalidator\"; \"" + frameworkHelpers + "objectvalidator\"; \"" + frameworkHelpers + "listvalidator\")\n"
+	const sibling = `path.MatchRelative().AtParent().AtName("b")`
+	const child = `path.MatchRelative().AtName("b")`
+	for _, tc := range []struct {
+		name, validators, objectValidators string
+		want                               map[string][]Limit
+	}{
+		{"siblings", `stringvalidator.ExactlyOneOf(` + sibling + `)`, "", map[string][]Limit{"rule.a": {{Kind: "exactly_one_of", Fields: []string{"b"}}}}},
+		{"independent calls", `stringvalidator.ExactlyOneOf(` + sibling + `), stringvalidator.ExactlyOneOf(path.MatchRelative().AtParent().AtName("part"))`, "", map[string][]Limit{
+			"rule.a": {{Kind: "exactly_one_of", Fields: []string{"b"}}, {Kind: "exactly_one_of", Fields: []string{"part"}}},
+		}},
+		{"sibling and root", `stringvalidator.ConflictsWith(` + sibling + `, path.MatchRoot("other"))`, "", nil},
+		{"sibling and missing", `stringvalidator.AtLeastOneOf(` + sibling + `, path.MatchRelative().AtParent().AtName("other"))`, "", nil},
+		{"outside the immediate object", `stringvalidator.ConflictsWith(path.MatchRelative().AtParent().AtParent().AtName("other"))`, "", nil},
+		{"child of the argument", `stringvalidator.ConflictsWith(` + child + `)`, "", nil},
+		{"child of the object", "", `objectvalidator.ExactlyOneOf(` + child + `), objectvalidator.AtLeastOneOf(` + child + `), objectvalidator.ConflictsWith(` + child + `), objectvalidator.AlsoRequires(` + child + `)`, map[string][]Limit{
+			"rule": {{Kind: "exactly_one_of", Fields: []string{"b"}, Object: true}, {Kind: "at_least_one_of", Fields: []string{"b"}, Object: true}, {Kind: "conflicts_with", Fields: []string{"b"}, Object: true}, {Kind: "required_with", Fields: []string{"b"}, Object: true}},
+		}},
+		{"object child and missing", "", `objectvalidator.AlsoRequires(` + child + `, path.MatchRelative().AtName("other"))`, nil},
+		{"object sibling", "", `objectvalidator.ConflictsWith(` + sibling + `)`, nil},
+	} {
+		for _, kind := range []string{"Block", "Attribute", "Custom set"} {
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				body := `func now() { _ = schema.Schema{Attributes: map[string]schema.Attribute{"other": schema.StringAttribute{Optional: true}}, Blocks: map[string]schema.Block{
+"rule": schema.ListNestedBlock{NestedObject: schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
+"a": schema.StringAttribute{Optional: true, Validators: []validator.String{` + tc.validators + `}},
+"b": schema.StringAttribute{Optional: true}, "part": schema.ListAttribute{Optional: true, ElementType: types.StringType}},
+Validators: []validator.Object{` + tc.objectValidators + `}}}}} }`
+				want := tc.want
+				switch kind {
+				case "Attribute":
+					body = strings.NewReplacer(`}}, Blocks: map[string]schema.Block{`, `},`, "ListNestedBlock{", "ListNestedAttribute{Optional: true, ", "NestedBlockObject", "NestedAttributeObject").Replace(body)
+				case "Custom set":
+					body = strings.Replace(body, "ListNestedBlock{", "SetNestedBlock{CustomType: custom, ", 1)
+					want = nil
+				}
+				got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+					"go.mod": "module example.com/provider\n", "s/thing.go": "package s\n" + imports + "var _ = \"x_thing\"\n" + body,
+				}), map[string][]string{"x_thing": {"other", "rule"}}, nil)
+				if err != nil || !reflect.DeepEqual(got["x_thing"].Limits, want) {
+					t.Errorf("got %+v, want %+v (%v)", got["x_thing"].Limits, want, err)
+				}
+			})
+		}
+	}
+}
+
+func TestNestedSDKGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name, typ, max, peers string
+		want                  []Limit
+	}{
+		{"one", "List", "MaxItems: 1,", `"rule.0.b", "rule.0.a"`, []Limit{{Kind: "conflicts_with", Fields: []string{"b"}}}},
+		{"no maximum", "List", "", `"rule.0.b"`, nil},
+		{"two", "List", "MaxItems: 2,", `"rule.0.b"`, nil},
+		{"a set", "Set", "MaxItems: 1,", `"rule.0.b"`, nil},
+		{"another index", "List", "MaxItems: 1,", `"rule.0.b", "rule.1.b"`, []Limit{{Kind: "conflicts_with", Fields: []string{"b"}}}},
+		{"another object", "List", "MaxItems: 1,", `"rule.0.b", "other.0.b"`, []Limit{{Kind: "conflicts_with", Fields: []string{"b"}}}},
+		{"missing peer", "List", "MaxItems: 1,", `"rule.0.b", "rule.0.c"`, []Limit{{Kind: "conflicts_with", Fields: []string{"b"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := readFields(t, map[string]string{"rule": `{Type: schema.Type` + tc.typ + `, Optional: true, ` + tc.max + `Elem: &schema.Resource{Schema: map[string]*schema.Schema{
+"a": {Type: schema.TypeString, Optional: true, ConflictsWith: []string{` + tc.peers + `}},
+"b": {Type: schema.TypeString, Optional: true},
+}}}`}).Limits
+			if !reflect.DeepEqual(got["rule.a"], tc.want) {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A package for each resource, whose type is named only at run time.
 func TestTypesNamedAtRunTime(t *testing.T) {
 	schema := func(kind, limit string) string {
