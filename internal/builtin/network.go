@@ -52,6 +52,9 @@ func cidr(a []value, kind string) (value, error) {
 	}
 	for _, v := range a[1:] {
 		bits, acc := v.AsBigFloat().Int64()
+		if kind == "subnet" && acc == big.Exact && bits < 0 {
+			return cty.UnknownVal(str), nil // Terraform accepts it and returns a larger network.
+		}
 		if acc != big.Exact || bits < 0 || bits > int64(remaining) {
 			return cty.NilVal, invalid
 		}

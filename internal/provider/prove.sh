@@ -54,6 +54,7 @@ extract ../marks/status_policy.go 3 joinStatus
 extract ../analysis/compare_policy.go 1 expansionLosesInstances
 extract ../fix/edit_policy.go 10 overlaps changesConflict keepGap
 extract ../lsp/text_policy.go 10 clampByteRange consumeColumn
+extract ../lsp/removal_policy.go 27 isBlank lineStart lineEnd skipBlanks startsComment ownLines pastBlankLine
 extract ../../cmd/tfck/exit_policy.go 4 reportExit
 extract ../../cmd/tfck/level_policy.go 4 showFinding
 extract ../analysis/format_policy.go 5 formatVerbs formatFlag
@@ -65,6 +66,7 @@ verify status_policy.gobra
 verify compare_policy.gobra
 verify edit_policy.gobra
 verify text_policy.gobra
+verify removal_policy.gobra
 verify exit_policy.gobra level_policy.gobra
 verify format_policy.gobra
 echo "Verified $functions production functions and $contracts postconditions."

@@ -483,21 +483,16 @@ func (w *Workspace) Delete(query Query) (Changes, error) {
 // removal widens a span to whole lines, with the comment that belongs to it
 // and one of two blank lines that would meet.
 func removal(text string, start, end int) (int, int) {
-	line := strings.LastIndexByte(text[:start], '\n') + 1
-	rest := text[end:]
-	if n := strings.IndexByte(rest, '\n'); n >= 0 {
-		rest = rest[:n+1]
-	}
-	after := strings.TrimSpace(rest)
-	if strings.TrimSpace(text[line:start]) != "" || after != "" && !strings.HasPrefix(after, "#") && !strings.HasPrefix(after, "//") {
+	src := []byte(text)
+	first, _, last, whole := ownLines(src, start, end)
+	if !whole {
 		return start, end
 	}
-	start, end = line, end+len(rest)
+	start, end = first, min(last+1, len(src))
 	above := start
 	for above > 0 {
-		previous := strings.LastIndexByte(text[:above-1], '\n') + 1
-		s := strings.TrimSpace(text[previous:above])
-		if !strings.HasPrefix(s, "#") && !strings.HasPrefix(s, "//") {
+		previous := lineStart(src, above-1)
+		if !startsComment(src, skipBlanks(src, previous, above-1), above-1) {
 			start = above
 			break
 		}
@@ -505,9 +500,7 @@ func removal(text string, start, end int) (int, int) {
 	}
 	before := strings.TrimSuffix(strings.ReplaceAll(text[:start], "\r\n", "\n"), "\n")
 	if start == 0 || before == "" || strings.HasSuffix(before, "\n") || strings.HasSuffix(strings.TrimRight(before, " \t"), "{") {
-		if n := strings.IndexByte(text[end:], '\n'); n >= 0 && strings.TrimSpace(text[end:end+n]) == "" {
-			end += n + 1
-		}
+		end = pastBlankLine(src, end)
 	}
 	return start, end
 }
