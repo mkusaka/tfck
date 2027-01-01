@@ -361,6 +361,15 @@ type argumentGroup struct {
 	names []string
 }
 
+// whole also reads 1.0. Endpoints with a fraction are rare and stay unread.
+func (s *reader) whole(sc scope, e ast.Expr) (int64, bool) {
+	if x, ok := e.(*ast.BasicLit); ok && x.Kind == token.FLOAT {
+		f, err := strconv.ParseFloat(x.Value, 64)
+		return int64(f), err == nil && f == math.Trunc(f) && f <= math.MaxInt32
+	}
+	return s.integer(sc, e)
+}
+
 // limits reads a ValidateFunc made of the validators of the plugin SDK. Of a
 // conjunction it keeps the parts that it understands.
 func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
@@ -373,11 +382,15 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 			c.Min = 0
 		}
 		ok := true
+		number := s.integer
+		if kind == "number_range" {
+			number = s.whole
+		}
 		if lower != nil {
-			c.Min, ok = s.integer(sc, lower)
+			c.Min, ok = number(sc, lower)
 		}
 		if upper != nil && ok {
-			c.Max, ok = s.integer(sc, upper)
+			c.Max, ok = number(sc, upper)
 		}
 		if !ok || c.Min > c.Max {
 			return nil
@@ -421,6 +434,10 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 			"stringvalidator LengthAtLeast": "StringLenAtLeast",
 			"stringvalidator LengthAtMost":  "StringLenAtMost",
 			"stringvalidator RegexMatches":  "StringMatch",
+			"float64validator All":          "All",
+			"float64validator Between":      "FloatBetween",
+			"float64validator AtLeast":      "FloatAtLeast",
+			"float64validator AtMost":       "FloatAtMost",
 			"integer All":                   "All",
 			"integer Between":               "IntBetween",
 			"integer AtLeast":               "IntAtLeast",
@@ -463,6 +480,12 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return bounded("integer_range", args[0], nil)
 	case name == "IntAtMost" && len(args) == 1:
 		return bounded("integer_range", nil, args[0])
+	case name == "FloatBetween" && len(args) == 2:
+		return bounded("number_range", args[0], args[1])
+	case name == "FloatAtLeast" && len(args) == 1:
+		return bounded("number_range", args[0], nil)
+	case name == "FloatAtMost" && len(args) == 1:
+		return bounded("number_range", nil, args[0])
 	case name == "StringLenBetween" && len(args) == 2:
 		return bounded("length_range", args[0], args[1])
 	case name == "StringLenAtLeast" && len(args) == 1:

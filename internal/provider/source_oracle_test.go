@@ -176,7 +176,7 @@ func outside(c source.Limit) (cty.Value, bool) {
 	switch c.Kind {
 	case "enum":
 		return cty.StringVal("no such value"), true
-	case "integer_range":
+	case "integer_range", "number_range":
 		if c.Max < math.MaxInt32 {
 			return cty.NumberIntVal(c.Max + 1), true
 		}

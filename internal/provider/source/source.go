@@ -719,7 +719,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 		return argument{fact: outputField}
 	}
 	if sel, ok := x.Type.(*ast.SelectorExpr); ok { // The framework has a type of attribute for each.
-		scalar = scalar || sel.Sel.Name == "StringAttribute" || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute"
+		scalar = scalar || sel.Sel.Name == "StringAttribute" || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute" || sel.Sel.Name == "Float64Attribute"
 	}
 	if !scalar || converted { // Validators see what a custom type makes of the value.
 		limits = nil

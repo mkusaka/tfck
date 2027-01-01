@@ -31,7 +31,7 @@ type Constraint struct {
 
 // Interval endpoints both matter to machine consumers, including zero.
 func (c Constraint) MarshalJSON() ([]byte, error) {
-	if c.Kind == "integer_range" || c.Kind == "length_range" {
+	if c.Kind == "integer_range" || c.Kind == "number_range" || c.Kind == "length_range" {
 		return json.Marshal(struct {
 			Kind string `json:"kind"`
 			Min  int64  `json:"min"`
@@ -214,7 +214,7 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 		return
 	}
 	ty := cty.String
-	if c.Kind == "integer_range" {
+	if c.Kind == "integer_range" || c.Kind == "number_range" {
 		ty = cty.Number
 	}
 	x, err := convert.Convert(v, ty)
@@ -232,6 +232,8 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 	case "integer_range":
 		n, accuracy := x.AsBigFloat().Int64()
 		valid = accuracy == 0 && inRange(n, c.Min, c.Max)
+	case "number_range":
+		valid = c.Permits(x)
 	case "regex":
 		valid = c.pattern.MatchString(x.AsString())
 	case "enum":
@@ -247,14 +249,15 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 // Expectation describes the constraint on the named argument.
 func (c Constraint) Expectation(name string) string {
 	switch c.Kind {
-	case "integer_range":
+	case "integer_range", "number_range":
+		number, _, _ := strings.Cut(c.Kind, "_")
 		switch {
 		case c.Max == math.MaxInt64:
-			return fmt.Sprintf("integer of at least %d", c.Min)
+			return fmt.Sprintf("%s of at least %d", number, c.Min)
 		case c.Min == math.MinInt64:
-			return fmt.Sprintf("integer of at most %d", c.Max)
+			return fmt.Sprintf("%s of at most %d", number, c.Max)
 		}
-		return fmt.Sprintf("integer between %d and %d", c.Min, c.Max)
+		return fmt.Sprintf("%s between %d and %d", number, c.Min, c.Max)
 	case "length_range":
 		if c.Max == math.MaxInt64 {
 			return fmt.Sprintf("at least %d characters", c.Min)
