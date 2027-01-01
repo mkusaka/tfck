@@ -283,8 +283,8 @@ resource "fixture_probe" "next" {
 `
 		writeProviderFixture(t, filepath.Join(root, "main.tf"), main)
 		var out, stderr bytes.Buffer
-		args := append(append([]string(nil), base...), "--provider-bin", stable, "--provider-bin", preview)
-		if got := runIn(args, &out, &stderr); got != 3 || stderr.Len() != 0 || strings.Count(out.String(), "[TFCK_RANGE]") != 2 {
+		args := append(append([]string(nil), base...), "--provider-bin", stable, "--provider-bin", preview, "--format", "json")
+		if got := runIn(args, &out, &stderr); got != 3 || stderr.Len() != 0 || strings.Count(out.String(), `"code":"TFCK_RANGE"`) != 2 {
 			t.Fatalf("exit %d, stdout %q, stderr %q", got, out.String(), stderr.String())
 		}
 	})
