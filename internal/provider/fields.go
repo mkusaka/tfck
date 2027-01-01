@@ -54,7 +54,7 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 		if f.readOnly || f.deprecated {
 			continue
 		}
-		field := Field{Name: name, Required: f.required || f.isBlock && f.min > 0, Block: f.isBlock}
+		field := Field{Name: name, Required: f.required || f.isBlock && f.min > 0 && !f.allowZero, Block: f.isBlock}
 		if !f.isBlock {
 			field.Type = TypeName(f.ty)
 		}

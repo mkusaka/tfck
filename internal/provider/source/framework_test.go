@@ -5,6 +5,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -221,6 +222,70 @@ func TestFrameworkGroups(t *testing.T) {
 		}), map[string][]string{"x_thing": {"a", "b", "c"}}, nil)
 		if err != nil || !reflect.DeepEqual(got["x_thing"].Limits, tc.want) {
 			t.Errorf("%s: got %+v, want %+v (%v)", tc.name, got["x_thing"].Limits, tc.want, err)
+		}
+	}
+}
+
+// A package for each resource, whose type is named only at run time.
+func TestTypesNamedAtRunTime(t *testing.T) {
+	schema := func(kind, limit string) string {
+		return "package queue\nimport \"" + frameworkHelpers + "stringvalidator\"\nfunc " + kind + "Schema() schema.Schema { return schema.Schema{Attributes: map[string]schema.Attribute{\n" +
+			`"name": schema.StringAttribute{Required: true, Validators: []validator.String{stringvalidator.LengthAtMost(` + limit + `)}},` + "\n" +
+			`"size": schema.Int64Attribute{Optional: true}}}` + "}\n"
+	}
+	named := func(kind, suffix string) string {
+		return "package queue\nfunc (r *" + kind + ") Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {\n\tresp.TypeName = req.ProviderTypeName + \"" + suffix + "\"\n}\n"
+	}
+	files := map[string]string{
+		"go.mod":                                "module example.com/provider\n",
+		"services/queue/schema.go":              schema("Resource", "1"),
+		"services/queue/resource.go":            named("Queue", "_queue"),
+		"services/queue/data_source_schema.go":  schema("DataSource", "2"),
+		"services/queue/data_source.go":         named("DataSource", "_queue"),
+		"services/other/schema.go":              schema("Resource", "3"),
+		"services/other/resource.go":            named("Other", "_other"),
+		"services/unrelated/data_source_any.go": schema("DataSource", "4"),
+	}
+	names := []string{"name", "size"}
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_queue": names, "data.x_queue": names, "x_other": names, "data.x_other": names, "x_missing": names}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typ, limit := range map[string]int64{"x_queue": 1, "data.x_queue": 2, "x_other": 3} {
+		if !reflect.DeepEqual(got[typ].Limits["name"], []Limit{{Kind: "length_range", Max: limit}}) {
+			t.Errorf("%s: %+v, want at most %d", typ, got[typ], limit)
+		}
+	}
+	if len(got["data.x_other"].Limits)+len(got["x_missing"].Limits) != 0 {
+		t.Errorf("limits without a schema: %+v", got)
+	}
+}
+
+// The old code of a resource stays in the source after its replacement.
+func TestRegisteredImplementation(t *testing.T) {
+	resource := func(name, fields string) string {
+		return "func " + name + "() *schema.Resource { return &schema.Resource{SchemaFunc: func() map[string]*schema.Schema { return map[string]*schema.Schema{" + fields + "} }} }\n"
+	}
+	const old = `"name": {Type: schema.TypeString, Optional: true, ForceNew: true}, "size": {Type: schema.TypeInt, Optional: true, ForceNew: true}`
+	const now = `"name": {Type: schema.TypeString, Optional: true, ForceNew: true}, "size": {Type: schema.TypeInt, Optional: true}`
+	for _, tc := range []struct {
+		name, register string
+		want           []string
+	}{
+		{"the old one only", `"x_queue": resourceQueue()`, []string{"name", "size"}},
+		{"the new one", `"x_queue": resourceQueueV2()`, []string{"name"}},
+		{"through a helper", `"x_queue": wrapped()`, []string{"name"}},
+		{"built without a literal", `"x_queue": generated()`, nil},
+		{"as a function value", `"x_queue": resourceQueueV2`, []string{"name"}},
+		{"another kind of table", `"x_queue": convert()`, []string{"name"}}, // Where the two agree.
+	} {
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+			"go.mod":              "module example.com/provider\n",
+			"x/provider.go":       "package x\nvar all = map[string]any{" + tc.register + "}\nfunc wrapped() *schema.Resource { return adjust(resourceQueueV2()) }\nfunc generated() *schema.Resource { return build(specs) }\nfunc convert() Converter { return Converter{} }\n",
+			"x/resource_queue.go": "package x\n" + resource("resourceQueue", old) + resource("resourceQueueV2", now),
+		}), map[string][]string{"x_queue": {"name", "size"}}, nil)
+		if err != nil || !slices.Equal(got["x_queue"].Replace, tc.want) {
+			t.Errorf("%s: %v, want %v (%v)", tc.name, got["x_queue"].Replace, tc.want, err)
 		}
 	}
 }

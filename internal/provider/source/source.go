@@ -59,6 +59,7 @@ type Limit struct {
 }
 
 type goPackage struct {
+	dataTypes  map[string]bool // Data sources named at run time.
 	consts     map[string]string
 	values     map[string][]string // Of string enumerations, by type.
 	vars       map[string]literalValue
@@ -83,16 +84,19 @@ type goFile struct {
 	syntax    *ast.File
 	imports   map[string]string
 	mentions  map[string]bool
+	builds    map[string]bool // Types that the file names at run time.
 	locals    map[string]bool // Names that some function declares.
 }
 
 type goFunc struct {
 	decl *ast.FuncDecl
 	file *goFile
+	refs []*goFunc // Cached by references.
 }
 
 type schemaLiteral struct {
 	file   *goFile
+	fn     *goFunc // That contains it, unless it is a method or a variable.
 	fields map[string]argument
 }
 
@@ -130,7 +134,14 @@ const (
 type reader struct {
 	module   string
 	packages map[string]*goPackage
+	// registered holds the functions that a provider lists for a type, as in
+	// "x_queue": resourceQueue().
+	registered map[string][]literalValue
 }
+
+// builtType is how the framework names a type: resp.TypeName =
+// req.ProviderTypeName + "_queue".
+var builtType = regexp.MustCompile(`\bTypeName\s*=\s*\w+\.ProviderTypeName\s*\+\s*"(_[a-z0-9_]+)"`)
 
 var quotedType = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
 
@@ -143,7 +154,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 	if err != nil {
 		return nil, false, errUnreadable
 	}
-	src := &reader{packages: map[string]*goPackage{}}
+	src := &reader{packages: map[string]*goPackage{}, registered: map[string][]literalValue{}}
 	var required []module.Version
 	var files []*goFile
 	var mu sync.Mutex
@@ -151,12 +162,19 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 	defer wg.Wait()
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	set := token.NewFileSet()
+	bySuffix := map[string][]string{}
+	for typ := range arguments {
+		name := strings.TrimPrefix(typ, "data.")
+		if at := strings.IndexByte(name, '_'); at > 0 && !slices.Contains(bySuffix[name[at:]], name) {
+			bySuffix[name[at:]] = append(bySuffix[name[at:]], name)
+		}
+	}
 	parse := func(name string, text []byte) *goFile {
 		f, err := parser.ParseFile(set, name, text, parser.SkipObjectResolution)
 		if err != nil {
 			return nil
 		}
-		file := &goFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, locals: localNames(f)}
+		file := &goFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, builds: map[string]bool{}, locals: localNames(f)}
 		for _, i := range f.Imports {
 			target, _ := strconv.Unquote(i.Path.Value)
 			alias := path.Base(target)
@@ -168,6 +186,11 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 		for _, m := range quotedType.FindAllSubmatch(text, -1) {
 			if arguments[string(m[1])] != nil || arguments["data."+string(m[1])] != nil {
 				file.mentions[string(m[1])] = true
+			}
+		}
+		for _, m := range builtType.FindAllSubmatch(text, -1) {
+			for _, name := range bySuffix[string(m[1])] {
+				file.mentions[name], file.builds[name] = true, true
 			}
 		}
 		return file
@@ -239,12 +262,22 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, former: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
 	maps.Copy(p.former, formerSchemas(f.syntax))
+	if strings.Contains(path.Base(f.name), "data_source") {
+		maps.Copy(p.dataTypes, f.builds)
+	}
 	ast.Inspect(f.syntax, func(n ast.Node) bool {
+		if kv, ok := n.(*ast.KeyValueExpr); ok {
+			if key, ok := kv.Key.(*ast.BasicLit); ok && key.Kind == token.STRING {
+				if typ, _ := strconv.Unquote(key.Value); f.mentions[typ] {
+					s.registered[typ] = append(s.registered[typ], literalValue{kv.Value, scope{file: f}})
+				}
+			}
+		}
 		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) == 2 {
 			if x, ok := call.Fun.(*ast.SelectorExpr); ok && x.Sel.Name == "SetNew" {
 				p.planned = append(p.planned, plannedResult{f, call.Args[0]})
@@ -263,7 +296,7 @@ func (s *reader) declare(f *goFile) {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
 			if d.Recv == nil {
-				p.funcs[d.Name.Name] = &goFunc{d, f}
+				p.funcs[d.Name.Name] = &goFunc{decl: d, file: f}
 			} else if len(d.Recv.List) == 1 {
 				p.methods[typeName(d.Recv.List[0].Type)+"."+d.Name.Name] = d
 				if typ, values := listedValues(d); typ != "" {
@@ -304,8 +337,22 @@ func (s *reader) imported(f *goFile, alias string) *goPackage {
 
 // collect records the outermost schema literals of a file.
 func (s *reader) collect(f *goFile) {
-	ast.Inspect(f.syntax, func(n ast.Node) bool {
-		if d, ok := n.(*ast.FuncDecl); ok && d.Recv == nil && s.packages[f.dir].former[d.Name.Name] || formerSchema(n) != nil {
+	p := s.packages[f.dir]
+	for _, d := range f.syntax.Decls {
+		var fn *goFunc
+		if d, ok := d.(*ast.FuncDecl); ok && d.Recv == nil {
+			if p.former[d.Name.Name] {
+				continue
+			}
+			fn = p.funcs[d.Name.Name]
+		}
+		s.collectFrom(f, fn, d)
+	}
+}
+
+func (s *reader) collectFrom(f *goFile, fn *goFunc, d ast.Decl) {
+	ast.Inspect(d, func(n ast.Node) bool {
+		if formerSchema(n) != nil {
 			return false
 		}
 		x, ok := n.(*ast.CompositeLit)
@@ -335,9 +382,72 @@ func (s *reader) collect(f *goFile) {
 		if len(fields) == 0 || 2*(len(fields)+outputs) < len(elements) {
 			return true
 		}
-		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fields})
+		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fn, fields})
 		return false
 	})
+}
+
+// implementations returns all functions that the ones registered for a type
+// refer to, or nil without such a registration. Providers keep the code of
+// resources that they have replaced, and it looks the same.
+func (s *reader) implementations(typ string) map[*goFunc]bool {
+	var out map[*goFunc]bool
+	var next []*goFunc
+	for _, v := range s.registered[typ] {
+		e := v.expr
+		if call, ok := e.(*ast.CallExpr); ok {
+			e = call.Fun
+		}
+		f := s.callee(v.in.file, &ast.CallExpr{Fun: e})
+		if f == nil || f.decl.Type.Results == nil || len(f.decl.Type.Results.List) != 1 {
+			continue
+		}
+		result := f.decl.Type.Results.List[0].Type
+		if x, ok := result.(*ast.StarExpr); ok {
+			result = x.X
+		}
+		if sel, ok := result.(*ast.SelectorExpr); !ok || sel.Sel.Name != "Resource" {
+			continue // Such as a table of converters.
+		}
+		if out == nil {
+			out = map[*goFunc]bool{}
+		}
+		out[f] = true
+		next = append(next, f)
+	}
+	for depth := 0; depth < 6 && len(next) > 0; depth++ {
+		var found []*goFunc
+		for _, f := range next {
+			for _, g := range s.references(f) {
+				if !out[g] {
+					out[g] = true
+					found = append(found, g)
+				}
+			}
+		}
+		next = found
+	}
+	return out
+}
+
+// references lists the functions of the provider that a function mentions.
+func (s *reader) references(f *goFunc) []*goFunc {
+	if f.refs != nil || f.decl.Body == nil {
+		return f.refs
+	}
+	f.refs = []*goFunc{}
+	ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok {
+			switch e.(type) {
+			case *ast.Ident, *ast.SelectorExpr:
+				if g := s.callee(f.file, &ast.CallExpr{Fun: e}); g != nil {
+					f.refs = append(f.refs, g)
+				}
+			}
+		}
+		return true
+	})
+	return f.refs
 }
 
 // formerSchema returns the schema from which a provider upgrades or moves a state.
@@ -632,14 +742,13 @@ func (s *reader) facts(typ string, names []string) Facts {
 	best := 0.0
 	// Small providers build type names at run time, so none is written out.
 	unnamed := !slices.ContainsFunc(slices.Collect(maps.Values(s.packages)), func(p *goPackage) bool { return p.mentions[typ] })
+	registered := s.implementations(typ)
 	for dir, p := range s.packages {
 		if len(p.candidates) == 0 || !unnamed && !p.mentions[typ] && !s.mentionedAbove(dir, typ) {
 			continue
 		}
 		for _, c := range p.candidates {
-			// The schema of a data source is often derived from a resource, and
-			// then only its own file says so.
-			if file := path.Base(c.file.name); data && !c.file.mentions[typ] && file != "data_source_"+typ+".go" && file != "data_source_"+short+".go" {
+			if registered != nil && c.fn != nil && !registered[c.fn] {
 				continue
 			}
 			shared := 0
@@ -650,6 +759,11 @@ func (s *reader) facts(typ string, names []string) Facts {
 			}
 			overlap := float64(shared) / float64(len(arguments)+len(c.fields)-shared)
 			base := path.Base(c.file.name)
+			// The schema of a data source is often derived from a resource, and
+			// then only its own file says so.
+			if data && !c.file.mentions[typ] && base != "data_source_"+typ+".go" && base != "data_source_"+short+".go" && (!p.dataTypes[typ] || overlap < 0.9) {
+				continue
+			}
 			named := c.file.mentions[typ] || strings.Contains(c.file.name, short)
 			if overlap < 0.5 || unnamed && (overlap < 0.9 || !strings.Contains(base, short)) || !named && overlap < 0.75 || strings.Contains(c.file.name, "migrat") || strings.Contains(base, "data_source") != data {
 				continue

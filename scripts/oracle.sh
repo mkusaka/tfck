@@ -16,6 +16,7 @@ for name in "${@:-hashicorp/aws}"; do
   "$work/tfck" init "$root" --provider-source
   binary=$(find -L "$root/.terraform" -type f -name 'terraform-provider-*' | head -n 1)
   version=$(sed -n 's/^ *version *= *"\(.*\)"$/\1/p' "$root/.terraform.lock.hcl")
-  TFCK_ORACLE_PROVIDER="$binary" TFCK_ORACLE_CACHE="$TFCK_CACHE_DIR" TFCK_ORACLE_ADDRESS="registry.terraform.io/$name $version" \
+  address=$(printf %s "registry.terraform.io/$name" | tr '[:upper:]' '[:lower:]')
+  TFCK_ORACLE_PROVIDER="$binary" TFCK_ORACLE_CACHE="$TFCK_CACHE_DIR" TFCK_ORACLE_ADDRESS="$address $version" \
     go test ./internal/provider -run '^TestLimitsMatchProvider$' -count=1 -v
 done
