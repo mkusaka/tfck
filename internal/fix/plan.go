@@ -60,6 +60,8 @@ type Limit struct {
 	Once bool
 	// Callers are roots that call the module. A repair must not break them.
 	Callers []analysis.Options
+	// Unread are such roots whose options cannot be determined.
+	Unread []string
 }
 
 // Plan only returns edits in the original snapshot, never in intermediate overlays.
@@ -159,7 +161,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 		}
 		opt.Files, baseline = overlays, after
 	}
-	accepted, err = keepsCallers(ctx, opt.Root, limit.Callers, accepted, result.original, notes)
+	accepted, err = keepsCallers(ctx, opt.Root, limit.Callers, limit.Unread, accepted, result.original, notes)
 	if err != nil {
 		return result, err
 	}

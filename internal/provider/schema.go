@@ -394,16 +394,20 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 	}
 	catalog := r.catalogKey(resource)
 	if b != nil {
+		present := attrs
+		if len(b.groups) > 0 {
+			present = b.withBlocks(attrs, blocks)
+		}
 		for name, groups := range b.groups {
 			var found diagnostics
 			for _, group := range groups {
 				if len(r.rules[catalog][name]) == 0 {
-					group.checkGroup(name, attrs, &found)
+					group.checkGroup(name, present, &found)
 				}
 			}
 			for _, d := range found {
 				if d.Severity == "error" { // Unknown members leave it open.
-					if b.fields[name].sensitive {
+					if b.fields[name].sensitive || b.fields[name].isBlock {
 						d.Actual = ""
 					}
 					ds = append(ds, d)

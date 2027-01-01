@@ -97,10 +97,6 @@ func TestLimitsMatchProvider(t *testing.T) {
 						tries = [][]string{c.Fields}
 					}
 					for _, set := range tries {
-						if slices.ContainsFunc(names, func(name string) bool { return b.fields[name].isBlock }) {
-							skipped++
-							continue
-						}
 						// An argument with an invalid value does not count as set.
 						confirmed, known := false, false
 						var found []string
@@ -274,6 +270,19 @@ func with(b *block, names []string, text string, number int64) (cty.Value, bool)
 			return cty.NilVal, false
 		}
 		at := ty.AttributeType(name)
+		if f := b.fields[name]; f.isBlock {
+			switch {
+			case at.IsListType():
+				attrs[name] = cty.ListVal([]cty.Value{blank(at.ElementType(), "", cty.NilVal)})
+			case at.IsSetType():
+				attrs[name] = cty.SetVal([]cty.Value{blank(at.ElementType(), "", cty.NilVal)})
+			case at.IsObjectType():
+				attrs[name] = blank(at, "", cty.NilVal)
+			default:
+				return cty.NilVal, false
+			}
+			continue
+		}
 		one := func(t cty.Type) cty.Value {
 			switch t {
 			case cty.String:

@@ -1,10 +1,13 @@
 package provider
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/mkusaka/tfck/internal/provider/source"
 )
@@ -35,8 +38,7 @@ func (r *Registry) KnownInPlan(resource, attribute string) bool {
 	return t.IsCollectionType() && t.ElementType().IsObjectType()
 }
 
-// limited copies a block with the limits of its fields. Groups stay behind if
-// one of their members is a block, whose presence is not known here.
+// limited copies a block with the limits of its fields.
 func (b *block) limited(prefix string, limits map[string][]source.Limit) *block {
 	out := *b
 	out.fields = make(map[string]field, len(b.fields))
@@ -63,8 +65,8 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 				continue
 			}
 			if prefix == "" && !slices.ContainsFunc(append([]string{name}, c.Fields...), func(name string) bool {
-				member, ok := b.fields[name]
-				return !ok || member.nested != nil
+				_, ok := b.fields[name]
+				return !ok
 			}) {
 				if out.groups == nil {
 					out.groups = map[string][]Constraint{}
@@ -78,4 +80,25 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 		out.fields[name] = f
 	}
 	return &out
+}
+
+// withBlocks adds to the arguments whether each kind of block is there, for
+// rules about which of them go together.
+func (b *block) withBlocks(attrs map[string]cty.Value, blocks NestedBlocks) map[string]cty.Value {
+	out := maps.Clone(attrs)
+	if out == nil {
+		out = map[string]cty.Value{}
+	}
+	for name, group := range blocks {
+		if !b.fields[name].isBlock {
+			continue
+		}
+		switch {
+		case group.AdditionalMin > 0, slices.ContainsFunc(group.Instances, func(item BlockInstance) bool { return !item.Sample }):
+			out[name] = cty.True
+		case group.UnknownCount:
+			out[name] = cty.UnknownVal(cty.Bool)
+		}
+	}
+	return out
 }

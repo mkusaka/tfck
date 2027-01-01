@@ -175,8 +175,8 @@ func TestSourceLimitsInRegistry(t *testing.T) {
 	if b == compiled || r.schema(key) != b || len(compiled.fields["name"].limits) != 0 || compiled.groups != nil {
 		t.Fatal("limits are added to one cached copy")
 	}
-	// Groups with a block or an unknown member stay behind, and a bad pattern too.
-	if len(b.groups) != 1 || len(b.groups["secret"]) != 1 || len(b.fields["other"].limits) != 0 || len(b.fields["mode"].limits) != 1 {
+	// Groups with an unknown member stay behind, and a bad pattern too.
+	if len(b.groups) != 2 || len(b.groups["other"]) != 1 || len(b.groups["secret"]) != 1 || len(b.fields["other"].limits) != 0 || len(b.fields["mode"].limits) != 1 {
 		t.Fatal(b.groups, b.fields["other"].limits)
 	}
 	if got := r.Limits(key, "name"); !reflect.DeepEqual(got, enum) {

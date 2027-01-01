@@ -495,6 +495,18 @@ output "name" { value = upper(module.app.name) }
 	if out, errout := plan(); strings.Contains(out, "replacement") || !strings.Contains(errout, "causes an error in") {
 		t.Errorf("a repair that breaks a caller: %s, %s", out, errout)
 	}
+	if err := os.WriteFile(filepath.Join(root, "live/main.tf"), []byte(`module "app" { source = "../app" }
+variable "numeric" {
+  type     = bool
+  nullable = false
+}
+output "name" { value = var.numeric ? tonumber(module.app.name) : 0 }
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errout := plan(); strings.Contains(out, "replacement") || !strings.Contains(errout, "causes an error in") {
+		t.Errorf("a repair that breaks a caller for one input: %s, %s", out, errout)
+	}
 	if out, errout := plan("live"); !strings.Contains(out, `"replacement":"name"`) {
 		t.Errorf("a repair that suits the caller: %s, %s", out, errout)
 	}

@@ -11,6 +11,40 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+func TestGroupsWithBlocks(t *testing.T) {
+	inner := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}
+	compiled := mustCompile(t, &tfjson.SchemaBlock{
+		Attributes:   map[string]*tfjson.SchemaAttribute{"ids": {AttributeType: cty.List(cty.String), Optional: true}},
+		NestedBlocks: map[string]*tfjson.SchemaBlockType{"mapping": {NestingMode: tfjson.SchemaNestingModeList, Block: inner}},
+	})
+	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_balancer")
+	r := &Registry{types: map[string]*block{key: compiled}}
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{"ids": {{Kind: "exactly_one_of", Fields: []string{"mapping"}}}}}}})
+	ids := map[string]cty.Value{"ids": cty.ListVal([]cty.Value{cty.StringVal("a")})}
+	item := BlockInstance{Value: cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("a")})}
+	sample := item
+	sample.Sample = true
+	for _, tc := range []struct {
+		name  string
+		attrs map[string]cty.Value
+		group BlockGroup
+		fails bool
+	}{
+		{"neither", nil, BlockGroup{}, true},
+		{"argument", ids, BlockGroup{}, false},
+		{"block", nil, BlockGroup{Instances: []BlockInstance{item}}, false},
+		{"both", ids, BlockGroup{Instances: []BlockInstance{item}}, true},
+		{"perhaps a block", nil, BlockGroup{Instances: []BlockInstance{sample}, UnknownCount: true}, false},
+		{"argument and perhaps a block", ids, BlockGroup{Instances: []BlockInstance{sample}, UnknownCount: true}, false},
+		{"argument and some blocks", ids, BlockGroup{Instances: []BlockInstance{sample}, UnknownCount: true, AdditionalMin: 1}, true},
+	} {
+		failed := slices.ContainsFunc(r.ValidateBlocks(t.Context(), key, tc.attrs, NestedBlocks{"mapping": tc.group}), func(d Diagnostic) bool { return d.Code == "TFCK-V007" && d.Severity == "error" })
+		if failed != tc.fails {
+			t.Errorf("%s: failed %v, want %v", tc.name, failed, tc.fails)
+		}
+	}
+}
+
 func TestBlockCountsFromSource(t *testing.T) {
 	inner := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}
 	nested := func(blocks map[string]*tfjson.SchemaBlockType) *tfjson.SchemaBlock {
