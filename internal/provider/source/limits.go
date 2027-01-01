@@ -23,7 +23,11 @@ type literalValue struct {
 	in   scope
 }
 
-const validationPackage = "github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
+const (
+	validationPackage = "github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
+	frameworkPackages = "github.com/hashicorp/terraform-plugin-framework"
+	frameworkHelpers  = frameworkPackages + "-validators/"
+)
 
 // variable follows a parameter or a variable of a package. A name that is also
 // local to some function of the file is left alone.
@@ -165,8 +169,13 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	}
 	helper := func(e ast.Expr) string {
 		if sel, ok := e.(*ast.SelectorExpr); ok {
-			if alias, ok := sel.X.(*ast.Ident); ok && !sc.file.locals[alias.Name] && sc.file.imports[alias.Name] == validationPackage {
-				return sel.Sel.Name
+			if alias, ok := sel.X.(*ast.Ident); ok && !sc.file.locals[alias.Name] {
+				target := sc.file.imports[alias.Name]
+				if kind, ok := strings.CutPrefix(target, frameworkHelpers); ok {
+					return kind + "." + sel.Sel.Name
+				} else if target == validationPackage {
+					return sel.Sel.Name
+				}
 			}
 		}
 		return ""
@@ -200,10 +209,40 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		}
 	}
 	call, ok := e.(*ast.CallExpr)
-	if !ok || call.Ellipsis != token.NoPos {
+	if !ok {
 		return nil
 	}
 	name, args := helper(call.Fun), call.Args
+	if name == "stringvalidator.OneOf" || name == "stringvalidator.OneOfCaseInsensitive" {
+		list := ast.Expr(&ast.CompositeLit{Type: &ast.ArrayType{}, Elts: args})
+		if call.Ellipsis != token.NoPos {
+			list = args[0]
+		}
+		if values, ok := s.texts(sc, list, 0); ok {
+			return []Limit{{Kind: "enum", Values: values, IgnoreCase: name != "stringvalidator.OneOf"}}
+		}
+		return nil
+	}
+	if call.Ellipsis != token.NoPos {
+		return nil
+	}
+	if kind, short, ok := strings.Cut(name, "."); ok {
+		// The framework has the same validators under other names.
+		name = map[string]string{
+			"stringvalidator All":           "All",
+			"stringvalidator LengthBetween": "StringLenBetween",
+			"stringvalidator LengthAtLeast": "StringLenAtLeast",
+			"stringvalidator LengthAtMost":  "StringLenAtMost",
+			"stringvalidator RegexMatches":  "StringMatch",
+			"integer All":                   "All",
+			"integer Between":               "IntBetween",
+			"integer AtLeast":               "IntAtLeast",
+			"integer AtMost":                "IntAtMost",
+		}[strings.NewReplacer("int64validator", "integer", "int32validator", "integer").Replace(kind)+" "+short]
+		if name == "" {
+			return nil
+		}
+	}
 	switch {
 	case name == "":
 	case name == "All" || name == "AllDiag":
@@ -239,14 +278,14 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return bounded("integer_range", nil, args[0])
 	case name == "StringLenBetween" && len(args) == 2:
 		return bounded("length_range", args[0], args[1])
+	case name == "StringLenAtLeast" && len(args) == 1:
+		return bounded("length_range", args[0], nil)
+	case name == "StringLenAtMost" && len(args) == 1:
+		return bounded("length_range", nil, args[0])
 	case name == "StringMatch" && len(args) == 2:
 		if compile, ok := args[0].(*ast.CallExpr); ok && len(compile.Args) == 1 {
 			if sel, ok := compile.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "MustCompile" {
-				if text, ok := s.text(sc, compile.Args[0]); ok && text != "" {
-					if _, err := regexp.Compile(text); err == nil {
-						return []Limit{{Kind: "regex", Pattern: text}}
-					}
-				}
+				return s.pattern(sc, compile.Args[0])
 			}
 		}
 	}
@@ -263,7 +302,19 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	}
 	// A helper of the provider itself.
 	callee := s.callee(sc.file, call)
-	if callee == nil || callee.decl.Body == nil || len(callee.decl.Body.List) != 1 {
+	if callee == nil || callee.decl.Body == nil {
+		return nil
+	}
+	switch callee.decl.Name.Name {
+	case "StringMatch", "StringMatchDiag", "RegexMatches":
+		// The provider's own version of the usual helper, which takes the text
+		// of the pattern and compiles it later.
+		params := callee.decl.Type.Params.List
+		if len(args) == 2 && len(params) == 1 && len(params[0].Names) == 2 && typeName(params[0].Type) == "string" {
+			return s.pattern(sc, args[0])
+		}
+	}
+	if len(callee.decl.Body.List) != 1 {
 		return nil
 	}
 	ret, ok := callee.decl.Body.List[0].(*ast.ReturnStmt)
@@ -287,6 +338,14 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return nil
 	}
 	return s.limits(inner, ret.Results[0], depth+1)
+}
+
+func (s *reader) pattern(sc scope, e ast.Expr) []Limit {
+	text, ok := s.text(sc, e)
+	if _, err := regexp.Compile(text); !ok || text == "" || err != nil {
+		return nil
+	}
+	return []Limit{{Kind: "regex", Pattern: text}}
 }
 
 // localNames collects what functions of a file declare.

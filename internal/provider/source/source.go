@@ -63,7 +63,8 @@ type goPackage struct {
 	values     map[string][]string // Of string enumerations, by type.
 	vars       map[string]literalValue
 	funcs      map[string]*goFunc
-	mentions   map[string]bool // Resource types named in the package.
+	methods    map[string]*ast.FuncDecl // By type and name, such as T.Values.
+	mentions   map[string]bool          // Resource types named in the package.
 	candidates []schemaLiteral
 	// adjusts holds the types of files that assign Default or ForceNew.
 	adjusts map[string]map[string]bool
@@ -237,7 +238,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
@@ -261,8 +262,11 @@ func (s *reader) declare(f *goFile) {
 		case *ast.FuncDecl:
 			if d.Recv == nil {
 				p.funcs[d.Name.Name] = &goFunc{d, f}
-			} else if typ, values := listedValues(d); typ != "" {
-				p.values[typ] = values
+			} else if len(d.Recv.List) == 1 {
+				p.methods[typeName(d.Recv.List[0].Type)+"."+d.Name.Name] = d
+				if typ, values := listedValues(d); typ != "" {
+					p.values[typ] = values
+				}
 			}
 		case *ast.GenDecl:
 			if d.Tok == token.VAR {
@@ -444,7 +448,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	var nested map[string]argument
 	var limits []Limit
 	groups := map[string][]string{}
-	scalar := false
+	scalar, converted := false, false
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
@@ -454,6 +458,13 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 		key, ok := kv.Key.(*ast.Ident)
 		if !ok {
 			return argument{}
+		}
+		if key.Name == "CustomType" {
+			if values := s.enumType(scope{file: f}, kv.Value); values != nil {
+				limits = append(limits, Limit{Kind: "enum", Values: values})
+			} else {
+				converted = true
+			}
 		}
 		switch key.Name {
 		case "Required", "Optional":
@@ -467,6 +478,12 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 			}
 		case "ValidateFunc", "ValidateDiagFunc":
 			limits = s.limits(scope{file: f}, kv.Value, 0)
+		case "Validators":
+			if list, ok := kv.Value.(*ast.CompositeLit); ok {
+				for _, v := range list.Elts {
+					limits = append(limits, s.limits(scope{file: f}, v, 0)...)
+				}
+			}
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
 			if peers, ok := s.texts(scope{file: f}, kv.Value, 0); ok {
 				groups[key.Name] = peers
@@ -505,7 +522,10 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	case computed && !settable:
 		return argument{fact: outputField}
 	}
-	if !scalar {
+	if sel, ok := x.Type.(*ast.SelectorExpr); ok { // The framework has a type of attribute for each.
+		scalar = scalar || sel.Sel.Name == "StringAttribute" || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute"
+	}
+	if !scalar || converted { // Validators see what a custom type makes of the value.
 		limits = nil
 	}
 	return argument{fact, value, nested, limits, groups}
