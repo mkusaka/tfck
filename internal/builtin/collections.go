@@ -6,6 +6,7 @@ import (
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
 	s "github.com/zclconf/go-cty/cty/function/stdlib"
+	"slices"
 )
 
 func collections(m map[string]fn) {
@@ -61,19 +62,23 @@ func collections(m map[string]fn) {
 			}
 		}})
 	}
-	m["length"] = function.New(&function.Spec{Params: []param{{Name: "value", Type: dyn, AllowUnknown: true, AllowDynamicType: true}}, Type: function.StaticReturnType(num), Impl: func(a []value, _ typ) (value, error) {
-		v := a[0]
+	m["length"] = function.New(&function.Spec{Params: []param{{Name: "value", Type: dyn, AllowUnknown: true, AllowDynamicType: true, AllowMarked: true}}, Type: function.StaticReturnType(num), Impl: func(a []value, _ typ) (value, error) {
+		_, marks := a[0].Unmark() // A sensitive element does not make the number of elements sensitive.
+		v, _ := a[0].UnmarkDeep()
 		t := v.Type()
+		n, err := cty.UnknownVal(num), error(nil)
 		switch {
 		case t.Equals(str):
-			return s.Strlen(v)
+			n, err = s.Strlen(v)
 		case t.IsObjectType():
-			return cty.NumberIntVal(int64(len(t.AttributeTypes()))), nil
-		case t.Equals(dyn):
-			return cty.UnknownVal(num), nil
-		default:
-			return s.Length(v)
+			n = cty.NumberIntVal(int64(len(t.AttributeTypes())))
+		case !t.Equals(dyn):
+			n, err = s.Length(v)
 		}
+		if err != nil {
+			return n, err
+		}
+		return n.WithMarks(marks), nil
 	}})
 	for _, name := range []string{"alltrue", "anytrue"} {
 		m[name] = fixed(boolean, func(a []value) (value, error) {
@@ -191,16 +196,23 @@ func collections(m map[string]fn) {
 		}
 		return t, nil
 	}, Impl: func(a []value, t typ) (value, error) {
+		open := slices.ContainsFunc(a, func(v value) bool { return v.Type() == dyn && !v.IsKnown() })
 		for _, v := range a {
 			if v.IsNull() {
 				continue
+			}
+			if open && v.Type() != str {
+				return cty.DynamicVal, nil // The type of a later argument decides, for example a set.
 			}
 			v, e := convert.Convert(v, t)
 			if e != nil {
 				return cty.NilVal, invalid
 			}
+			if !v.IsKnown() && (t == str || !v.Range().DefinitelyNotNull()) {
+				return cty.UnknownVal(t).RefineNotNull(), nil // A later argument can win.
+			}
 			if !v.IsKnown() || !v.RawEquals(cty.StringVal("")) {
-				return v, nil
+				return NormalizeSetLengths(v), nil
 			}
 		}
 		return cty.NilVal, invalid
