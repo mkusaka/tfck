@@ -7,6 +7,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -141,7 +142,7 @@ func (w *expansionWalk) length(m *module, e hcl.Expression, ctx *hcl.EvalContext
 				return best
 			}
 			obj := read(x.Args[0])
-			key, err := convert.Convert(read(x.Args[1]), cty.String)
+			key, err := provider.Text(read(x.Args[1]))
 			if !obj.Type().IsObjectType() || obj.IsNull() || err != nil || !key.IsKnown() || key.IsNull() {
 				return best
 			}
@@ -149,7 +150,7 @@ func (w *expansionWalk) length(m *module, e hcl.Expression, ctx *hcl.EvalContext
 				b = valueBounds(obj.GetAttr(key.AsString()))
 				if cons, ok := unparen(x.Args[0]).(*hclsyntax.ObjectConsExpr); ok {
 					for _, item := range slices.Backward(cons.Items) {
-						k, err := convert.Convert(read(item.KeyExpr), cty.String)
+						k, err := provider.Text(read(item.KeyExpr))
 						if err != nil || !k.IsKnown() || k.IsNull() {
 							return best
 						}

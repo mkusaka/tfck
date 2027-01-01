@@ -128,7 +128,7 @@ func (m *module) importInstance(b *hcl.Block, attrs hcl.Attributes, scope bindin
 	}
 	if id := attrs["id"]; id != nil {
 		v := m.eval(id.Expr, scope)
-		str, err := convert.Convert(v, cty.String)
+		str, err := provider.Text(v)
 		if err != nil || str.IsNull() || str.IsKnown() && str.RawEquals(cty.StringVal("").WithMarks(str.Marks())) {
 			m.addDetails(provider.Details{Expected: "non-empty string", Actual: provider.Display(v)}, "TFCK_IMPORT", "error", "Invalid import id argument", id.Expr.Range())
 		} else if !str.IsKnown() {

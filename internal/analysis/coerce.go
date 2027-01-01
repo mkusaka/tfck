@@ -149,7 +149,7 @@ func quoted(e hcl.Expression) bool {
 
 func literalString(e hcl.Expression) cty.Value {
 	v, _ := e.Value(nil)
-	s, err := convert.Convert(v, cty.String)
+	s, err := provider.Text(v)
 	if err != nil {
 		return cty.NilVal
 	}

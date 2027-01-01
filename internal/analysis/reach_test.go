@@ -56,6 +56,7 @@ func TestReachableValues(t *testing.T) {
 		{"fallback behind a literal", input("m", "type = map(number)") + item("port = try(var.m[\"b\"], 80, 70000)"), "", "TFCK_TRY"},
 		{"first fallback", input("m", "type = map(number)") + item("port = try(var.m[\"b\"], 70000, 80)"), "", "TFCK_VALUE,TFCK_TRY"},
 		{"second fallback", input("m", "type = map(number)") + item("port = try(var.m[\"b\"], var.m[\"c\"], 70000)"), "", "TFCK_VALUE"},
+		{"key that is a star", flag + "locals { all = { \"*\" = { port = 80 }, b = { port = 0 } } }\n" + item("port = local.all[\"*\"].port"), "", ""},
 		{"last of equal keys", env + "locals { all = { dev = { port = 0, port = 80 } } }\n" + item("port = local.all[var.env].port"), "", "TFCK_DUPLICATE_KEY"},
 		{"list input", input("l", "type = list(string)") + item("port = var.l"), "", "TFCK-V006"},
 		{"list input that may be null", input("l", "type = list(string)\ndefault = null") + item("port = var.l"), "", "TFCK-V006"},

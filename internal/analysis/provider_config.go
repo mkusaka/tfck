@@ -6,7 +6,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
-	"github.com/zclconf/go-cty/cty/convert"
 )
 
 var checkDataSchema = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "data", LabelNames: []string{"type", "name"}}}}
@@ -64,7 +63,7 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 	ref := local
 	if alias := meta.Attributes["alias"]; alias != nil {
 		v, ds := alias.Expr.Value(nil)
-		if text, err := convert.Convert(v, cty.String); err == nil {
+		if text, err := provider.Text(v); err == nil {
 			v = text // Terraform accepts alias = true.
 		}
 		if ds.HasErrors() || v.IsNull() || !v.IsKnown() || v.Type() != cty.String || !identifier(v.AsString()) {

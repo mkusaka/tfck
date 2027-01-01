@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/analysis"
@@ -88,8 +89,8 @@ func FuzzFixQuotedToken(f *testing.F) {
 	plain := regexp.MustCompile(`^"([^"]+)"$`)
 	indexed := regexp.MustCompile(`^\[[ \t\r\n]*"([^"]+)"[ \t\r\n]*\]$`)
 	f.Fuzz(func(t *testing.T, raw, key string, bracket bool) {
-		if len(raw)+len(key) > 1024 {
-			return
+		if len(raw)+len(key) > 1024 || !utf8.ValidString(raw) {
+			return // Files with other encodings are rejected as a whole.
 		}
 		re := plain
 		if bracket {

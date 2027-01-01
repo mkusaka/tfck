@@ -485,8 +485,16 @@ func (w *expansionWalk) dataSource(m *module, tr hcl.Traversal) expansionDepende
 			}
 		}
 		for _, b := range body.Blocks {
-			if b.Type != "lifecycle" && !known(b.Body) {
-				return false
+			if b.Type != "lifecycle" {
+				if !known(b.Body) {
+					return false
+				}
+				continue
+			}
+			for _, c := range b.Body.Blocks { // A precondition can delay the read as well.
+				if c.Type == "precondition" && !known(c.Body) {
+					return false
+				}
 			}
 		}
 		return true

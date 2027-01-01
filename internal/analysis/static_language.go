@@ -226,7 +226,11 @@ func (m *module) constant(a *hcl.Attribute, ty cty.Type, allowNull bool) cty.Val
 	}
 	v, ds := a.Expr.Value(nil)
 	if !ds.HasErrors() && v.IsKnown() && (allowNull || !v.IsNull()) {
-		if v, err := convert.Convert(v, ty); err == nil {
+		to := func(v cty.Value) (cty.Value, error) { return convert.Convert(v, ty) }
+		if ty == cty.String {
+			to = provider.Text
+		}
+		if v, err := to(v); err == nil {
 			return v
 		}
 	}

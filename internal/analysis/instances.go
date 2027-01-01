@@ -438,7 +438,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 					case 0:
 						label = cty.NilVal
 					case 1:
-						if converted, err := convert.Convert(v.Index(cty.Zero), cty.String); err == nil {
+						if converted, err := provider.Text(v.Index(cty.Zero)); err == nil {
 							label = converted.WithMarks(vmarks)
 						}
 					}

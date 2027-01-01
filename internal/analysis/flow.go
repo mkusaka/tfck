@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // checkFlow reports comparisons that cannot be true and lookups that fail for
@@ -330,7 +331,7 @@ func (m *module) checkKeyCoverage(x *hclsyntax.IndexExpr, ctx *hcl.EvalContext) 
 		return
 	}
 	for _, choice := range sorted(domain.choices) {
-		if v.Type().IsObjectType() && v.Type().HasAttribute(choice) || v.Type().IsMapType() && v.HasIndex(cty.StringVal(choice)).True() {
+		if hasEntry(v, choice) {
 			continue
 		}
 		m.possible++
@@ -391,12 +392,22 @@ func (m *module) checkEntryAttributes(x *hclsyntax.RelativeTraversalExpr, ctx *h
 		if ds.HasErrors() {
 			return
 		}
+		if choices := m.refine(unparen(source.Args[1])).choices; len(choices) > 0 {
+			v, ds := source.Args[0].Value(ctx)
+			if !ds.HasErrors() && !v.IsMarked() && v.IsKnown() && !v.IsNull() && !slices.ContainsFunc(sorted(choices), func(key string) bool { return !hasEntry(v, key) }) {
+				return // The validation permits only keys that are there.
+			}
+		}
 		if name := missingAttribute(fallback, x.Traversal); name != "" {
 			m.possible++
 			m.add("TFCK_KEY_COVERAGE", "warning", "The default of lookup has no attribute "+name+", so this fails whenever the key is missing", x.Range(), source.Args[2].Range())
 			m.possible--
 		}
 	}
+}
+
+func hasEntry(v cty.Value, key string) bool {
+	return v.Type().IsObjectType() && v.Type().HasAttribute(key) || v.Type().IsMapType() && v.HasIndex(cty.StringVal(key)).True()
 }
 
 func missingAttribute(v cty.Value, steps hcl.Traversal) string {
@@ -666,7 +677,10 @@ func (m *module) checkDefault(b *hcl.Block, name string, value cty.Value, at hcl
 			m.add("TFCK_DEFAULT_INVALID", "warning", "The validation of this input fails with an error for the default. Every plan that omits the input fails.", at, cond.Expr.Range())
 			return
 		}
-		if ds.HasErrors() || result.IsMarked() || result.Type() != cty.Bool || !result.IsKnown() || result.IsNull() || result.True() {
+		if ds.HasErrors() || result.IsMarked() || !result.IsKnown() {
+			continue
+		}
+		if answer, err := convert.Convert(result, cty.Bool); err != nil || !answer.IsNull() && answer.True() {
 			continue
 		}
 		m.add("TFCK_DEFAULT_INVALID", "warning", "The default does not satisfy the validation of this input. Every plan that omits the input fails.", at, cond.Expr.Range())

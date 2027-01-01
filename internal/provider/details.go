@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"errors"
 	"iter"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/agext/levenshtein"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // Details helps a reader repair a finding without another query. Every field
@@ -124,4 +126,15 @@ func Display(v cty.Value) string {
 		return strconv.FormatBool(v.True())
 	}
 	return ""
+}
+
+// Text converts a value to a string as Terraform does, except for numbers such
+// as 1e9999999, whose digits would take seconds to write.
+func Text(v cty.Value) (cty.Value, error) {
+	if raw, _ := v.Unmark(); raw.Type() == cty.Number && raw.IsKnown() && !raw.IsNull() {
+		if exp := raw.AsBigFloat().MantExp(nil); exp > 1<<16 || exp < -1<<16 {
+			return cty.NilVal, errors.New("number out of range")
+		}
+	}
+	return convert.Convert(v, cty.String)
 }

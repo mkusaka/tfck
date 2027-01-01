@@ -230,6 +230,9 @@ func (w *fallbackWalker) checkHiddenTraversal(e hcl.Expression) {
 		t, tr = w.staticType(x.Source), x.Traversal
 	case *hclsyntax.IndexExpr:
 		w.checkHiddenTraversal(x.Collection)
+		if key := literal(unparen(x.Key)); key != nil && key.Val.Type() == cty.String && !key.Val.IsNull() {
+			w.hiddenAttribute(w.staticType(x.Collection), key.Val.AsString(), x.Key.Range())
+		}
 	}
 	for _, step := range tr {
 		switch a := step.(type) {

@@ -38,8 +38,8 @@ type inputReach struct {
 	chain []inputReach
 }
 
-// anyElement selects every element of a collection.
-const anyElement = "*"
+// anyElement selects every element of a collection. No key contains it.
+const anyElement = "\x00"
 
 func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputReach) {
 	if r.steps--; r.steps < 0 || m.ctx.Err() != nil {

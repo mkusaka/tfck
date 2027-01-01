@@ -519,8 +519,8 @@ func (m *module) checkConditions(body hcl.Body, name string, vars bindings, vari
 		}
 		if v.Type() != cty.Bool || v.IsNull() || !v.True() {
 			level := "error"
-			if name == "assert" {
-				level = "warning"
+			if name == "assert" && v.Type() == cty.Bool && !v.IsNull() {
+				level = "warning" // Terraform goes on only if a check really answers no.
 			}
 			if in, ok := m.inputs[variable]; variable != "" && ok && referencesInput(a.Expr, variable) {
 				m.add("TFCK_CONDITION", level, "Failed "+name, in.r, a.Expr.Range())
