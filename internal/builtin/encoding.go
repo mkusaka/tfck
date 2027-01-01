@@ -113,12 +113,12 @@ func uuidV5(a []value) (value, error) {
 	case "dns", "url", "oid", "x500":
 		ns = "6ba7b81" + map[string]string{"dns": "0", "url": "1", "oid": "2", "x500": "4"}[ns] + "-9dad-11d1-80b4-00c04fd430c8"
 	}
-	// Only the canonical hyphen positions are accepted. Compact
-	// UUIDs are permitted without a URN prefix or enclosing braces.
+	// Only the canonical hyphen positions are accepted. Compact UUIDs are
+	// permitted without a URN prefix. Any two characters can stand for braces.
 	switch {
 	case len(ns) == 45 && strings.EqualFold(ns[:9], "urn:uuid:"):
 		ns = ns[9:]
-	case len(ns) == 38 && ns[0] == '{' && ns[37] == '}':
+	case len(ns) == 38:
 		ns = ns[1:37]
 	}
 	if len(ns) == 36 && ns[8] == '-' && ns[13] == '-' && ns[18] == '-' && ns[23] == '-' {

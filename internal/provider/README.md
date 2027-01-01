@@ -79,6 +79,7 @@ The verifier image is pinned by its manifest digest from [the upstream build](ht
 
 | Function | Verified contract | Assumptions |
 | --- | --- | --- |
+| `ownLines`, `pastBlankLine` | A deletion takes only blanks, one comment on the last line and line breaks besides the selected code, and nothing if other code shares a line | The caller decides about comments above |
 | `useDefault` | Omission selects a declared default. Explicit null selects it only on a non-nullable input. A supplied non-null value always wins. | The caller distinguishes a supplied null from an unknown value |
 | `inRange` | Both endpoints are included | Signed 64-bit arguments |
 | `cardinality` | Classifies exactly-one and at-least-one counts as definite error, deferred or valid | Non-negative ordered count interval |

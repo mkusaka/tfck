@@ -108,7 +108,10 @@ func files(m map[string]fn, root, dir string, aliases bool) {
 				var vals []value
 				for _, p := range paths {
 					info, e := d.Stat(p)
-					if e == nil && info.Mode().IsRegular() {
+					if e != nil {
+						return cty.UnknownVal(rt), nil // A link that is broken or leads outside.
+					}
+					if info.Mode().IsRegular() {
 						vals = append(vals, cty.StringVal(p))
 					}
 				}
