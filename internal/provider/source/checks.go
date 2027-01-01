@@ -29,6 +29,7 @@ type checks struct {
 	argument, value, errors string
 	patterns                map[string]ast.Expr // Local variables with a pattern.
 	matches                 map[string]ast.Expr // Local results of a match.
+	parsed                  map[string]Limit    // What a local error says about the value.
 	emptyPasses             bool
 	out                     []Limit
 }
@@ -43,7 +44,7 @@ func (s *reader) checks(in scope, t *ast.FuncType, body *ast.BlockStmt, depth in
 	if body == nil || len(names) != 2 || t.Results == nil || depth > 6 {
 		return nil
 	}
-	c := checks{s: s, in: in, depth: depth, argument: names[0], patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}}
+	c := checks{s: s, in: in, depth: depth, argument: names[0], patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string]Limit{}}
 	if last := t.Results.List[len(t.Results.List)-1]; len(last.Names) == 1 {
 		c.errors = last.Names[0].Name
 	}
@@ -98,6 +99,7 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 		}
 		delete(c.patterns, name)
 		delete(c.matches, name)
+		delete(c.parsed, name)
 		if len(x.Lhs) == len(x.Rhs) {
 			if c.pattern(x.Rhs[i]) != nil {
 				c.patterns[name] = x.Rhs[i]
@@ -109,7 +111,31 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 	if assertion, ok := x.Rhs[0].(*ast.TypeAssertExpr); ok && len(x.Rhs) == 1 && identName(assertion.X) == c.argument && identName(assertion.Type) == "string" {
 		c.value = identName(x.Lhs[0])
 	}
+	if last := identName(x.Lhs[len(x.Lhs)-1]); len(x.Rhs) == 1 && len(x.Lhs) > 1 && last != "" {
+		if limit, ok := c.parse(x.Rhs[0]); ok {
+			c.parsed[last] = limit
+		}
+	}
 	return true
+}
+
+// parse returns the format that a parser of a common library demands, for
+// result, err := net.ParseCIDR(value).
+func (c *checks) parse(e ast.Expr) (Limit, bool) {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 || !c.isValue(call.Args[len(call.Args)-1]) {
+		return Limit{}, false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return Limit{}, false
+	}
+	format := map[string]string{
+		"net.ParseCIDR":      "CIDR block",
+		"time.ParseDuration": "duration",
+		"github.com/aws/aws-sdk-go-v2/aws/arn.Parse": "ARN",
+	}[c.in.file.imports[identName(sel.X)]+"."+sel.Sel.Name]
+	return Limit{Kind: "format", Pattern: format}, format != "" && len(call.Args) == 1
 }
 
 func (c *checks) condition(x *ast.IfStmt) bool {
@@ -191,6 +217,8 @@ func (c *checks) add(limits []Limit) {
 				if l.Min = 0; l.Max == math.MaxInt64 {
 					continue
 				}
+			case "format":
+				l.Optional = true
 			case "enum":
 				l.Values = append([]string{""}, l.Values...)
 			default:
@@ -221,6 +249,9 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 		}
 		if c.isEmpty(x) {
 			return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
+		}
+		if limit, ok := c.parsed[identName(x.X)]; ok && x.Op == token.NEQ && identName(x.Y) == "nil" {
+			return []Limit{limit}
 		}
 		call, ok := x.X.(*ast.CallExpr)
 		if !ok || identName(call.Fun) != "len" || len(call.Args) != 1 || !c.isValue(call.Args[0]) {
@@ -272,6 +303,18 @@ func (c *checks) isValue(e ast.Expr) bool {
 func (c *checks) match(e ast.Expr) ast.Expr {
 	call, ok := ast.Unparen(e).(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	// A function of the provider that returns P.MatchString(text).
+	if f := c.s.callee(c.in.file, call); f != nil && f.decl.Body != nil && len(f.decl.Body.List) == 1 && len(f.decl.Type.Params.List) == 1 && len(f.decl.Type.Params.List[0].Names) == 1 && c.isValue(call.Args[0]) && c.depth < 6 {
+		if ret, ok := f.decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			inner := checks{s: c.s, in: scope{file: f.file}, depth: c.depth + 1, value: f.decl.Type.Params.List[0].Names[0].Name}
+			if pattern := inner.match(ret.Results[0]); pattern != nil {
+				if text, ok := c.s.text(inner.in, pattern); ok {
+					return &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(text)}
+				}
+			}
+		}
 		return nil
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)

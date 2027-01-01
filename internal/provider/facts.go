@@ -59,7 +59,7 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 				}
 				continue
 			}
-			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase, object: limit.Object}
+			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase, object: limit.Object, emptyPasses: limit.Optional}
 			if len(c.Fields) == 0 {
 				if c.Kind == "regex" {
 					c.pattern, _ = regexp.Compile(c.Pattern)
