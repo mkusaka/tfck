@@ -173,7 +173,7 @@ func (s *reader) loadValues(ctx context.Context, files []*goFile, required []mod
 			if !ok {
 				return true
 			}
-			if key, ok := kv.Key.(*ast.Ident); !ok || key.Name != "ValidateFunc" && key.Name != "ValidateDiagFunc" {
+			if key, ok := kv.Key.(*ast.Ident); !ok || key.Name != "ValidateFunc" && key.Name != "ValidateDiagFunc" && key.Name != "Validators" && key.Name != "CustomType" {
 				return true
 			}
 			ast.Inspect(kv.Value, func(n ast.Node) bool {
@@ -186,7 +186,7 @@ func (s *reader) loadValues(ctx context.Context, files []*goFile, required []mod
 					return true
 				}
 				target := f.imports[alias.Name]
-				if target == "" || target == validationPackage || s.imported(f, alias.Name) != nil {
+				if target == "" || target == validationPackage || strings.HasPrefix(target, frameworkPackages) || s.imported(f, alias.Name) != nil {
 					return true
 				}
 				for _, r := range required {
@@ -286,9 +286,73 @@ func (s *reader) valuesOf(sc scope, typ ast.Expr) []string {
 	return nil
 }
 
+// enumType returns the values that a custom type of the framework accepts, for
+// F[T]() in which the value of the returned type checks T's list itself.
+func (s *reader) enumType(sc scope, e ast.Expr) []string {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil
+	}
+	fun, typ := typeArgument(call.Fun)
+	f := s.callee(sc.file, &ast.CallExpr{Fun: fun})
+	if typ == nil || f == nil {
+		return nil
+	}
+	p := s.packages[f.file.dir]
+	valueType := p.methods[returnedType(f.decl)+".ValueType"]
+	validate := p.methods[returnedType(valueType)+".ValidateAttribute"]
+	if validate == nil || validate.Body == nil {
+		return nil
+	}
+	listed, empty := false, false
+	ast.Inspect(validate.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			sel, ok := x.Fun.(*ast.SelectorExpr)
+			listed = listed || ok && sel.Sel.Name == "Values" && len(x.Args) == 0
+		case *ast.BasicLit:
+			empty = empty || x.Value == `""`
+		}
+		return true
+	})
+	values := s.valuesOf(sc, typ)
+	if !listed || len(values) == 0 {
+		return nil
+	}
+	if empty { // It is an exception of some kind.
+		values = append(slices.Clone(values), "")
+	}
+	return values
+}
+
+// returnedType names X in a function whose body is return X[T]{}.
+func returnedType(d *ast.FuncDecl) string {
+	if d == nil || d.Body == nil || len(d.Body.List) != 1 {
+		return ""
+	}
+	if ret, ok := d.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+		if x, ok := ret.Results[0].(*ast.CompositeLit); ok {
+			return typeName(x.Type)
+		}
+	}
+	return ""
+}
+
+// typeName returns X for X, *X and X[T].
+func typeName(e ast.Expr) string {
+	if x, ok := e.(*ast.StarExpr); ok {
+		e = x.X
+	}
+	e, _ = typeArgument(e)
+	if x, ok := e.(*ast.Ident); ok {
+		return x.Name
+	}
+	return ""
+}
+
 // enumValidator reports whether a generic helper of the provider checks
 // membership in the values of its type argument: somewhere on the way it calls
-// StringInSlice(F[T](), ...). fold is set unless a false literal rules out
+// StringInSlice(F[T](), ...) or OneOf(F[T]()...). fold is set unless a false literal rules out
 // that it ignores case.
 func (s *reader) enumValidator(f *goFunc, depth int) (found, fold bool) {
 	if f == nil || f.decl.Body == nil || f.decl.Type.TypeParams == nil || depth > 4 {
@@ -308,6 +372,15 @@ func (s *reader) enumValidator(f *goFunc, depth int) (found, fold bool) {
 					found = found || typ != nil
 					name, ok := call.Args[1].(*ast.Ident)
 					strict = strict || typ != nil && ok && name.Name == "false"
+				}
+			}
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && len(call.Args) == 1 && call.Ellipsis != token.NoPos {
+			if alias, ok := sel.X.(*ast.Ident); ok && f.file.imports[alias.Name] == frameworkHelpers+"stringvalidator" && strings.HasPrefix(sel.Sel.Name, "OneOf") {
+				if list, ok := call.Args[0].(*ast.CallExpr); ok && len(list.Args) == 0 {
+					_, typ := typeArgument(list.Fun)
+					found = found || typ != nil
+					strict = strict || typ != nil && sel.Sel.Name == "OneOf"
 				}
 			}
 		}
