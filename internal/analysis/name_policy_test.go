@@ -14,6 +14,11 @@ func TestIdentifierAgreesWithParser(t *testing.T) {
 			names = append(names, string([]byte{byte(a), byte(b)}))
 		}
 	}
+	for _, name := range []string{"\xc8\"", "\xe7\x1b[", "a\xff"} {
+		if identifier(name) {
+			t.Errorf("%q passes as a name", name)
+		}
+	}
 	for _, name := range names {
 		if got, want := identifier(name), hclsyntax.ValidIdentifier(name); got != want {
 			t.Errorf("identifier(%q) = %v, want %v", name, got, want)

@@ -79,7 +79,7 @@ func shape(t cty.Type, depth int) string {
 		var parts []string
 		for _, key := range slices.Sorted(maps.Keys(attrs)) {
 			name := key
-			if !hclsyntax.ValidIdentifier(name) {
+			if !utf8.ValidString(name) || !hclsyntax.ValidIdentifier(name) {
 				name = "<redacted>"
 			}
 			parts = append(parts, name+"="+shape(attrs[key], depth+1))
