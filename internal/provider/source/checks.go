@@ -1,0 +1,315 @@
+package source
+
+import (
+	"go/ast"
+	"go/token"
+	"math"
+	"strconv"
+)
+
+// A validator of the SDK is often written out in the provider:
+//
+//	func name(v any, k string) (ws []string, errors []error) {
+//		value := v.(string)
+//		if !regexp.MustCompile("^[a-z]+$").MatchString(value) {
+//			errors = append(errors, ...)
+//		}
+//		return
+//	}
+//
+// checks follows its statements in order, and reads the conditions that lead to
+// an error. It stops where the function can return without one, because what
+// comes later does not apply to every value.
+type checks struct {
+	s     *reader
+	in    scope
+	depth int
+	// argument is the first parameter, value what holds its text, and errors
+	// the list that is returned.
+	argument, value, errors string
+	patterns                map[string]ast.Expr // Local variables with a pattern.
+	matches                 map[string]ast.Expr // Local results of a match.
+	emptyPasses             bool
+	out                     []Limit
+}
+
+func (s *reader) checks(in scope, t *ast.FuncType, body *ast.BlockStmt, depth int) []Limit {
+	var names []string
+	for _, p := range t.Params.List {
+		for _, n := range p.Names {
+			names = append(names, n.Name)
+		}
+	}
+	if body == nil || len(names) != 2 || t.Results == nil || depth > 6 {
+		return nil
+	}
+	c := checks{s: s, in: in, depth: depth, argument: names[0], patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}}
+	if last := t.Results.List[len(t.Results.List)-1]; len(last.Names) == 1 {
+		c.errors = last.Names[0].Name
+	}
+	for _, stmt := range body.List {
+		if ret, ok := stmt.(*ast.ReturnStmt); ok && len(ret.Results) == 2 && c.errors == "" {
+			c.errors = identName(ret.Results[1])
+		}
+	}
+	for _, stmt := range body.List {
+		if !c.statement(stmt) {
+			break
+		}
+	}
+	return c.out
+}
+
+func identName(e ast.Expr) string {
+	if x, ok := ast.Unparen(e).(*ast.Ident); ok {
+		return x.Name
+	}
+	return ""
+}
+
+// statement reports whether the next one runs for every value without an error.
+func (c *checks) statement(stmt ast.Stmt) bool {
+	switch x := stmt.(type) {
+	case *ast.AssignStmt:
+		return c.assign(x)
+	case *ast.DeclStmt, *ast.ExprStmt, *ast.EmptyStmt:
+		return true
+	case *ast.IfStmt:
+		return c.condition(x)
+	case *ast.ReturnStmt:
+		// return helper(v, k)
+		if len(x.Results) == 1 {
+			if call, ok := x.Results[0].(*ast.CallExpr); ok && len(call.Args) == 2 && identName(call.Args[0]) == c.argument {
+				c.add(c.s.limits(c.in, call.Fun, c.depth+1))
+			}
+		}
+	}
+	return false
+}
+
+func (c *checks) assign(x *ast.AssignStmt) bool {
+	for i, left := range x.Lhs {
+		name := identName(left)
+		if name == "" || name == "_" {
+			continue
+		}
+		if name == c.value || name == c.argument {
+			return false // Later conditions are about another text.
+		}
+		delete(c.patterns, name)
+		delete(c.matches, name)
+		if len(x.Lhs) == len(x.Rhs) {
+			if c.pattern(x.Rhs[i]) != nil {
+				c.patterns[name] = x.Rhs[i]
+			} else if c.match(x.Rhs[i]) != nil {
+				c.matches[name] = x.Rhs[i]
+			}
+		}
+	}
+	if assertion, ok := x.Rhs[0].(*ast.TypeAssertExpr); ok && len(x.Rhs) == 1 && identName(assertion.X) == c.argument && identName(assertion.Type) == "string" {
+		c.value = identName(x.Lhs[0])
+	}
+	return true
+}
+
+func (c *checks) condition(x *ast.IfStmt) bool {
+	if init, ok := x.Init.(*ast.AssignStmt); ok && !c.assign(init) {
+		return false
+	}
+	returns := false
+	ast.Inspect(x.Body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		_, ok := n.(*ast.ReturnStmt)
+		returns = returns || ok
+		return true
+	})
+	switch {
+	case c.fails(x.Body):
+		c.add(c.rejects(x.Cond))
+	case !returns:
+	case c.isEmpty(x.Cond):
+		c.emptyPasses = true
+	default:
+		return false
+	}
+	// The other branch runs only for values that did not fail here.
+	switch other := x.Else.(type) {
+	case nil:
+	case *ast.IfStmt:
+		return c.condition(other)
+	case *ast.BlockStmt:
+		for _, stmt := range other.List {
+			if _, ok := stmt.(*ast.ReturnStmt); ok {
+				return false
+			}
+			if !c.statement(stmt) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// fails reports whether a block always reports an error.
+func (c *checks) fails(body *ast.BlockStmt) bool {
+	for _, stmt := range body.List {
+		switch x := stmt.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) == 1 && len(x.Rhs) == 1 && c.errors != "" && identName(x.Lhs[0]) == c.errors && isAppend(x.Rhs[0]) {
+				return true
+			}
+		case *ast.ReturnStmt:
+			if len(x.Results) != 2 {
+				return false
+			}
+			if list, ok := x.Results[1].(*ast.CompositeLit); ok {
+				return len(list.Elts) > 0
+			}
+			return isAppend(x.Results[1])
+		case *ast.ExprStmt, *ast.DeclStmt:
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func isAppend(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	return ok && identName(call.Fun) == "append" && len(call.Args) > 1
+}
+
+func (c *checks) add(limits []Limit) {
+	for _, l := range limits {
+		if c.emptyPasses {
+			switch l.Kind {
+			case "regex":
+				l.Pattern = "^$|(?:" + l.Pattern + ")"
+			case "length_range":
+				if l.Min = 0; l.Max == math.MaxInt64 {
+					continue
+				}
+			case "enum":
+				l.Values = append([]string{""}, l.Values...)
+			default:
+				continue
+			}
+		}
+		c.out = append(c.out, l)
+	}
+}
+
+// rejects returns the limits of a value for which a condition is false.
+func (c *checks) rejects(e ast.Expr) []Limit {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.UnaryExpr:
+		if x.Op != token.NOT {
+			return nil
+		}
+		matched := c.matches[identName(x.X)]
+		if matched == nil {
+			matched = x.X
+		}
+		if pattern := c.match(matched); pattern != nil {
+			return c.s.pattern(c.in, pattern)
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.LOR {
+			return append(c.rejects(x.X), c.rejects(x.Y)...)
+		}
+		if c.isEmpty(x) {
+			return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
+		}
+		call, ok := x.X.(*ast.CallExpr)
+		if !ok || identName(call.Fun) != "len" || len(call.Args) != 1 || !c.isValue(call.Args[0]) {
+			return nil
+		}
+		n, ok := c.s.integer(c.in, x.Y)
+		if !ok || n < 1 {
+			return nil
+		}
+		switch x.Op {
+		case token.GTR:
+			return []Limit{{Kind: "length_range", Max: n}}
+		case token.GEQ:
+			return []Limit{{Kind: "length_range", Max: n - 1}}
+		case token.LSS:
+			return []Limit{{Kind: "length_range", Min: n, Max: math.MaxInt64}}
+		case token.LEQ:
+			return []Limit{{Kind: "length_range", Min: n + 1, Max: math.MaxInt64}}
+		}
+	}
+	return nil
+}
+
+func (c *checks) isEmpty(e ast.Expr) bool {
+	x, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if !ok || x.Op != token.EQL {
+		return false
+	}
+	lit, ok := x.Y.(*ast.BasicLit)
+	if !ok {
+		return false
+	}
+	if call, ok := x.X.(*ast.CallExpr); ok {
+		return identName(call.Fun) == "len" && len(call.Args) == 1 && c.isValue(call.Args[0]) && lit.Value == "0"
+	}
+	text, err := strconv.Unquote(lit.Value)
+	return err == nil && lit.Kind == token.STRING && text == "" && c.isValue(x.X)
+}
+
+// isValue accepts value and v.(string).
+func (c *checks) isValue(e ast.Expr) bool {
+	if x, ok := ast.Unparen(e).(*ast.TypeAssertExpr); ok {
+		return identName(x.X) == c.argument && identName(x.Type) == "string"
+	}
+	return c.value != "" && identName(e) == c.value
+}
+
+// match returns the pattern of P.MatchString(value) and P.Match([]byte(value)).
+func (c *checks) match(e ast.Expr) ast.Expr {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	text := call.Args[0]
+	if sel.Sel.Name == "Match" {
+		bytes, ok := text.(*ast.CallExpr)
+		if !ok || len(bytes.Args) != 1 {
+			return nil
+		}
+		if _, ok := bytes.Fun.(*ast.ArrayType); !ok {
+			return nil
+		}
+		text = bytes.Args[0]
+	} else if sel.Sel.Name != "MatchString" {
+		return nil
+	}
+	if !c.isValue(text) {
+		return nil
+	}
+	return c.pattern(sel.X)
+}
+
+// pattern returns the text in regexp.MustCompile(text), also behind a variable.
+func (c *checks) pattern(e ast.Expr) ast.Expr {
+	if local := c.patterns[identName(e)]; local != nil {
+		e = local
+	} else if v, ok := c.s.variable(c.in, e); ok && v.in.file == c.in.file {
+		e = v.expr
+	}
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "MustCompile" {
+		return nil
+	}
+	return call.Args[0]
+}

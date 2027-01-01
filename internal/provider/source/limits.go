@@ -62,6 +62,12 @@ func (s *reader) texts(sc scope, e ast.Expr, depth int) (out []string, ok bool) 
 		if !returnsStrings(callee) {
 			return nil, false
 		}
+		if typ == nil && len(call.Args) == 0 && callee.decl.Type.TypeParams == nil && callee.decl.Body != nil && len(callee.decl.Body.List) == 1 && depth < 6 {
+			// PossibleValues() returns a literal.
+			if ret, ok := callee.decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+				return s.texts(scope{file: callee.file}, ret.Results[0], depth+1)
+			}
+		}
 		if typ != nil && len(call.Args) == 0 { // Values[T]()
 			out = s.valuesOf(sc, typ)
 			return out, len(out) > 0
@@ -404,8 +410,38 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	switch helperName(sc, e) {
 	case "IsPortNumber":
 		return []Limit{{Kind: "integer_range", Min: 1, Max: 65535}}
-	case "StringIsNotEmpty":
+	case "StringIsNotEmpty", "NoZeroValues":
 		return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
+	case "StringIsNotWhiteSpace":
+		return []Limit{{Kind: "regex", Pattern: `\S`}}
+	case "IsUUID":
+		return []Limit{{Kind: "regex", Pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}}
+	case "StringIsJSON":
+		return []Limit{{Kind: "format", Pattern: "JSON"}}
+	case "IsIPAddress", "IsIPv6Address": // The latter also accepts the older ones.
+		return []Limit{{Kind: "format", Pattern: "IP address"}}
+	case "IsIPv4Address":
+		return []Limit{{Kind: "format", Pattern: "IPv4 address"}}
+	case "IsCIDR":
+		return []Limit{{Kind: "format", Pattern: "CIDR block"}}
+	case "IsRFC3339Time":
+		return []Limit{{Kind: "format", Pattern: "RFC 3339 time"}}
+	case "StringIsBase64":
+		return []Limit{{Kind: "format", Pattern: "base64"}}
+	case "IsURLWithHTTPS":
+		return []Limit{{Kind: "format", Pattern: "URL", Values: []string{"https"}}}
+	case "IsURLWithHTTPorHTTPS":
+		return []Limit{{Kind: "format", Pattern: "URL", Values: []string{"http", "https"}}}
+	}
+	if lit, ok := e.(*ast.FuncLit); ok {
+		return s.checks(sc, lit.Type, lit.Body, depth+1)
+	}
+	if _, ok := e.(*ast.CallExpr); !ok {
+		if callee := s.callee(sc.file, &ast.CallExpr{Fun: e}); callee != nil {
+			if x, ok := e.(*ast.Ident); !ok || sc.params[x.Name].expr == nil {
+				return s.checks(scope{callee.file, map[string]literalValue{}}, callee.decl.Type, callee.decl.Body, depth+1)
+			}
+		}
 	}
 	if x, ok := e.(*ast.Ident); ok {
 		if v, ok := sc.params[x.Name]; ok {
@@ -462,7 +498,11 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	case name == "ToDiagFunc" && len(args) == 1:
 		return s.limits(sc, args[0], depth+1)
 	case name == "StringInSlice" && len(args) == 2:
-		fold, ok := args[1].(*ast.Ident)
+		flag := args[1]
+		if v, ok := sc.params[identName(flag)]; ok {
+			flag = v.expr
+		}
+		fold, ok := flag.(*ast.Ident)
 		if values, listed := s.texts(sc, args[0], 0); ok && listed && (fold.Name == "true" || fold.Name == "false") {
 			return []Limit{{Kind: "enum", Values: values, IgnoreCase: fold.Name == "true"}}
 		}

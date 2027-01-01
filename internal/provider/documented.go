@@ -131,6 +131,8 @@ func (c Constraint) Permits(v cty.Value) bool {
 	case (c.Kind == "integer_range" || c.Kind == "number_range") && v.Type() == cty.Number:
 		// Fractions between the endpoints are not this check's concern.
 		return v.GreaterThanOrEqualTo(cty.NumberIntVal(c.Min)).True() && v.LessThanOrEqualTo(cty.NumberIntVal(c.Max)).True()
+	case c.Kind == "format" && v.Type() == cty.String:
+		return v.AsString() == "" || c.formatted(v.AsString())
 	case c.Kind == "regex" && c.pattern != nil && v.Type() == cty.String:
 		return v.AsString() == "" || c.pattern.MatchString(v.AsString())
 	case c.Kind == "length_range" && v.Type() == cty.String:

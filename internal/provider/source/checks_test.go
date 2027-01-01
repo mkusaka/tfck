@@ -1,0 +1,65 @@
+package source
+
+import (
+	"math"
+	"reflect"
+	"testing"
+
+	"github.com/mkusaka/tfck/internal/testutil"
+)
+
+func TestWrittenOutValidators(t *testing.T) {
+	pattern := func(p string) Limit { return Limit{Kind: "regex", Pattern: p} }
+	length := func(lower, upper int64) Limit { return Limit{Kind: "length_range", Min: lower, Max: upper} }
+	const fail = "errors = append(errors, fmt.Errorf(\"no\"))"
+	for _, tc := range []struct {
+		name, body string
+		want       []Limit
+	}{
+		{"pattern", `value := v.(string); if !regexp.MustCompile("^a").MatchString(value) { ` + fail + ` }`, []Limit{pattern("^a")}},
+		{"result first", `value := v.(string); if matched := regexp.MustCompile("^a").Match([]byte(value)); !matched { ` + fail + ` }`, []Limit{pattern("^a")}},
+		{"variables", `value, ok := v.(string); p := regexp.MustCompile("^a"); if !p.MatchString(value) || !name.MatchString(value) { ` + fail + ` }`, []Limit{pattern("^a"), pattern("^n")}},
+		{"lengths", `value := v.(string); if len(value) < 2 { ` + fail + ` } else if len(value) > 5 { ` + fail + ` }`, []Limit{length(2, math.MaxInt64), length(0, 5)}},
+		{"without a variable", `if len(v.(string)) == 0 { ` + fail + ` }`, []Limit{length(1, math.MaxInt64)}},
+		{"returned error", `value := v.(string); if value == "" { return nil, []error{fmt.Errorf("no")} }`, []Limit{length(1, math.MaxInt64)}},
+		{"empty passes", `value := v.(string); if value == "" { return }; if !name.MatchString(value) { ` + fail + ` }; if len(value) < 3 { ` + fail + ` }; if len(value) > 5 { ` + fail + ` }`, []Limit{pattern("^$|(?:^n)"), length(0, 5)}},
+		// What follows applies to some values only.
+		{"another way out", `value := v.(string); if strings.HasPrefix(value, "x") { return }; if !name.MatchString(value) { ` + fail + ` }`, nil},
+		{"another text", `value := v.(string); value = strings.ToLower(value); if !name.MatchString(value) { ` + fail + ` }`, nil},
+		{"only a warning", `value := v.(string); if !name.MatchString(value) { ws = append(ws, "old") }`, nil},
+		{"only sometimes", `value := v.(string); if !name.MatchString(value) { if strict { ` + fail + ` } }`, nil},
+		{"and", `value := v.(string); if strict && !name.MatchString(value) { ` + fail + ` }`, nil},
+		{"match is wrong", `value := v.(string); if name.MatchString(value) { ` + fail + ` }`, nil},
+		{"unknown pattern", `value := v.(string); if !build(k).MatchString(value) { ` + fail + ` }`, nil},
+		{"passed on", `return validation.StringLenBetween(1, 3)(v, k)`, []Limit{length(1, 3)}},
+		{"passed on by name", `return validation.IsUUID(v, k)`, []Limit{pattern("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")}},
+		{"with other arguments", `return validation.StringLenBetween(1, 3)(k, k)`, nil},
+	} {
+		for _, form := range []string{"check", "made()"} {
+			signature := "(v interface{}, k string) (ws []string, errors []error) { " + tc.body + "; return }\n"
+			got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+				"go.mod": "module example.com/provider\n",
+				"s/thing.go": "package s\nimport (\"regexp\"; \"" + validationPackage + "\")\nvar _ = \"x_thing\"\nvar name = regexp.MustCompile(\"^n\")\nfunc check" + signature +
+					"func made() schema.SchemaValidateFunc { return func" + signature + "}\nvar _ = map[string]*schema.Schema{\"name\": {Type: schema.TypeString, Optional: true, ValidateFunc: " + form + "}}\n",
+			}), map[string][]string{"x_thing": {"name"}}, nil)
+			if err != nil || !reflect.DeepEqual(got["x_thing"].Limits["name"], tc.want) {
+				t.Errorf("%s, %s: got %+v, want %+v (%v)", tc.name, form, got["x_thing"].Limits["name"], tc.want, err)
+			}
+		}
+	}
+}
+
+func TestListsFromFunctions(t *testing.T) {
+	got := readFields(t, map[string]string{
+		"a": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Listed(), false)}",
+		"b": "{Type: schema.TypeString, Optional: true, ValidateFunc: verify.InSlice(verify.Listed(), true)}",
+		"c": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Number(), false)}",
+	}).Limits
+	want := map[string][]Limit{
+		"a": {{Kind: "enum", Values: []string{"x", "y"}}},
+		"b": {{Kind: "enum", Values: []string{"x", "y"}, IgnoreCase: true}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
