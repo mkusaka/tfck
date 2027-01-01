@@ -29,7 +29,7 @@ tfck --fix                    # apply them
 tfck --format json            # exact ranges, and the edits of a repair in "fix"
 ```
 
-Use the repair of tfck if there is one: a second analysis of its module found no new error. That analysis keeps inputs unknown and does not try [cases](https://github.com/mkusaka/tfck/blob/main/docs/rules.md#cases), so run `tfck` again after it. `"safety": "unsafe"` marks a change that needs `--unsafe` and your judgement. Repair what is left by hand, and run `tfck` again: a repair can reveal the next problem. Do not hide a finding to get a clean result. If it is wrong or intended, put `# tfck:ignore CODE reason` above the line and tell the user.
+Use the repair of tfck if there is one: a second analysis of its module and its callers found no new error. Run `tfck` again after it, since a repair can reveal a problem that depends on an input. `"safety": "unsafe"` marks a change that needs `--unsafe` and your judgement. Repair what is left by hand, and run `tfck` again: a repair can reveal the next problem. Do not hide a finding to get a clean result. If it is wrong or intended, put `# tfck:ignore CODE reason` above the line and tell the user.
 
 ## Find code
 

@@ -68,5 +68,6 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Build candidate archives with dependency notices and checksums. See [release verification](docs/release.md) for tested platforms and open gates.
 - Give configurations in JSON, operands in parentheses and unsaved files the same checks as the plain form on disk.
 - Check the body of a called module without instances, as Terraform does, and do not warn about a value in an arm that the validations rule out.
+- Analyze two inputs together if one condition depends on both. Do not apply a repair that causes an error in a root that calls the module.
 - Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.

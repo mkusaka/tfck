@@ -26,7 +26,11 @@ jobs:
       - run: TFCK_CRASH_FOR=20m go test ./internal/crosscheck -run '^TestCrash$' -count=1 -timeout 30m
       - run: TFCK_CROSSCHECK=100 go test ./internal/crosscheck -run '^TestMeta$' -count=1 -timeout 30m
         if: always()
-      - run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/crosscheck -run '^TestTerraformCrosscheck$' -count=1 -timeout 40m
+      - run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/crosscheck -run '^TestTerraform(Crosscheck|Inputs)
+        if: always()
+      - run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 30m
+        if: always()
+ -count=1 -timeout 40m
         if: always()
       - run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 30m
         if: always()

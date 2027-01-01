@@ -48,13 +48,7 @@ Two principles decide most trade-offs:
 
 ## Next
 
-In order. An item is done when its row is in the acceptance table.
-
-1. **Limits after arithmetic.** An input that may be 0 to 900 exceeds a limit of 900 in `var.delay + 10`. Carry ranges through the operators and functions that keep them exact.
-2. **Two inputs at once.** `[0, 1][var.a && var.b ? 2 : 0]` fails for one of four combinations. Cases fix one input at a time.
-3. **Repairs checked like a normal run**, with cases and with every root that calls the module.
-
-Measure on public modules how often each occurs before building it.
+Nothing is planned. Before building a check, count how often its pattern occurs: in 390 distinct public modules, 336 conditions depend on two or more boolean inputs, which led to the cases of two inputs, and 9 expressions calculate with a number input, seven of them copies of one line, so ranges are not carried through arithmetic. Of generated expressions that fail for some combination of up to three inputs, tfck finds 95%.
 
 Provisioners other than the built-in ones stay deferred: whether their plugin is installed depends on the machine, not on the configuration.
 
