@@ -55,6 +55,9 @@ func TestLimitsMatchProvider(t *testing.T) {
 	for typ, facts := range types {
 		b := schemas[typ]
 		if b == nil {
+			for _, limits := range facts.Limits {
+				skipped += len(limits)
+			}
 			continue
 		}
 		for path, limits := range facts.Limits {
@@ -72,6 +75,7 @@ func TestLimitsMatchProvider(t *testing.T) {
 					for _, n := range counts {
 						config, ok := only(b.ty, strings.Split(path, "."), cty.NumberIntVal(n))
 						if !ok {
+							skipped++
 							continue
 						}
 						found, done := ask(typ, config, b.ty)
@@ -93,17 +97,45 @@ func TestLimitsMatchProvider(t *testing.T) {
 					continue
 				}
 				if len(c.Fields) > 0 {
-					names := append([]string{path}, c.Fields...)
+					parts := strings.Split(path, ".")
+					leaf := parts[len(parts)-1]
+					parent := parts[:len(parts)-1]
+					if c.Object {
+						parent = parts
+					}
+					object := b
+					for _, name := range parent {
+						object = object.fields[name].nested
+						if object == nil {
+							break
+						}
+					}
+					if object == nil {
+						skipped++
+						continue
+					}
+					names := append([]string{leaf}, c.Fields...)
 					var tries [][]string
-					switch c.Kind {
-					case "exactly_one_of":
-						tries = [][]string{nil, names[:2]}
-					case "at_least_one_of":
-						tries = [][]string{nil}
-					case "conflicts_with":
-						tries = [][]string{names[:2]}
-					case "required_with":
-						tries = [][]string{c.Fields}
+					if c.Object {
+						switch c.Kind {
+						case "exactly_one_of", "conflicts_with":
+							tries = [][]string{c.Fields[:1]}
+						case "required_with":
+							tries = [][]string{nil}
+						case "at_least_one_of":
+							skipped++ // The object itself satisfies the validator.
+						}
+					} else {
+						switch c.Kind {
+						case "exactly_one_of":
+							tries = [][]string{nil, names[:2]}
+						case "at_least_one_of":
+							tries = [][]string{nil}
+						case "conflicts_with":
+							tries = [][]string{names[:2]}
+						case "required_with":
+							tries = [][]string{c.Fields}
+						}
 					}
 					for _, set := range tries {
 						// An argument with an invalid value does not count as set.
@@ -111,14 +143,24 @@ func TestLimitsMatchProvider(t *testing.T) {
 						var found []string
 						for _, text := range []string{"x", "arn:aws:iam::123456789012:role/x", "10.0.0.0/16", "2001:db8::/56", "{}", "2026-01-01T00:00:00Z"} {
 							for _, number := range []int64{1, 20, 56} {
-								config, ok := with(b, set, text, number)
-								if !ok || confirmed {
+								if confirmed {
+									break
+								}
+								value, ok := with(object, set, text, number)
+								if !ok {
+									continue
+								}
+								config, ok := only(b.ty, parent, value)
+								if !ok {
 									continue
 								}
 								errors, done := ask(typ, config, b.ty)
 								known, found = known || done, errors
 								confirmed = slices.ContainsFunc(errors, func(text string) bool {
-									return strings.Contains(text, path) && strings.Contains(text, c.Fields[0])
+									if len(parent) == 0 {
+										return strings.Contains(text, path) && strings.Contains(text, c.Fields[0])
+									}
+									return strings.Contains(text, leaf) && strings.Contains(text, c.Fields[0]) && groupRejection(text, c.Kind)
 								})
 							}
 						}
@@ -126,8 +168,15 @@ func TestLimitsMatchProvider(t *testing.T) {
 						case confirmed:
 							rejected++
 						case !known, slices.ContainsFunc(found, func(text string) bool {
+							if groupWalkBlocked(text, parent) {
+								return true
+							}
 							return slices.ContainsFunc(set, func(name string) bool {
-								return strings.HasPrefix(text, "AttributeName("+strconv.Quote(name)+")")
+								if len(parent) == 0 {
+									return strings.HasPrefix(text, "AttributeName("+strconv.Quote(name)+")")
+								}
+								return strings.HasPrefix(text, "AttributeName("+strconv.Quote(parent[0])+")") &&
+									strings.Contains(text, "AttributeName("+strconv.Quote(name)+")")
 							})
 						}):
 							skipped++ // Another error about the same argument comes first.
@@ -169,6 +218,41 @@ func TestLimitsMatchProvider(t *testing.T) {
 	if rejected == 0 {
 		t.Error("nothing was compared")
 	}
+}
+
+func groupRejection(text, kind string) bool {
+	switch kind {
+	case "exactly_one_of":
+		return strings.Contains(text, "one (and only one)") || strings.Contains(text, "one of `")
+	case "at_least_one_of":
+		return strings.Contains(text, "At least one attribute out of") || strings.Contains(text, "one of `")
+	case "conflicts_with":
+		return strings.Contains(text, "cannot be specified when") || strings.Contains(text, "conflicts with")
+	case "required_with":
+		return strings.Contains(text, "must be specified when") || strings.Contains(text, "all of `")
+	}
+	return false
+}
+
+var oracleAttribute = regexp.MustCompile(`AttributeName\("([^"]+)"\)`)
+
+// An enclosing field can reject the configuration before validating its children.
+func groupWalkBlocked(text string, parent []string) bool {
+	path, detail, _ := strings.Cut(text, "Provider rejected this configuration.")
+	if !strings.Contains(detail, " can only be set if ") &&
+		!(strings.Contains(detail, "Missing required argument") && strings.Contains(detail, ": all of `")) {
+		return false
+	}
+	names := oracleAttribute.FindAllStringSubmatch(path, -1)
+	if len(names) == 0 || len(names) > len(parent) {
+		return false
+	}
+	for i, name := range names {
+		if name[1] != parent[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // outside returns a value that a limit rules out.
@@ -230,13 +314,15 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 			}
 			return cty.MapVal(map[string]cty.Value{"k": element}), true
 		}
-		if v.Type() == ty {
+		if v.Type().Equals(ty) {
 			return v, true
 		}
 		if ty == cty.String && v.Type() == cty.Number {
 			return cty.StringVal(v.AsBigFloat().Text('f', 0)), true
 		}
-		return cty.NilVal, false
+		if !ty.IsCollectionType() || !v.Type().IsObjectType() {
+			return cty.NilVal, false
+		}
 	}
 	switch {
 	case ty.IsObjectType():
@@ -281,7 +367,7 @@ func blank(ty cty.Type, name string, v cty.Value) cty.Value {
 	return cty.ObjectVal(attrs)
 }
 
-// with sets some top-level arguments to one of the given values.
+// with sets arguments of one object to one of the given values.
 func with(b *block, names []string, text string, number int64) (cty.Value, bool) {
 	ty := b.ty
 	attrs := blank(ty, "", cty.NilVal).AsValueMap()
@@ -295,12 +381,14 @@ func with(b *block, names []string, text string, number int64) (cty.Value, bool)
 			return cty.NilVal, false
 		}
 		at := ty.AttributeType(name)
-		if f := b.fields[name]; f.isBlock {
+		if f := b.fields[name]; f.nested != nil {
 			switch {
 			case at.IsListType():
 				attrs[name] = cty.ListVal([]cty.Value{blank(at.ElementType(), "", cty.NilVal)})
 			case at.IsSetType():
 				attrs[name] = cty.SetVal([]cty.Value{blank(at.ElementType(), "", cty.NilVal)})
+			case at.IsMapType():
+				attrs[name] = cty.MapVal(map[string]cty.Value{"k": blank(at.ElementType(), "", cty.NilVal)})
 			case at.IsObjectType():
 				attrs[name] = blank(at, "", cty.NilVal)
 			default:

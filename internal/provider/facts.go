@@ -44,6 +44,10 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 	out.fields = make(map[string]field, len(b.fields))
 	for name, f := range b.fields {
 		path := prefix + name
+		nested := f.nested != nil && strings.Count(path, ".") < 12
+		if nested {
+			f.nested = f.nested.limited(path+".", limits)
+		}
 		for _, limit := range limits[path] {
 			if limit.Kind == "block_count" {
 				if f.isBlock && (f.mode == "list" || f.mode == "set") && f.min == 0 && f.max == 0 {
@@ -55,7 +59,7 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 				}
 				continue
 			}
-			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase}
+			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase, object: limit.Object}
 			if len(c.Fields) == 0 {
 				if c.Kind == "regex" {
 					c.pattern, _ = regexp.Compile(c.Pattern)
@@ -68,18 +72,27 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 				}
 				continue
 			}
-			if prefix == "" && !slices.ContainsFunc(append([]string{name}, c.Fields...), func(name string) bool {
-				_, ok := b.fields[name]
-				return !ok
+			target := b
+			if c.object {
+				if !nested {
+					continue
+				}
+				target = f.nested
+			}
+			if slices.ContainsFunc(c.Fields, func(name string) bool {
+				peer, ok := target.fields[name]
+				return !ok || peer.readOnly || strings.Contains(name, ".")
 			}) {
+				continue
+			}
+			if c.object {
+				f.nested.objectGroups = append(f.nested.objectGroups, c)
+			} else if !f.readOnly {
 				if out.groups == nil {
 					out.groups = map[string][]Constraint{}
 				}
 				out.groups[name] = append(out.groups[name], c)
 			}
-		}
-		if f.nested != nil && strings.Count(path, ".") < 12 {
-			f.nested = f.nested.limited(path+".", limits)
 		}
 		out.fields[name] = f
 	}
@@ -93,6 +106,17 @@ func (b *block) withBlocks(attrs map[string]cty.Value, blocks NestedBlocks) map[
 	if out == nil {
 		out = map[string]cty.Value{}
 	}
+	for name, v := range attrs {
+		f := b.fields[name]
+		if !f.isBlock || v == cty.NilVal || v.IsNull() || !v.IsKnown() {
+			continue
+		}
+		raw, _ := v.Unmark()
+		ty := raw.Type()
+		if (ty.IsCollectionType() || ty.IsTupleType()) && raw.Length().RawEquals(cty.Zero) || f.mode == "map" && ty.Equals(cty.EmptyObject) {
+			delete(out, name)
+		}
+	}
 	for name, group := range blocks {
 		if !b.fields[name].isBlock {
 			continue
@@ -102,7 +126,47 @@ func (b *block) withBlocks(attrs map[string]cty.Value, blocks NestedBlocks) map[
 			out[name] = cty.True
 		case group.UnknownCount:
 			out[name] = cty.UnknownVal(cty.Bool)
+		default:
+			delete(out, name)
 		}
 	}
 	return out
+}
+
+func (b *block) checkGroups(prefix string, attrs map[string]cty.Value, blocks NestedBlocks, overrides map[string][]Constraint, ds *diagnostics) {
+	if len(b.groups) == 0 && len(b.objectGroups) == 0 {
+		return
+	}
+	present := b.withBlocks(attrs, blocks)
+	unknown := func(name string) bool {
+		v := present[name]
+		return blocks[name].UnknownCount || v != cty.NilVal && !v.IsKnown()
+	}
+	check := func(c Constraint, name, path string) {
+		if prefix != "" && ((!c.object && unknown(name)) || slices.ContainsFunc(c.Fields, unknown)) {
+			return
+		}
+		var found diagnostics
+		c.checkGroup(name, present, &found)
+		for _, d := range found {
+			if d.Severity == "error" { // Unknown members leave it open.
+				d.Attribute = path
+				if f := b.fields[name]; c.object || f.sensitive || f.isBlock {
+					d.Actual = ""
+				}
+				*ds = append(*ds, d)
+			}
+		}
+	}
+	for name, groups := range b.groups {
+		if len(overrides[name]) == 0 {
+			for _, group := range groups {
+				check(group, name, fieldPath(prefix, name))
+			}
+		}
+	}
+	path := strings.TrimSuffix(prefix, ".")
+	for _, group := range b.objectGroups {
+		check(group, path[strings.LastIndexByte(path, '.')+1:], path)
+	}
 }

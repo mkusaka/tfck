@@ -57,6 +57,7 @@ type Limit struct {
 	IgnoreCase bool     `json:"ignore_case,omitempty"`
 	Optional   bool     `json:"optional,omitempty"` // A block count of zero is allowed even with a positive minimum.
 	Each       bool     `json:"each,omitempty"`     // It applies to the elements of a list, set or map.
+	Object     bool     `json:"object,omitempty"`   // The subject is one object; Fields names its children.
 }
 
 type goPackage struct {
@@ -107,9 +108,10 @@ type argument struct {
 	// unknownDefault if the source computes it.
 	value string
 	// nested holds the fields of a block, by path below it.
-	nested map[string]argument
-	limits []Limit
-	groups map[string][]string // Peers by ConflictsWith and the like.
+	nested        map[string]argument
+	limits        []Limit
+	groups        []argumentGroup
+	singleSDKList bool
 }
 
 const unknownDefault = "?"
@@ -373,7 +375,7 @@ func (s *reader) collectFrom(f *goFile, fn *goFunc, d ast.Decl) {
 			if !ok {
 				return true
 			}
-			got := s.field(f, kv.Value, 0)
+			got := s.field(f, kv.Value, 0, false)
 			if got.fact == outputField {
 				outputs++
 			} else if name := s.name(f, kv.Key); got.fact != noField && name != "" {
@@ -533,13 +535,13 @@ func (s *reader) name(f *goFile, e ast.Expr) string {
 	return ""
 }
 
-func (s *reader) field(f *goFile, e ast.Expr, depth int) argument {
+func (s *reader) field(f *goFile, e ast.Expr, depth int, nested bool) argument {
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
 	switch x := e.(type) {
 	case *ast.CompositeLit:
-		return s.literalField(f, x, depth)
+		return s.literalField(f, x, depth, nested)
 	case *ast.CallExpr:
 		callee := s.callee(f, x)
 		unclear := argument{fact: undecided, value: unknownDefault}
@@ -552,7 +554,7 @@ func (s *reader) field(f *goFile, e ast.Expr, depth int) argument {
 				return false
 			}
 			if ret, ok := n.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				got := s.field(callee.file, ret.Results[0], depth+1)
+				got := s.field(callee.file, ret.Results[0], depth+1, nested)
 				if found.fact == noField {
 					found = got
 				} else {
@@ -563,6 +565,7 @@ func (s *reader) field(f *goFile, e ast.Expr, depth int) argument {
 						found.value = unknownDefault
 					}
 					found.nested, found.limits, found.groups = nil, nil, nil // The alternatives may differ inside.
+					found.singleSDKList = false
 				}
 			}
 			return true
@@ -628,13 +631,12 @@ func (s *reader) defaultValue(f *goFile, e ast.Expr) string {
 	return unknownDefault
 }
 
-func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argument {
+func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int, inner bool) argument {
 	value := ""
 	var nested map[string]argument
-	var limits []Limit
-	groups := map[string][]string{}
-	scalar, converted := false, false
-	var count, each, elem []Limit
+	var limits, count, objectLimits, each, elem []Limit
+	var groups []argumentGroup
+	scalar, converted, sdkList, maxOne := false, false, false, false
 	ordered := false // A list or set of the SDK, which ignores validators of map elements.
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
@@ -663,15 +665,19 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 			if sel, ok := kv.Value.(*ast.SelectorExpr); ok {
 				ordered = sel.Sel.Name == "TypeList" || sel.Sel.Name == "TypeSet"
 				scalar = sel.Sel.Name == "TypeString" || sel.Sel.Name == "TypeInt" || sel.Sel.Name == "TypeFloat"
+				sdkList = key.Name == "Type" && sel.Sel.Name == "TypeList"
 			}
+		case "MaxItems":
+			n, ok := s.integer(scope{file: f}, kv.Value)
+			maxOne = ok && n == 1
 		case "ValidateFunc", "ValidateDiagFunc":
 			limits = s.limits(scope{file: f}, kv.Value, 0)
 		case "Validators":
 			if list, ok := kv.Value.(*ast.CompositeLit); ok {
 				for _, v := range list.Elts {
 					each = append(each, s.elementLimits(scope{file: f}, v)...)
-					if kind, peers := s.frameworkGroup(f, v); kind != "" {
-						groups[kind] = append(groups[kind], peers...)
+					if kind, peers := s.frameworkGroup(f, v, inner, false); kind != "" {
+						groups = append(groups, argumentGroup{kind: kind, names: peers})
 					}
 					limits = append(limits, s.limits(scope{file: f}, v, 0)...)
 				}
@@ -679,15 +685,23 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 			}
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
 			if peers, ok := s.texts(scope{file: f}, kv.Value, 0); ok {
-				groups[key.Name] = peers
+				groups = append(groups, argumentGroup{kind: key.Name, names: peers, sdk: true})
 			}
 		case "Elem", "NestedObject", "Attributes", "Blocks":
 			if key.Name == "Elem" && depth < 8 {
-				elem = s.field(f, kv.Value, depth+1).limits
+				elem = s.field(f, kv.Value, depth+1, true).limits
 			}
 			isField = isField || key.Name != "Elem"
 			if depth < 8 {
-				nested = s.nestedFields(f, kv.Value, depth+1)
+				var object *[]Limit
+				if key.Name == "NestedObject" {
+					object = &objectLimits
+				}
+				if fields := s.nestedFields(f, kv.Value, depth+1, object); nested == nil {
+					nested = fields
+				} else {
+					maps.Copy(nested, fields)
+				}
 			}
 		case "Default":
 			value = s.defaultValue(f, kv.Value)
@@ -724,8 +738,20 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	if !scalar || converted { // Validators see what a custom type makes of the value.
 		limits = nil
 	}
-	if sel, ok := x.Type.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ListNestedBlock" || sel.Sel.Name == "SetNestedBlock") {
-		limits = count
+	if sel, ok := x.Type.(*ast.SelectorExpr); ok {
+		switch sel.Sel.Name {
+		case "ListNestedBlock", "SetNestedBlock":
+			limits = count
+		}
+		if converted && (sel.Sel.Name == "SetNestedBlock" || sel.Sel.Name == "SetNestedAttribute") {
+			// Relative paths may not match a set element with a custom value type.
+			objectLimits = nil
+			for path, f := range nested {
+				f.groups = nil
+				f.limits = slices.DeleteFunc(slices.Clone(f.limits), func(c Limit) bool { return c.Object })
+				nested[path] = f
+			}
+		}
 	}
 	if ordered {
 		each = elem
@@ -736,7 +762,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 			limits = append(limits, c)
 		}
 	}
-	return argument{fact, value, nested, limits, groups}
+	return argument{fact, value, nested, append(limits, objectLimits...), groups, sdkList && maxOne}
 }
 
 // facts picks the literal that describes a type. Several resources of one
@@ -823,12 +849,21 @@ func (s *reader) facts(typ string, names []string) Facts {
 		if !known {
 			continue
 		}
-		out.add(name, agreed)
-		for path, inner := range agreed.nested {
+		out.add(name, agreed, "", func(peer string) bool { return arguments[peer] })
+		for _, path := range slices.Sorted(maps.Keys(agreed.nested)) {
+			inner := agreed.nested[path]
 			if inner.value == "" {
 				inner.value = unknownDefault // Most have none, and that alone is of no use.
 			}
-			out.add(name+"."+path, inner)
+			parent := path[:strings.LastIndexByte(path, '.')+1]
+			sdkPrefix := noSDKPrefix
+			if len(inner.groups) > 0 {
+				sdkPrefix = agreed.sdkPrefix(name, strings.TrimSuffix(parent, "."))
+			}
+			out.add(name+"."+path, inner, sdkPrefix, func(peer string) bool {
+				_, ok := agreed.nested[parent+peer]
+				return ok
+			})
 		}
 	}
 	var related []argumentGroup
@@ -846,7 +881,7 @@ func (s *reader) facts(typ string, names []string) Facts {
 		}
 		for i, name := range g.names {
 			if i == 0 || g.kind == "ConflictsWith" {
-				out.addLimits(name, argument{groups: map[string][]string{g.kind: g.names}})
+				out.addLimits(name, argument{groups: []argumentGroup{g}}, "", func(peer string) bool { return arguments[peer] })
 			}
 		}
 	}
@@ -889,16 +924,34 @@ func (s *reader) mentionedAbove(dir, typ string) bool {
 	return false
 }
 
+// sdkPrefix returns the path to the only possible SDK instance of an object.
+func (f argument) sdkPrefix(root, parent string) string {
+	if !f.singleSDKList {
+		return noSDKPrefix
+	}
+	if parent == "" {
+		return root + ".0."
+	}
+	for path := parent; path != ""; {
+		if !f.nested[path].singleSDKList {
+			return noSDKPrefix
+		}
+		path = path[:strings.LastIndexByte(path, '.')+1]
+		path = strings.TrimSuffix(path, ".")
+	}
+	return root + ".0." + strings.ReplaceAll(parent, ".", ".0.") + ".0."
+}
+
 // nestedFields flattens the fields below a block: the Schema of an SDK
 // resource, or the Attributes and Blocks of a nested object.
-func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int) map[string]argument {
+func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit) map[string]argument {
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
 	if call, ok := e.(*ast.CallExpr); ok && depth < 8 {
 		if callee := s.callee(f, call); callee != nil && callee.decl.Body != nil && len(callee.decl.Body.List) == 1 {
 			if ret, ok := callee.decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				return s.nestedFields(callee.file, ret.Results[0], depth+1)
+				return s.nestedFields(callee.file, ret.Results[0], depth+1, object)
 			}
 		}
 		return nil
@@ -909,13 +962,26 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int) map[string]argum
 	}
 	out := map[string]argument{}
 	if _, isMap := x.Type.(*ast.MapType); !isMap {
+		var validators []ast.Expr
 		for _, e := range x.Elts {
 			kv, ok := e.(*ast.KeyValueExpr)
 			if !ok {
 				return nil
 			}
-			if key, ok := kv.Key.(*ast.Ident); ok && (key.Name == "Schema" || key.Name == "Attributes" || key.Name == "Blocks") {
-				maps.Copy(out, s.nestedFields(f, kv.Value, depth))
+			switch key, ok := kv.Key.(*ast.Ident); {
+			case !ok:
+			case key.Name == "Schema" || key.Name == "Attributes" || key.Name == "Blocks":
+				maps.Copy(out, s.nestedFields(f, kv.Value, depth, nil))
+			case key.Name == "Validators" && object != nil:
+				if list, ok := kv.Value.(*ast.CompositeLit); ok {
+					validators = list.Elts
+				}
+			}
+		}
+		for _, v := range validators {
+			kind, names := s.frameworkGroup(f, v, true, true)
+			if peers := groupPeers(names, false, "", func(name string) bool { _, ok := out[name]; return ok }); len(peers) > 0 {
+				*object = append(*object, Limit{Kind: groupKinds[kind], Fields: peers, Object: true})
 			}
 		}
 		return out
@@ -926,7 +992,7 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int) map[string]argum
 			return nil
 		}
 		name := s.name(f, kv.Key)
-		got := s.field(f, kv.Value, depth)
+		got := s.field(f, kv.Value, depth, true)
 		if name == "" || got.fact == noField || got.fact == outputField {
 			continue
 		}
@@ -960,10 +1026,11 @@ func (f *argument) agreeLimits(other argument) {
 	if !reflect.DeepEqual(f.groups, other.groups) {
 		f.groups = nil
 	}
+	f.singleSDKList = f.singleSDKList && other.singleSDKList
 }
 
-func (a *Facts) add(name string, f argument) {
-	a.addLimits(name, f)
+func (a *Facts) add(name string, f argument, sdkPrefix string, member func(string) bool) {
+	a.addLimits(name, f, sdkPrefix, member)
 	if f.fact == replacesResource {
 		a.Replace = append(a.Replace, name)
 	}

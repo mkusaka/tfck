@@ -71,6 +71,109 @@ func TestGroupsWithBlocks(t *testing.T) {
 	}
 }
 
+func TestNestedGroupsFromSource(t *testing.T) {
+	inner := &tfjson.SchemaBlock{
+		Attributes: map[string]*tfjson.SchemaAttribute{
+			"a": {AttributeType: cty.String, Optional: true, Sensitive: true},
+			"b": {AttributeType: cty.String, Optional: true},
+		},
+		NestedBlocks: map[string]*tfjson.SchemaBlockType{"part": {NestingMode: "list", Block: &tfjson.SchemaBlock{}}},
+	}
+	outer := &tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{"rule": {NestingMode: "list", Block: inner}}}
+	compiled := mustCompile(t, &tfjson.SchemaBlock{NestedBlocks: map[string]*tfjson.SchemaBlockType{"outer": {NestingMode: "list", Block: outer}}})
+	text := cty.StringVal("private")
+	item := func(a, b cty.Value, src int) BlockInstance {
+		return BlockInstance{Value: cty.ObjectVal(map[string]cty.Value{"a": a, "b": b}), Source: src}
+	}
+	null := cty.NullVal(cty.String)
+	both, one, none := item(text, text, 3), item(null, text, 4), item(null, null, 5)
+	unknown := item(cty.UnknownVal(cty.String).RefineNotNull(), text, 6)
+	sample := both
+	sample.Sample = true
+	part := item(text, null, 7)
+	part.Children = NestedBlocks{"part": {Instances: []BlockInstance{{Value: cty.EmptyObjectVal}}}}
+	maybePart := part
+	maybePart.Children = NestedBlocks{"part": {UnknownCount: true}}
+	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_disk")
+	for _, tc := range []struct {
+		name, kind, peer string
+		items            []BlockInstance
+		object           bool
+		want             int // Source of the failing instance, or zero.
+	}{
+		{"absent", "exactly_one_of", "b", nil, false, 0},
+		{"both", "exactly_one_of", "b", []BlockInstance{both}, false, 3},
+		{"one", "exactly_one_of", "b", []BlockInstance{one}, false, 0},
+		{"none", "exactly_one_of", "b", []BlockInstance{none}, false, 5},
+		{"two instances, one wrong", "exactly_one_of", "b", []BlockInstance{one, both}, false, 3},
+		{"unknown member", "exactly_one_of", "b", []BlockInstance{unknown}, false, 0},
+		{"dynamic sample", "exactly_one_of", "b", []BlockInstance{sample}, false, 0},
+		{"dynamic sample and real", "exactly_one_of", "b", []BlockInstance{sample, none}, false, 5},
+		{"no member for at least one", "at_least_one_of", "b", []BlockInstance{none}, false, 5},
+		{"null does not conflict", "conflicts_with", "b", []BlockInstance{one}, false, 0},
+		{"missing required peer", "required_with", "b", []BlockInstance{one}, false, 4},
+		{"null trigger does not require", "required_with", "b", []BlockInstance{none}, false, 0},
+		{"real child block", "conflicts_with", "part", []BlockInstance{part}, false, 7},
+		{"uncertain child block", "conflicts_with", "part", []BlockInstance{maybePart}, false, 0},
+		{"object alone counts as one", "exactly_one_of", "b", []BlockInstance{none}, true, 0},
+		{"object and a child", "exactly_one_of", "b", []BlockInstance{one}, true, 4},
+		{"object requires a child", "required_with", "b", []BlockInstance{none}, true, 5},
+		{"object conflicts with a child", "conflicts_with", "b", []BlockInstance{one}, true, 4},
+		{"object satisfies at least one", "at_least_one_of", "b", []BlockInstance{none}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "outer.rule"
+			if !tc.object {
+				path += ".a"
+			}
+			r := &Registry{types: map[string]*block{key: compiled}}
+			r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{
+				path: {{Kind: tc.kind, Fields: []string{tc.peer}, Object: tc.object}},
+			}}}})
+			group := BlockGroup{Instances: tc.items, UnknownCount: slices.ContainsFunc(tc.items, func(i BlockInstance) bool { return i.Sample })}
+			outer := BlockInstance{Value: cty.ObjectVal(map[string]cty.Value{"rule": cty.DynamicVal}), Children: NestedBlocks{"rule": group}, Source: 2}
+			ds := r.ValidateBlocks(t.Context(), key, map[string]cty.Value{"outer": cty.DynamicVal}, NestedBlocks{"outer": {Instances: []BlockInstance{outer}}})
+			if tc.want == 0 {
+				if len(ds) != 0 {
+					t.Fatalf("unexpected diagnostics: %+v", ds)
+				}
+			} else if len(ds) != 1 || ds[0].Code != "TFCK-V007" || ds[0].Severity != "error" || ds[0].Attribute != path || ds[0].Source != tc.want || ds[0].Possible || ds[0].Actual != "" ||
+				ds[0].Message != "Provider argument combination violates "+tc.kind+" ("+path+")." {
+				t.Fatalf("got %+v, want %s error at %s from source %d", ds, tc.kind, path, tc.want)
+			}
+		})
+	}
+}
+
+func TestGroupsInNestedAttributeValues(t *testing.T) {
+	compiled := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+		"rule": {Optional: true, AttributeNestedType: &tfjson.SchemaNestedAttributeType{
+			NestingMode: "list", Attributes: map[string]*tfjson.SchemaAttribute{"a": {AttributeType: cty.String, Optional: true}},
+		}},
+	}})
+	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_disk")
+	r := &Registry{types: map[string]*block{key: compiled}}
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{
+		"rule": {{Kind: "conflicts_with", Fields: []string{"a"}, Object: true}},
+	}}}})
+	for _, tc := range []struct {
+		name  string
+		value cty.Value
+		fails bool
+	}{
+		{"absent", cty.NullVal(compiled.fields["rule"].ty), false},
+		{"empty object", cty.TupleVal([]cty.Value{cty.EmptyObjectVal}), false},
+		{"configured child", cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"a": cty.StringVal("x")})}), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := r.Validate(t.Context(), key, map[string]cty.Value{"rule": tc.value})
+			if tc.fails && (len(ds) != 1 || ds[0].Code != "TFCK-V007" || ds[0].Attribute != "rule") || !tc.fails && len(ds) != 0 {
+				t.Fatalf("got %+v, want object group error: %t", ds, tc.fails)
+			}
+		})
+	}
+}
+
 func TestBlockCountsFromSource(t *testing.T) {
 	inner := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}
 	nested := func(blocks map[string]*tfjson.SchemaBlockType) *tfjson.SchemaBlock {
