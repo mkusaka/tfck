@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -165,14 +167,17 @@ func run(dir string, by []string, only *regexp.Regexp, jobs int) (int, error) {
 			unreached++
 			continue
 		}
-		work = append(work, func() { survived[id] = !killed(suites, id, reached[id]) })
+		work = append(work, func() {
+			if survived[id] = !killed(suites, id, reached[id]); survived[id] {
+				fmt.Printf("survived %s: %s\n", mutants[id].where, mutants[id].what)
+			}
+		})
 	}
 	parallel(work, jobs)
 	n := 0
-	for id, m := range mutants {
-		if survived[id] {
+	for _, yes := range survived {
+		if yes {
 			n++
-			fmt.Printf("survived %s: %s\n", m.where, m.what)
 		}
 	}
 	for id, m := range mutants[1:] {
@@ -184,9 +189,37 @@ func run(dir string, by []string, only *regexp.Regexp, jobs int) (int, error) {
 	return n + unreached, nil
 }
 
-// killed runs the tests that reach a mutation, the package's own ones first.
-// A test that does not end has noticed it as well.
+// killers counts the mutations that each test noticed.
+var killers = struct {
+	sync.Mutex
+	by map[string]int
+}{by: map[string]int{}}
+
+var failure = regexp.MustCompile(`(?m)^--- FAIL: (\w+)`)
+
+// killed runs the tests that reach a mutation: first the three that noticed
+// most, then the quick ones, then the rest. A test that does not end has
+// noticed it as well.
 func killed(suites []suite, id int, tests []testRun) bool {
+	killers.Lock()
+	score := maps.Clone(killers.by)
+	killers.Unlock()
+	tests = slices.Clone(tests)
+	slices.SortStableFunc(tests, func(a, b testRun) int {
+		return cmp.Or(cmp.Compare(score[b.name], score[a.name]), cmp.Compare(a.took, b.took))
+	})
+	first := min(3, len(tests))
+	rest := tests[first:]
+	slices.SortStableFunc(rest, func(a, b testRun) int { return cmp.Compare(a.took, b.took) })
+	quick, total := 0, time.Duration(0)
+	for quick < len(rest) && total < time.Second {
+		total += rest[quick].took
+		quick++
+	}
+	return runKills(suites, id, tests[:first]) || runKills(suites, id, rest[:quick]) || runKills(suites, id, rest[quick:])
+}
+
+func runKills(suites []suite, id int, tests []testRun) bool {
 	for i, s := range suites {
 		var names []string
 		limit := 20 * time.Second
@@ -202,9 +235,14 @@ func killed(suites []suite, id int, tests []testRun) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		c := s.command(ctx, "-test.failfast", "-test.run", "^("+strings.Join(names, "|")+")$")
 		c.Env = append(os.Environ(), "TFCK_MUTANT="+strconv.Itoa(id))
-		err := c.Run()
+		out, err := c.CombinedOutput()
 		cancel()
 		if err != nil {
+			if m := failure.FindSubmatch(out); m != nil {
+				killers.Lock()
+				killers.by[string(m[1])]++
+				killers.Unlock()
+			}
 			return true
 		}
 	}
