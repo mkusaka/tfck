@@ -137,6 +137,30 @@ func TestExpand(t *testing.T) {
 	}
 }
 
+// Each result is the source with every match replaced.
+func TestReplace(t *testing.T) {
+	for _, tc := range []struct{ source, pattern, rewrite, want string }{
+		{"a = f()\nb = f(1, 2)\n", "f($$$A)", "g($$$A)", "a = g()\nb = g(1, 2)\n"},
+		{"a = var.x.b.c\n", "var.x.$$$R", "local.x.$$$R", "a = local.x.b.c\n"},
+		{"a = x.y[*].id\n", "$X", "($X)", "a = x.y[*].id\n"}, // .id alone is no expression.
+		{"a = <<E\nx\nE\n", "a = <<E\nx\nE\n", "a = 1", "a = 1\n"},
+		{"a = 1\n", "a = $A", "b = [$A, $$$A]", "b = [1, $$$A]\n"},
+	} {
+		p, err := Parse(tc.pattern)
+		if err != nil {
+			t.Errorf("%s: %v", tc.pattern, err)
+			continue
+		}
+		got := tc.source
+		for _, m := range slices.Backward(p.Find(body(t, tc.source), tc.source)) {
+			got = got[:m.Start] + m.Expand(tc.rewrite, tc.source) + got[m.End:]
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.pattern, got, tc.want)
+		}
+	}
+}
+
 func FuzzPattern(f *testing.F) {
 	f.Add(`resource "a" $N { $$$ x = [$$$] }`)
 	f.Add("{ $$$, a = $B }")

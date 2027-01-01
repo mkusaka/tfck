@@ -1,0 +1,227 @@
+package builtin
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/marks"
+	"github.com/zclconf/go-cty/cty"
+)
+
+func TestUnknownArguments(t *testing.T) {
+	m := Functions("")
+	unk := func(t typ) value { return cty.UnknownVal(t) }
+	list := func(v ...value) value { return cty.ListVal(v) }
+	letters := list(cty.StringVal("a"), cty.StringVal("b"))
+	numbers := cty.MapVal(map[string]value{"a": cty.NumberIntVal(1)})
+	object := cty.ObjectVal(map[string]value{"a": cty.True})
+	for _, tc := range []struct {
+		name string
+		args []value
+		want value
+	}{
+		{"cidrsubnet", []value{cty.StringVal("10.0.0.0/24"), cty.NumberIntVal(-1), cty.NumberIntVal(0)}, unk(str)},
+		{"alltrue", []value{list(unk(boolean), cty.True)}, unk(boolean)},
+		{"anytrue", []value{list(unk(boolean), cty.False)}, unk(boolean)},
+		{"lookup", []value{unk(cty.Map(num)), cty.StringVal("a")}, unk(num)},
+		{"lookup", []value{numbers, unk(str)}, unk(num)},
+		{"lookup", []value{object, unk(str)}, cty.DynamicVal},
+		{"index", []value{list(unk(str), cty.StringVal("b")), cty.StringVal("b")}, unk(num)},
+		{"matchkeys", []value{letters, list(unk(str), cty.StringVal("k")), letters}, unk(cty.List(str))},
+		{"matchkeys", []value{letters, letters, list(unk(str))}, unk(cty.List(str))},
+		{"bcrypt", []value{unk(str)}, unk(str)},
+		{"bcrypt", []value{cty.StringVal("x"), cty.NumberIntVal(31)}, unk(str)},
+		{"bcrypt", []value{cty.StringVal("x"), unk(num)}, unk(str)},
+		{"bcrypt", []value{cty.StringVal(strings.Repeat("x", 72))}, unk(str)},
+		{"rsadecrypt", []value{unk(str), cty.StringVal("-----BEGIN X-----")}, unk(str)},
+		{"pathexpand", []value{cty.StringVal("~/a")}, unk(str)},
+	} {
+		got, err := m[tc.name].Call(tc.args)
+		if err != nil {
+			t.Errorf("%s(%#v): %v", tc.name, tc.args, err)
+			continue
+		}
+		got, _ = got.Unmark()
+		if got.IsKnown() || !got.Type().Equals(tc.want.Type()) {
+			t.Errorf("%s(%#v) = %#v, want unknown %#v", tc.name, tc.args, got, tc.want.Type())
+		}
+	}
+	for _, args := range [][]value{
+		{cty.StringVal("x"), cty.NumberIntVal(4), cty.NumberIntVal(4)},
+		{cty.StringVal("x"), cty.NumberIntVal(32)},
+	} {
+		if _, err := m["bcrypt"].Call(args); err == nil {
+			t.Errorf("bcrypt(%#v) succeeded", args)
+		}
+	}
+	if _, err := m["rsadecrypt"].Call([]value{cty.StringVal("dGVzdA=="), cty.StringVal("no envelope")}); err == nil {
+		t.Error("rsadecrypt accepted a key without a PEM header")
+	}
+}
+
+func TestSensitivity(t *testing.T) {
+	m := Functions("")
+	call := func(name string, args ...value) value {
+		t.Helper()
+		v, err := m[name].Call(args)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return v
+	}
+	x := cty.StringVal("x")
+	maybe := marks.Maybe(x, "sensitive")
+	if v := call("issensitive", maybe); v.IsKnown() {
+		t.Errorf("possibly sensitive: %#v", v)
+	}
+	if v := call("issensitive", maybe.Mark("sensitive")); v != cty.True {
+		t.Errorf("certainly sensitive: %#v", v)
+	}
+	v := call("nonsensitive", x.Mark("sensitive").Mark("ephemeral"))
+	if v.HasMark("sensitive") || !v.HasMark("ephemeral") {
+		t.Errorf("nonsensitive: %#v", v)
+	}
+}
+
+// A set whose elements may coincide has no definite length.
+func TestUncertainSetLength(t *testing.T) {
+	m := Functions("")
+	a, u := cty.StringVal("a"), cty.UnknownVal(str)
+	for name, args := range map[string][]value{
+		"toset":      {cty.TupleVal([]value{a, u})},
+		"setunion":   {cty.SetVal([]value{a}), cty.SetVal([]value{u})},
+		"setproduct": {cty.SetVal([]value{a, u}), cty.SetVal([]value{a})},
+	} {
+		got, err := m[name].Call(args)
+		if err != nil || !got.Type().IsSetType() || got.IsKnown() {
+			t.Errorf("%s = %#v %v", name, got, err)
+		}
+	}
+	convert, diags := hclsyntax.ParseExpression([]byte("convert([\"a\", u], set(string))"), "case.tf", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	got, diags := convert.Value(&hcl.EvalContext{Functions: m, Variables: map[string]value{"u": u}})
+	if diags.HasErrors() || got.IsKnown() {
+		t.Errorf("convert = %#v %s", got, diags)
+	}
+	// Sets with a definite length, null and unknown sets next to an unknown
+	// value stay as they are.
+	in := cty.TupleVal([]value{u, cty.SetVal([]value{a, cty.StringVal("b")}), cty.SetVal([]value{u}), cty.NullVal(cty.Set(str)), cty.UnknownVal(cty.Set(str))})
+	if got := NormalizeSetLengths(in); !got.RawEquals(in) {
+		t.Errorf("NormalizeSetLengths = %#v", got)
+	}
+}
+
+func TestExternalModuleFiles(t *testing.T) {
+	top := t.TempDir()
+	root, mod := filepath.Join(top, "root"), filepath.Join(top, "mod")
+	for _, dir := range []string{root, mod} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(mod, "a.txt"), []byte("A"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := ModuleScope(root, "../mod")
+	for _, path := range []string{"../mod/a.txt", "./../mod/a.txt"} {
+		got, err := m["file"].Call([]value{cty.StringVal(path)})
+		if err != nil || !got.RawEquals(cty.StringVal("A")) {
+			t.Errorf("file(%q) = %#v %v", path, got, err)
+		}
+	}
+	for _, path := range []string{"../mod", "../mod/"} {
+		got, err := m["fileset"].Call([]value{cty.StringVal(path), cty.StringVal("*")})
+		if err != nil || !got.RawEquals(cty.SetVal([]value{cty.StringVal("a.txt")})) {
+			t.Errorf("fileset(%q) = %#v %v", path, got, err)
+		}
+	}
+	for _, path := range []string{"../other/a.txt", "../mod/../other", mod + "x"} {
+		got, err := m["file"].Call([]value{cty.StringVal(path)})
+		if err != nil || got.IsKnown() {
+			t.Errorf("file(%q) = %#v %v, want unknown", path, got, err)
+		}
+	}
+	// Only a module outside the root gets a second filesystem root.
+	// A copy below the root at the same path must not answer for it.
+	nested := filepath.Join(root, mod)
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "a.txt"), []byte("B"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".", mod} {
+		got, err := ModuleScope(root, dir)["file"].Call([]value{cty.StringVal(filepath.Join(mod, "a.txt"))})
+		if err != nil || got.IsKnown() {
+			t.Errorf("module %q: %#v %v, want unknown", dir, got, err)
+		}
+	}
+}
+
+func TestFileLimits(t *testing.T) {
+	dir := t.TempDir()
+	for name, size := range map[string]int{"max": maxFile, "over": maxFile + 1} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := Functions(dir)["filemd5"]
+	for name, known := range map[string]bool{"max": true, "over": false} {
+		got, err := f.Call([]value{cty.StringVal(name)})
+		if err != nil || got.IsKnown() != known {
+			t.Errorf("filemd5(%s) = %#v %v", name, got, err)
+		}
+	}
+}
+
+// Entries that cannot be read as regular files never crash or invent names.
+func TestFilesetIrregular(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "o"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "closed"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(dir, "self")); err != nil {
+		t.Fatal(err)
+	}
+	f := Functions(dir)["fileset"]
+	got, err := f.Call([]value{cty.StringVal("."), cty.StringVal("*")})
+	if err != nil || !got.HasElement(cty.StringVal("a")).True() || got.HasElement(cty.StringVal("self")).True() {
+		t.Errorf("fileset = %#v %v", got, err)
+	}
+	// Terraform lists a link to a file outside, and fails on a broken one.
+	for _, target := range []string{filepath.Join(outside, "o"), "nothing"} {
+		if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.Call([]value{cty.StringVal("."), cty.StringVal("*")}); err != nil || got.IsKnown() {
+			t.Errorf("fileset with a link to %s = %#v %v, want unknown", target, got, err)
+		}
+		if err := os.Remove(filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Access errors say nothing about the matches. Root can open "closed".
+	got, err = f.Call([]value{cty.StringVal("a/x"), cty.StringVal("*")})
+	if err != nil || got.IsKnown() && got.LengthInt() != 0 {
+		t.Errorf("fileset below a file = %#v %v", got, err)
+	}
+	if os.Geteuid() != 0 {
+		got, err = f.Call([]value{cty.StringVal("closed"), cty.StringVal("*")})
+		if err != nil || got.IsKnown() {
+			t.Errorf("fileset of a closed directory = %#v %v, want unknown", got, err)
+		}
+	}
+}

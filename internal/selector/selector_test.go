@@ -1,6 +1,8 @@
 package selector
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -71,6 +73,18 @@ func TestSelectors(t *testing.T) {
 		"variable:unused":                "a-b",
 		`[text="say \"hi\""]`:            "a-b",
 		"resource:not(:has(disk)), #a-b": "a-b",
+		"disk ":                          "disk",
+		" disk , retry ":                 "disk retry",
+		"variable:not([gb] )":            "a-b",
+		":matches(disk)":                 "disk",
+		"[size!=3]":                      "disk retry a-b",
+		"[missing=\"\"]":                 "",
+		"[missing*=\"\"]":                "",
+		`[tags.env=/^pr/]`:               "web",
+		`[text=/say \/?"hi"/]`:           "a-b",
+		strings.Repeat(":not([gb]), ", 40) + "disk":                                   "web disk retry a-b",
+		strings.Repeat(":is(", maxDepth-1) + "disk" + strings.Repeat(")", maxDepth-1): "disk",
+		"disk" + strings.Repeat(" ", 4092):                                            "disk",
 	} {
 		s, err := Parse(query)
 		if err != nil {
@@ -94,9 +108,40 @@ func TestSelectors(t *testing.T) {
 }
 
 func TestInvalidSelectors(t *testing.T) {
-	for _, query := range []string{"", "a,", "a >", "[", "[a", "[a=]", "[a=\"b]", "[a=/b]", "[a=/(/]", "[a>b]", ":first", ":not", ":not(a", "a)", "a + b", "#", "[@]", "[a.]", "[a^=/b/]", strings.Repeat(":not(", 40)} {
-		if _, err := Parse(query); err == nil {
-			t.Errorf("accepted %q", query)
+	const early, number = "selector ends too early", " needs a number"
+	at := func(r rune, n int) string { return fmt.Sprintf("unexpected %q at character %d of the selector", r, n) }
+	for query, want := range map[string]string{
+		"": early, "a,": early, "a >": early, "[": early, "[a": early, "[a=": early, "#": early, ":not": early, ":not(a": early,
+		"[a=\"b": early, `[a="\`: early, "[a=/b": at('/', 4), `[a=/b\`: at('/', 4),
+		"[a=]": at(']', 4), "[a>b]": ">" + number, "[a<=b]": "<=" + number,
+		":first": at('f', 2), "a)": at(')', 2), "a + b": at('+', 3), "a*": at('*', 2), "é )": at(')', 3),
+		"[@]": at(']', 3), "[a.]": at(']', 4), "[a!==b]": at('=', 5), "[a>=>1]": at('>', 5),
+		"[a^=/b/]": at('/', 5), "[a=/b]": at('/', 4), "[a=/(/]": "invalid regular expression in the selector",
+		strings.Repeat(":not(", 40): "selector is nested too deeply",
+		strings.Repeat(":is(", maxDepth) + "a" + strings.Repeat(")", maxDepth): "selector is nested too deeply",
+		strings.Repeat("a", 4097): "selector is too long",
+	} {
+		if _, err := Parse(query); err == nil || err.Error() != want {
+			t.Errorf("%.40q: got %v, want %s", query, err, want)
+		}
+	}
+}
+
+func TestOrder(t *testing.T) {
+	values := []string{"-2", "2.4", "2.5", "2.6", "10"}
+	for op, holds := range map[string]func(float64) bool{
+		">": func(v float64) bool { return v > 2.5 }, "<": func(v float64) bool { return v < 2.5 },
+		">=": func(v float64) bool { return v >= 2.5 }, "<=": func(v float64) bool { return v <= 2.5 },
+	} {
+		s, err := Parse("[v" + op + "2.5]")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range values {
+			v, _ := strconv.ParseFloat(value, 64)
+			if got := s.Match(&node{fields: map[string]string{"v": value}}); got != holds(v) {
+				t.Errorf("%s %s 2.5: got %v", value, op, got)
+			}
 		}
 	}
 }

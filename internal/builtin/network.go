@@ -32,6 +32,9 @@ func cidr(a []value, kind string) (value, error) {
 	remaining := width - p.Bits()
 	limit := new(big.Int).Lsh(big.NewInt(1), uint(remaining))
 	var out []value
+	if zero := p.Masked().Addr().Unmap(); kind == "subnets" && len(a) > 1 && zero.IsUnspecified() {
+		return cty.NilVal, invalid // Terraform looks for the network before the first one.
+	}
 	if kind == "host" {
 		n, acc := a[1].AsBigFloat().Int(nil)
 		if acc != big.Exact {
