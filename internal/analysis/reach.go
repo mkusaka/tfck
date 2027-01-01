@@ -63,6 +63,7 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 		r.conditional(m, x, field, chain)
 	case *hclsyntax.ObjectConsExpr:
 		if len(field) == 0 {
+			r.compound(e, cty.EmptyObjectVal, chain)
 			return
 		}
 		for _, item := range x.Items {
@@ -72,6 +73,9 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 			}
 		}
 	case *hclsyntax.TupleConsExpr:
+		if len(field) == 0 {
+			r.compound(e, cty.EmptyTupleVal, chain)
+		}
 		if len(field) > 0 && field[0] == anyElement {
 			for _, item := range x.Exprs {
 				r.walk(m, item, field[1:], chain)
@@ -118,6 +122,13 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 		}
 	case *hclsyntax.ScopeTraversalExpr:
 		r.reference(m, x.Traversal, field, chain)
+	}
+}
+
+// compound notes a written object or tuple, whose kind alone can be wrong.
+func (r *reach) compound(e hcl.Expression, kind cty.Value, chain []inputReach) {
+	if len(chain) == 0 {
+		r.literals = append(r.literals, validationWitness{kind, e.Range()})
 	}
 }
 
@@ -366,7 +377,8 @@ func (m *module) checkReachable(resource, path string, attrs hcl.Attributes, sco
 	for _, name := range sorted(attrs) {
 		a := attrs[name]
 		rules := m.Provider.Limits(resource, path+name)
-		if len(rules) == 0 && !live || len(m.syntaxOf(a.Expr).variables) == 0 {
+		want := m.Provider.FieldType(resource, path+name)
+		if len(rules) == 0 && !live && want == cty.DynamicPseudoType || len(m.syntaxOf(a.Expr).variables) == 0 {
 			continue
 		}
 		if v := m.valueForMarks(a.Expr, scope); v.IsKnown() || v.ContainsMarked() {
@@ -377,7 +389,6 @@ func (m *module) checkReachable(resource, path string, attrs hcl.Attributes, sco
 		}
 		r := reach{steps: 256, gates: gates}
 		r.walk(m, a.Expr, nil, nil)
-		want := m.Provider.FieldType(resource, path+name)
 		for _, w := range r.literals {
 			m.reportReachable(w, want, rules, live, resource, path+name, vals, nested, baseline, a.Expr.Range())
 		}
@@ -458,10 +469,12 @@ func fieldType(t cty.Type, field []string) cty.Type {
 
 func (m *module) reportReachable(w validationWitness, want cty.Type, rules []provider.Constraint, live bool, resource, name string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, use hcl.Range) {
 	value, err := convert.Convert(w.value, want)
-	if err != nil || !value.Type().IsPrimitiveType() || value.Type() == cty.Bool {
+	// The entries of a written object or tuple are not known here.
+	mismatch := err != nil && (w.value.Type().IsPrimitiveType() || want.IsPrimitiveType())
+	if !mismatch && (err != nil || !value.Type().IsPrimitiveType() || value.Type() == cty.Bool) {
 		return
 	}
-	key := probeKey{"reach " + resource, name, provider.Display(value), w.at}
+	key := probeKey{"reach " + resource, name, provider.Display(w.value), w.at}
 	if m.probed[key] {
 		return
 	}
@@ -471,6 +484,10 @@ func (m *module) reportReachable(w validationWitness, want cty.Type, rules []pro
 	m.probed[key] = true
 	details := provider.Details{}
 	rejected := false
+	if mismatch {
+		rules, live = nil, false
+		details, rejected = provider.Details{Expected: provider.TypeName(want), Actual: provider.Display(w.value)}, true
+	}
 	for _, rule := range rules {
 		if !rule.Permits(value) {
 			details, rejected = provider.Details{Expected: rule.Expectation(name), Actual: provider.Display(value)}, true

@@ -50,6 +50,13 @@ func TestReachableValues(t *testing.T) {
 		{"same module count", flag + "module \"c\" {\nsource = \"./c\"\ncount = var.flag ? 1 : 0\nport = var.flag ? 80 : 0\n}\n", input("port", "type = number") + item("port = var.port"), ""},
 		{"replaced default", input("port", "type = number\ndefault = 0") + item("port = var.port == 0 ? null : var.port"), "", ""},
 		{"iterator in a condition", item("dynamic \"rule\" {\nfor_each = var.ports\ncontent {\nport = rule.value.on ? rule.value.port : null\n}\n}") + input("ports", "type = list(object({ on = bool, port = number }))"), "", ""},
+		{"fallback of another type", input("m", "type = map(string)") + item("port = try(var.m[\"b\"], [\"x\"])"), "", "TFCK_VALUE"},
+		{"fallback that is no number", input("m", "type = map(object({ p = number }))") + item("port = try(var.m[\"b\"].p, \"none\")"), "", "TFCK_VALUE"},
+		{"fallback that converts", input("m", "type = map(object({ p = number }))") + item("port = try(var.m[\"b\"].p, \"80\")"), "", ""},
+		{"list input", input("l", "type = list(string)") + item("port = var.l"), "", "TFCK-V006"},
+		{"list input that may be null", input("l", "type = list(string)\ndefault = null") + item("port = var.l"), "", "TFCK-V006"},
+		{"untyped input", input("l", "type = any") + item("port = var.l"), "", ""},
+		{"list in entries", input("l", "type = list(object({ p = list(string) }))") + item("dynamic \"rule\" {\nfor_each = var.l\ncontent {\nport = rule.value.p\n}\n}"), "", "TFCK-V006"},
 		{"unrelated validation", input("port", "type = number\n"+limit("var.port != var.other")) + input("other", "type = number") + item("port = var.port + 1"), "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
