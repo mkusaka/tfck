@@ -1,0 +1,30 @@
+name: Crosscheck
+# Searches longer than the checks of a push, from another seed each week.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TFCK_CROSSCHECK_SEED: ${{ github.run_number }}000000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.0
+          terraform_wrapper: false
+      - run: TFCK_CRASH_FOR=20m go test ./internal/crosscheck -run '^TestCrash$' -count=1 -timeout 30m
+      - run: TFCK_CROSSCHECK=100 go test ./internal/crosscheck -run '^TestMeta$' -count=1 -timeout 30m
+        if: always()
+      - run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/crosscheck -run '^TestTerraformCrosscheck$' -count=1 -timeout 40m
+        if: always()

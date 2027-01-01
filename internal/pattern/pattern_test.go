@@ -177,3 +177,29 @@ func FuzzPattern(f *testing.F) {
 		}
 	})
 }
+
+// Nodes of a call without a closing parenthesis can end before they start.
+func TestUnfinishedCode(t *testing.T) {
+	const src = "a = length([\"a\", "
+	f, _ := hclsyntax.ParseConfig([]byte(src), "main.tf", hcl.InitialPos)
+	for _, text := range []string{"$F($$$A)", "$F($A)", "length($A)", "[$$$A]", "a = $V"} {
+		p, err := Parse(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range p.Find(f.Body.(*hclsyntax.Body), src) {
+			spans := []Span{m.Span}
+			for _, s := range m.Single {
+				spans = append(spans, s)
+			}
+			for _, all := range m.Multi {
+				spans = append(spans, all...)
+			}
+			for _, s := range spans {
+				if s.Start < 0 || s.End < s.Start || s.End > len(src) {
+					t.Errorf("%s finds %v in %d bytes", text, s, len(src))
+				}
+			}
+		}
+	}
+}
