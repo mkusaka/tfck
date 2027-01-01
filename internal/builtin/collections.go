@@ -202,13 +202,16 @@ func collections(m map[string]fn) {
 				continue
 			}
 			if open && v.Type() != str {
-				return cty.DynamicVal, nil // The type of a later argument decides, for example a set.
+				return cty.UnknownVal(t), nil // The type of a later argument decides, for example a set.
 			}
 			v, e := convert.Convert(v, t)
 			if e != nil {
 				return cty.NilVal, invalid
 			}
 			if !v.IsKnown() && (t == str || !v.Range().DefinitelyNotNull()) {
+				if t == dyn {
+					return cty.DynamicVal, nil
+				}
 				return cty.UnknownVal(t).RefineNotNull(), nil // A later argument can win.
 			}
 			if !v.IsKnown() || !v.RawEquals(cty.StringVal("")) {
