@@ -60,9 +60,18 @@ func TestLimitsMatchProvider(t *testing.T) {
 		for path, limits := range facts.Limits {
 			for _, c := range limits {
 				if c.Kind == "block_count" {
-					for _, n := range []int64{c.Min - 1, c.Max + 1} {
+					var counts []int64
+					if c.Optional && c.Min > 1 {
+						counts = append(counts, 1)
+					} else if !c.Optional && c.Min > 0 {
+						counts = append(counts, c.Min-1)
+					}
+					if c.Max > 0 && c.Max < math.MaxInt64 {
+						counts = append(counts, c.Max+1)
+					}
+					for _, n := range counts {
 						config, ok := only(b.ty, strings.Split(path, "."), cty.NumberIntVal(n))
-						if n < 0 || n == 1 && c.Max == 0 || !ok {
+						if !ok {
 							continue
 						}
 						found, done := ask(typ, config, b.ty)
@@ -206,6 +215,8 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 				return cty.SetValEmpty(ty.ElementType()), true
 			case ty.IsListType():
 				return cty.ListVal(slices.Repeat([]cty.Value{empty}, int(n))), true
+			case n == 1:
+				return cty.SetVal([]cty.Value{empty}), true
 			}
 			return cty.NilVal, false // A set drops equal blocks.
 		}

@@ -46,8 +46,7 @@ const (
 
 var errUnreadable = errors.New("cannot read the provider's source")
 
-// Limit restricts the value of an argument. It has the kinds and fields of a
-// constraint in a reviewed catalog.
+// Limit restricts the value of an argument or the count of a nested block.
 type Limit struct {
 	Kind       string   `json:"kind"`
 	Min        int64    `json:"min,omitempty"`
@@ -56,6 +55,7 @@ type Limit struct {
 	Fields     []string `json:"fields,omitempty"`
 	Values     []string `json:"values,omitempty"`
 	IgnoreCase bool     `json:"ignore_case,omitempty"`
+	Optional   bool     `json:"optional,omitempty"` // A block count of zero is allowed even with a positive minimum.
 }
 
 type goPackage struct {

@@ -15,6 +15,14 @@ import (
 
 func TestFrameworkValidators(t *testing.T) {
 	const str, num = "schema.StringAttribute", "schema.Int64Attribute"
+	const contains = `slices.Contains(v.ValueEnum().Values(), v.ValueEnum())`
+	const reject = `resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", "")`
+	const loop = `vs := v.ValueString()
+		validValues := tfslices.AppendUnique(v.ValueEnum().Values(), "")
+		for _, enumVal := range validValues {
+			if vs == string(enumVal) { return }
+		}
+		` + reject
 	enum := func(values ...string) []Limit { return []Limit{{Kind: "enum", Values: values}} }
 	ranged := func(kind string, lower, upper int64) []Limit { return []Limit{{Kind: kind, Min: lower, Max: upper}} }
 	cases := []struct {
@@ -48,7 +56,16 @@ func TestFrameworkValidators(t *testing.T) {
 		{"schema.ListAttribute", "ElementType: types.StringType, Validators: []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtMost(1))}", nil},
 		{str, "CustomType: fwtypes.EnumType[awstypes.Mode]()", enum("ON", "OFF", "")},
 		{str, "CustomType: fwtypes.StrictType[awstypes.Mode]()", enum("ON", "OFF")},
+		{str, "CustomType: fwtypes.PositiveType[awstypes.Mode]()", enum("ON", "OFF", "auto")},
 		{str, "CustomType: fwtypes.OpenType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.IgnoredType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.WarningType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.AppendWarningType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.BackwardsType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.FallsThroughType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.WrongValueType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.WrongListType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.ConditionalType[awstypes.Mode]()", nil},
 		{str, "CustomType: fwtypes.EnumType[awstypes.Unlisted]()", nil},
 		{str, "CustomType: fwtypes.ARNType, Validators: []validator.String{stringvalidator.LengthAtMost(1)}", nil},
 		{str, "CustomType: fwtypes.StrictType[awstypes.Mode](), Validators: []validator.String{stringvalidator.LengthAtMost(1)}", append(enum("ON", "OFF"), ranged("length_range", 0, 1)...)},
@@ -66,12 +83,26 @@ type xType[T any] struct{}
 func XType[T any]() xType[T] { return xType[T]{} }
 func (xType[T]) ValueType(ctx context.Context) attr.Value { return X[T]{} }
 type X[T any] struct{}
-func (v X[T]) ValidateAttribute(ctx context.Context) { ` + validate + " }\n")
+func (v X[T]) ValidateAttribute(ctx context.Context, req xattr.ValidateAttributeRequest, resp *xattr.ValidateAttributeResponse) {
+	if v.IsNull() || v.IsUnknown() { return }
+	` + validate + "\n}\n")
 	}
 	files := map[string]string{
 		"go.mod": "module example.com/provider\nrequire example.com/sdk v1.0.0\n",
 		"fwtypes/types.go": "package fwtypes\n" +
-			typ("Enum", `valid := append(v.Value().Values(), ""); check(valid)`) + typ("Strict", "check(v.Value().Values())") + typ("Open", "check(v)"),
+			typ("Enum", loop) +
+			typ("Strict", `if !`+contains+` { `+reject+` }`) +
+			typ("Positive", `values := v.ValueEnum().Values(); if slices.Contains(append(values, "auto"), v.ValueEnum()) { return }
+				resp.Diagnostics.Append(diag.NewAttributeErrorDiagnostic(req.Path, "Invalid value", ""))`) +
+			typ("Open", `_ = v.ValueEnum().Values()`) +
+			typ("Ignored", `_ = `+contains+`; `+reject) +
+			typ("Warning", strings.Replace(loop, "AddAttributeError", "AddAttributeWarning", 1)) +
+			typ("AppendWarning", `if !`+contains+` { resp.Diagnostics.Append(diag.NewAttributeWarningDiagnostic(req.Path, "Invalid value", "")) }`) +
+			typ("Backwards", `if `+contains+` { `+reject+` }`) +
+			typ("FallsThrough", strings.Replace(loop, "{ return }", "{ break }", 1)) +
+			typ("WrongValue", strings.Replace(loop, "v.ValueString()", `"ON"`, 1)) +
+			typ("WrongList", `_ = v.ValueEnum().Values(); if !slices.Contains([]string{"yes", "no"}, v.ValueString()) { `+reject+` }`) +
+			typ("Conditional", `if v.ValueString() == "other" { return }; `+loop),
 		"enum/enum.go": "package enum\nimport \"" + frameworkHelpers + "stringvalidator\"\n" + `
 func Values[T any]() []string { return nil }
 func Check[T any]() validator.String { return stringvalidator.OneOf(Values[T]()...) }
@@ -112,18 +143,20 @@ func TestFrameworkBlocks(t *testing.T) {
 	blocks := []struct {
 		text     string
 		min, max int64
+		optional bool
 	}{
-		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtMost(1)}"), 1, 1},
-		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(3), listvalidator.SizeAtMost(2)}"), 0, 2},
-		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4)}"), 0, 4}, // None at all is fine.
-		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4), listvalidator.IsRequired()}"), 2, 4},
-		{block("Set", "Validators: []validator.Set{setvalidator.IsRequired(), setvalidator.SizeAtLeast(3)}"), 3, 0},
-		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(1)}"), 0, 0},
-		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(unknown)}"), 0, 0},
-		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtLeast(3), listvalidator.SizeAtMost(2)}"), 0, 0},
-		{block("List", "Validators: []validator.List{listvalidator.UniqueValues()}"), 0, 0},
-		{block("Single", "Validators: []validator.List{listvalidator.IsRequired()}"), 0, 0},
-		{"schema.ListAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0},
+		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtMost(1)}"), 1, 1, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(3), listvalidator.SizeAtMost(2)}"), 0, 2, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4)}"), 2, 4, true},
+		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4), listvalidator.IsRequired()}"), 2, 4, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(2)}"), 2, 0, true},
+		{block("Set", "Validators: []validator.Set{setvalidator.IsRequired(), setvalidator.SizeAtLeast(3)}"), 3, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(1)}"), 0, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(unknown)}"), 0, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtLeast(3), listvalidator.SizeAtMost(2)}"), 0, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.UniqueValues()}"), 0, 0, false},
+		{block("Single", "Validators: []validator.List{listvalidator.IsRequired()}"), 0, 0, false},
+		{"schema.ListAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0, false},
 	}
 	// The attributes alone are less than half of the names.
 	body := "func now() { _ = schema.Schema{Attributes: map[string]schema.Attribute{\"name\": schema.StringAttribute{Required: true}}, Blocks: map[string]schema.Block{\n"
@@ -147,7 +180,7 @@ func TestFrameworkBlocks(t *testing.T) {
 	for i, b := range blocks {
 		var want []Limit
 		if b.min != 0 || b.max != 0 {
-			want = []Limit{{Kind: "block_count", Min: b.min, Max: b.max}}
+			want = []Limit{{Kind: "block_count", Min: b.min, Max: b.max, Optional: b.optional}}
 		}
 		if limits := got["x_thing"].Limits[names[i+1]]; !reflect.DeepEqual(limits, want) {
 			t.Errorf("%s: got %+v, want %+v", b.text, limits, want)

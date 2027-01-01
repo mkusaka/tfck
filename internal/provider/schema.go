@@ -100,6 +100,7 @@ type field struct {
 	mode                                                                    string
 	nested                                                                  *block
 	min, max                                                                uint64
+	allowZero                                                               bool // A source validator applies the minimum only to nonempty blocks.
 	documented                                                              *Constraint
 	limits                                                                  []Constraint // From the source of the provider.
 	dynamic                                                                 bool         // Some part has no fixed type.
@@ -823,11 +824,14 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 		lower, upper, over = blockCounts(lower, upper, group.AdditionalMin, group.AdditionalMax, f.mode == "set" || f.mode == "map")
 		unbounded = unbounded || over
 	}
+	if f.allowZero && lower == 0 {
+		minItems = 0
+	}
 	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, unbounded); {
 	case fail:
 		show := !group.UnknownCount && lower == upper && len(outerMarks) == 0 && !f.nested.sensitive && !suppliedMarks(nil, NestedBlocks{path: group})
 		f.badCount(path, int(lower), show, ds)
-	case deferCheck:
+	case deferCheck && !f.allowZero:
 		ds.deferCheck(path)
 	}
 	if !build {
@@ -997,7 +1001,7 @@ func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 			if v.Type().IsPrimitiveType() {
 				return mismatch(path, f.ty, original, ds)
 			}
-			if f.min > 0 || f.max > 0 {
+			if !f.allowZero && (f.min > 0 || f.max > 0) {
 				ds.deferCheck(path)
 			}
 			return cty.UnknownVal(f.ty).WithSameMarks(v)
@@ -1061,8 +1065,10 @@ func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 	if f.min > 0 || f.max > 0 {
 		raw, _ := result.Unmark()
 		if !raw.Length().IsKnown() {
-			ds.deferCheck(path)
-		} else if count := uint64(raw.LengthInt()); count < f.min || (f.max != 0 && count > f.max) {
+			if !f.allowZero {
+				ds.deferCheck(path)
+			}
+		} else if count := uint64(raw.LengthInt()); (count < f.min && (count != 0 || !f.allowZero)) || (f.max != 0 && count > f.max) {
 			f.badCount(path, int(count), !original.ContainsMarked(), ds)
 		}
 	}
@@ -1079,6 +1085,9 @@ func (f field) badCount(path string, count int, show bool, ds *diagnostics) {
 		}
 	case f.max > 0:
 		expected = fmt.Sprintf("between %d and %d blocks", f.min, f.max)
+	}
+	if f.allowZero {
+		expected = "no blocks or " + expected
 	}
 	d := Details{Expected: expected}
 	if show {

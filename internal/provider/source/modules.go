@@ -304,25 +304,192 @@ func (s *reader) enumType(sc scope, e ast.Expr) []string {
 	if validate == nil || validate.Body == nil {
 		return nil
 	}
-	listed, empty := false, false
-	ast.Inspect(validate.Body, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CallExpr:
-			sel, ok := x.Fun.(*ast.SelectorExpr)
-			listed = listed || ok && sel.Sel.Name == "Values" && len(x.Args) == 0
-		case *ast.BasicLit:
-			empty = empty || x.Value == `""`
-		}
-		return true
-	})
 	values := s.valuesOf(sc, typ)
-	if !listed || len(values) == 0 {
+	if len(values) == 0 {
 		return nil
 	}
-	if empty { // It is an exception of some kind.
-		values = append(slices.Clone(values), "")
+	return checkedEnumValues(validate, values)
+}
+
+// checkedEnumValues matches an acceptance check followed by rejection, or a
+// rejection guarded by a negative membership test.
+// shortcut: only straight-line bindings and a top-level check, until more provider patterns need support.
+func checkedEnumValues(d *ast.FuncDecl, values []string) []string {
+	params := d.Type.Params.List
+	if len(d.Recv.List[0].Names) != 1 || len(params) != 3 || len(params[2].Names) != 1 {
+		return nil
 	}
-	return values
+	receiver, response := d.Recv.List[0].Names[0].Name, params[2].Names[0].Name
+	type binding struct {
+		value bool
+		list  []string
+	}
+	locals := map[string]binding{}
+	isValue := func(e ast.Expr) bool {
+		e = enumOperand(e)
+		if id, ok := e.(*ast.Ident); ok {
+			return locals[id.Name].value
+		}
+		base, name, args := enumCall(e)
+		return (name == "ValueString" || name == "ValueEnum" || name == "Value") && len(args) == 0 && enumIdent(base) == receiver
+	}
+	var listOf func(ast.Expr) []string
+	listOf = func(e ast.Expr) []string {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			return locals[id.Name].list
+		}
+		base, name, args := enumCall(e)
+		if name == "Values" && len(args) == 0 && base != nil {
+			return values
+		}
+		if name != "append" && name != "Append" && name != "AppendUnique" || len(args) < 2 {
+			return nil
+		}
+		list := listOf(args[0])
+		if list == nil {
+			return nil
+		}
+		list = slices.Clone(list)
+		for _, arg := range args[1:] {
+			lit, ok := ast.Unparen(arg).(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return nil
+			}
+			text, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return nil
+			}
+			list = append(list, text)
+		}
+		return list
+	}
+	body := d.Body.List
+	for i, stmt := range body {
+		switch x := stmt.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) != 1 || len(x.Rhs) != 1 || x.Tok != token.DEFINE && x.Tok != token.ASSIGN {
+				return nil
+			}
+			id := enumIdent(x.Lhs[0])
+			if id == "" || id == receiver || id == response {
+				return nil
+			}
+			if id != "_" {
+				locals[id] = binding{isValue(x.Rhs[0]), listOf(x.Rhs[0])}
+			}
+			continue
+		case *ast.RangeStmt:
+			item, key := enumIdent(x.Value), enumIdent(x.Key)
+			if item == "" || item == "_" || item == receiver || key == receiver || len(x.Body.List) != 1 {
+				return nil
+			}
+			match, ok := x.Body.List[0].(*ast.IfStmt)
+			if !ok || match.Init != nil || match.Else != nil || !enumReturns(match.Body) {
+				return nil
+			}
+			eq, ok := ast.Unparen(match.Cond).(*ast.BinaryExpr)
+			if !ok || eq.Op != token.EQL {
+				return nil
+			}
+			a, b := eq.X, eq.Y
+			if enumIdent(enumOperand(b)) == item {
+				a, b = b, a
+			}
+			other := enumIdent(enumOperand(b))
+			if enumIdent(enumOperand(a)) == item && other != item && other != key && isValue(b) && enumError(body[i+1:], response) {
+				return listOf(x.X)
+			}
+		case *ast.IfStmt:
+			if x.Init != nil || x.Else != nil {
+				return nil
+			}
+			if enumReturns(x.Body) && enumGuard(x.Cond, receiver) {
+				continue
+			}
+			cond, negated := ast.Unparen(x.Cond), false
+			if not, ok := cond.(*ast.UnaryExpr); ok && not.Op == token.NOT {
+				cond, negated = not.X, true
+			}
+			_, name, args := enumCall(cond)
+			if name != "Contains" || len(args) != 2 {
+				return nil
+			}
+			list, value := args[0], args[1]
+			if isValue(list) {
+				list, value = value, list
+			}
+			if isValue(value) && (negated && enumError(x.Body.List, response) || !negated && enumReturns(x.Body) && enumError(body[i+1:], response)) {
+				return listOf(list)
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+func enumCall(e ast.Expr) (base ast.Expr, name string, args []ast.Expr) {
+	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		fun, _ := typeArgument(ast.Unparen(call.Fun))
+		if sel, ok := fun.(*ast.SelectorExpr); ok {
+			return ast.Unparen(sel.X), sel.Sel.Name, call.Args
+		}
+		return nil, enumIdent(fun), call.Args
+	}
+	return nil, "", nil
+}
+
+func enumIdent(e ast.Expr) string {
+	if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+func enumOperand(e ast.Expr) ast.Expr {
+	if base, name, args := enumCall(e); base == nil && name == "string" && len(args) == 1 {
+		return ast.Unparen(args[0])
+	}
+	return ast.Unparen(e)
+}
+
+func enumReturns(body *ast.BlockStmt) bool {
+	if len(body.List) != 1 {
+		return false
+	}
+	_, ok := body.List[0].(*ast.ReturnStmt)
+	return ok
+}
+
+func enumGuard(e ast.Expr, receiver string) bool {
+	if b, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && b.Op == token.LOR {
+		return enumGuard(b.X, receiver) && enumGuard(b.Y, receiver)
+	}
+	base, name, args := enumCall(e)
+	return (name == "IsNull" || name == "IsUnknown") && len(args) == 0 && enumIdent(base) == receiver
+}
+
+func enumError(body []ast.Stmt, response string) bool {
+	for _, stmt := range body {
+		switch x := stmt.(type) {
+		case *ast.AssignStmt, *ast.DeclStmt:
+			continue
+		case *ast.ExprStmt:
+			base, name, args := enumCall(x.X)
+			diags, ok := base.(*ast.SelectorExpr)
+			if !ok || diags.Sel.Name != "Diagnostics" || enumIdent(diags.X) != response {
+				continue
+			}
+			if strings.HasPrefix(name, "Add") && !strings.Contains(name, "Warning") || name == "Append" && slices.ContainsFunc(args, func(arg ast.Expr) bool {
+				_, constructor, _ := enumCall(arg)
+				return !strings.Contains(constructor, "Warning")
+			}) {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // returnedType names X in a function whose body is return X[T]{}.
