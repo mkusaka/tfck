@@ -30,7 +30,7 @@ import (
 const (
 	maxSchemaArchive = 32 << 20
 	maxArchiveIndex  = 2 << 20
-	maxCachedBlock   = 2 << 20
+	maxCachedBlock   = 16 << 20 // datadog_dashboard alone has several megabytes.
 	maxCachedTypes   = 16_000
 	maxCacheIdentity = 4 << 10
 )

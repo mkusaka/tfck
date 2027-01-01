@@ -342,14 +342,36 @@ func printReport(out io.Writer, format string, r jsonReport) error {
 	if _, err := io.WriteString(out, head.String()); err != nil {
 		return err
 	}
+	type reason struct{ code, message string }
+	deferred := map[reason]int{}
 	for _, d := range r.Diagnostics {
-		if _, err := fmt.Fprintf(out, "%s:%d:%d %s [%s] %s\n", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message); err != nil {
-			return err
+		if d.Severity == "deferred" {
+			deferred[reason{d.Code, d.Message}]++
 		}
-		for _, extra := range detailLines(d) {
-			if _, err := fmt.Fprintln(out, " ", extra); err != nil {
-				return err
+	}
+	printed := map[string]bool{} // Instances of a module share their findings.
+	for _, d := range r.Diagnostics {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s:%d:%d %s [%s] %s", d.Range.File, d.Range.Line, d.Range.Column, d.Severity, d.Code, d.Message)
+		if why := (reason{d.Code, d.Message}); d.Severity == "deferred" && !r.full {
+			n := deferred[why]
+			if n == 0 {
+				continue
 			}
+			if deferred[why] = 0; n > 1 {
+				fmt.Fprintf(&b, " (and %d more, see --level info)", n-1)
+			}
+		}
+		b.WriteByte('\n')
+		for _, extra := range detailLines(d) {
+			fmt.Fprintln(&b, " ", extra)
+		}
+		if printed[b.String()] {
+			continue
+		}
+		printed[b.String()] = true
+		if _, err := fmt.Fprint(out, b.String()); err != nil {
+			return err
 		}
 	}
 	_, err := fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))

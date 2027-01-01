@@ -266,6 +266,24 @@ func attributeDetails(t cty.Type, key string) provider.Details {
 	return d
 }
 
+// dependsOnCaller reports whether another call of this module can pass null or
+// an empty value here. What holds for one call says little about the module.
+func (w *fallbackWalker) dependsOnCaller(e hcl.Expression, depth int) bool {
+	if w.parent == nil {
+		return false
+	}
+	return slices.ContainsFunc(e.Variables(), func(tr hcl.Traversal) bool {
+		d := w.items[referenceKey(tr)]
+		switch {
+		case d == nil:
+			return false
+		case tr.RootName() == "var":
+			return !d.nonNull || d.val == cty.NilVal || d.val.Type() == cty.String
+		}
+		return tr.RootName() == "local" && (depth > 24 || w.dependsOnCaller(d.expr, depth+1))
+	})
+}
+
 func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
 	args := x.Args
 	if x.ExpandFinal || len(args) == 0 {
@@ -317,7 +335,7 @@ func (w *fallbackWalker) checkCall(x *hclsyntax.FunctionCallExpr) {
 			w.add("TFCK_COALESCE", "warning", "coalesce skips null and empty strings. These arguments cannot supply a fallback", args[1].Range(), args[0].Range())
 			return
 		}
-		if !first.Safe || !first.NonNull || !first.Type.IsPrimitiveType() || first.Type == cty.String && !first.NonEmpty {
+		if w.dependsOnCaller(args[0], 0) || !first.Safe || !first.NonNull || !first.Type.IsPrimitiveType() || first.Type == cty.String && !first.NonEmpty {
 			return
 		}
 		// Even an unselected argument can affect the unified return type or fail.

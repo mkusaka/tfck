@@ -59,7 +59,7 @@ func advice(code, level string) bool {
 	case "TFCK_DUPLICATE_KEY", "TFCK_EXTRA":
 		return true
 	}
-	return level == "warning"
+	return level == "warning" || level == "info"
 }
 
 var githubSource = regexp.MustCompile(`^github\.com/([^/?]+)/([^/?]+?)(?:\.git)?(/[^?]*)?(\?.*)?$`)

@@ -49,6 +49,13 @@ type sourcePackage struct {
 	candidates []sourceSchema
 	// adjusts holds the types of files that assign Default or ForceNew.
 	adjusts map[string]map[string]bool
+	planned []plannedResult
+}
+
+// plannedResult is the name in a call diff.SetNew(name, value).
+type plannedResult struct {
+	file *sourceFile
+	name ast.Expr
 }
 
 type sourceFile struct {
@@ -87,6 +94,7 @@ type ArgumentFacts struct {
 	Replace  []string                `json:"replace,omitempty"`
 	Defaults map[string]string       `json:"defaults,omitempty"` // Every argument whose default is certain.
 	Limits   map[string][]Constraint `json:"limits,omitempty"`
+	Planned  []string                `json:"planned,omitempty"` // Results that the provider can set in the plan.
 }
 
 type sourceFact int
@@ -201,7 +209,7 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 	}
 	out := map[string]ArgumentFacts{}
 	for typ, names := range arguments {
-		if found := src.facts(typ, names); len(found.Replace)+len(found.Defaults)+len(found.Limits) > 0 {
+		if found := src.facts(typ, names); len(found.Replace)+len(found.Defaults)+len(found.Limits)+len(found.Planned) > 0 {
 			out[typ] = found
 		}
 	}
@@ -216,6 +224,11 @@ func (s *providerSource) declare(f *sourceFile) {
 	}
 	maps.Copy(p.mentions, f.mentions)
 	ast.Inspect(f.syntax, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) == 2 {
+			if x, ok := call.Fun.(*ast.SelectorExpr); ok && x.Sel.Name == "SetNew" {
+				p.planned = append(p.planned, plannedResult{f, call.Args[0]})
+			}
+		}
 		if a, ok := n.(*ast.AssignStmt); ok {
 			for _, left := range a.Lhs {
 				if x, ok := left.(*ast.SelectorExpr); ok && p.adjusts[x.Sel.Name] != nil {
@@ -572,6 +585,11 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 		if p.adjusts["ForceNew"][typ] {
 			out.Replace = nil
 		}
+		for _, r := range p.planned {
+			if name := s.name(r.file, r.name); name != "" && !data && r.file.mentions[typ] && !slices.Contains(out.Planned, name) {
+				out.Planned = append(out.Planned, name)
+			}
+		}
 		for name, types := range p.adjusts {
 			if types[typ] && name != "Default" && name != "ForceNew" {
 				out.Limits = nil
@@ -582,6 +600,7 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 		out.Replace, out.Defaults = nil, nil // Nothing is planned for it.
 	}
 	slices.Sort(out.Replace)
+	slices.Sort(out.Planned)
 	return out
 }
 

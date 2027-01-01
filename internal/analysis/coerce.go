@@ -39,7 +39,15 @@ func (m *module) warnCoercion(e hcl.Expression, r hcl.Range, actual, expected ct
 		}
 	}
 	m.addDetails(provider.Details{Expected: expected.FriendlyName(), Actual: actual.FriendlyName()},
-		"TFCK_COERCE", "warning", "Implicit primitive conversion", r)
+		"TFCK_COERCE", m.styleSeverity(), "Implicit primitive conversion", r)
+}
+
+// styleSeverity is for code that works as written.
+func (m *module) styleSeverity() string {
+	if m.Strict {
+		return "warning"
+	}
+	return "info"
 }
 
 func (m *module) checkResourceCoercion(schema cty.Type, key string, e hcl.Expression, v cty.Value) {

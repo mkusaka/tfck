@@ -2,7 +2,6 @@ package provider
 
 import (
 	"github.com/zclconf/go-cty/cty"
-	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // ResultValue preserves configured fields and treats omitted computed fields as
@@ -17,7 +16,7 @@ func (r *Registry) ResultValue(resource, attribute string, v cty.Value) cty.Valu
 		return v
 	}
 	v = f.withoutWriteOnly(v)
-	if out, err := convert.Convert(v, f.ty); err == nil {
+	if out, err := convertValue(v, f.ty); err == nil {
 		return f.computedNulls(out)
 	}
 	raw, marks := v.UnmarkDeep()
@@ -25,7 +24,7 @@ func (r *Registry) ResultValue(resource, attribute string, v cty.Value) cty.Valu
 		return cty.UnknownVal(f.ty).WithMarks(marks)
 	}
 	sparse := f.sparseResult(raw)
-	if out, err := convert.Convert(sparse, f.ty); err == nil && (out.IsKnown() || !sparse.IsKnown()) {
+	if out, err := convertValue(sparse, f.ty); err == nil && (out.IsKnown() || !sparse.IsKnown()) {
 		sparse = out // A set with unknown elements would lose their known parts.
 	}
 	return f.computedNulls(sparse).WithMarks(marks)
@@ -86,7 +85,7 @@ func (f field) absent() cty.Value {
 
 func (f field) sparseResult(v cty.Value) cty.Value {
 	if f.nested == nil {
-		if out, err := convert.Convert(v, f.ty); err == nil {
+		if out, err := convertValue(v, f.ty); err == nil {
 			return out
 		}
 		return v

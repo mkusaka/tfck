@@ -137,7 +137,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			proven := m.report.Errors == before && proof.count(m, x.Expr, v)
 			warn, deferred := countExpansionDecision(dep, proven)
 			if warn {
-				m.applyKeys("Count may depend on an attribute computed at apply", x.Range)
+				m.applyKeys("Count may depend on an attribute computed at apply. If one plan creates that object as well, Terraform rejects it", x.Range)
 			}
 			if deferred {
 				m.add("TFCK_COUNT", "deferred", "Count depends on unknown inputs", x.Range)
@@ -251,7 +251,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		stringSet := t.IsSetType() && t.ElementType() == cty.String
 		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
 		if warn {
-			m.applyKeys("Instance keys may depend on an attribute computed at apply", x.Range)
+			m.applyKeys("Instance keys may depend on an attribute computed at apply. If one plan creates that object as well, Terraform rejects it", x.Range)
 		}
 		if deferred {
 			m.add("TFCK_KEYS", "deferred", "Instance keys depend on unknown inputs", x.Range)

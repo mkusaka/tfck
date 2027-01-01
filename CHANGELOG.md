@@ -43,6 +43,8 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check a module together with the roots that call it.
 - Find failures that an unknown input hides from `terraform validate`: `format` with too few values, invalid patterns in `replace`, validations that are no bool, optional attributes used where null fails, and settings that only some environments have.
 - Check instance keys, attributes and function calls in branches that Terraform does not evaluate, references of destroy-time provisioners, `self`, missing module directories, and variable files with syntax errors or misspelled names.
+- Diagnose configurations with large nested blocks, such as web ACLs, three to six times faster, and cache the schemas of providers with very large blocks.
+- Print each finding and each reason for a deferred check once. Show conversions and defaults that work as written only with `--level info`.
 - Check the arguments of `cloud` blocks, and references and calls in nested blocks of providers without a schema.
 - Check modules without a lockfile against the newest cached provider version that their constraints permit.
 - Find unused inputs, outputs and modules across a repository (`TFCK_UNUSED`), also inputs that are only passed on to modules that do not use them.

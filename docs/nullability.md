@@ -15,6 +15,8 @@ In symbolic mode, a missing root input remains unknown. A non-nullable type excl
 
 ## Review rules
 
+TFCK_DEFAULT_NON_NULL, TFCK_NULL_DEFAULT and TFCK_OVERRIDE_DEFAULT describe code that works as written. Only `--level info` shows them, and the strict profile makes them warnings.
+
 | Code | Interpretation |
 | --- | --- |
 | TFCK_DEFAULT_NON_NULL | Both omission and explicit null select the declared default. Keep it when callers may omit the input. Remove it only if the API should require callers to supply a value. |

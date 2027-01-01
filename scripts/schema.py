@@ -51,6 +51,9 @@ def validate(binary, folder):
     def compare(*args):
         trace = read("debug", *args)
         report = read("", *args)
+        # A check leaves out code that works as written.
+        kept = [d for d in trace["report"]["diagnostics"] or [] if d["severity"] != "info"]
+        trace["report"]["diagnostics"] = kept
         # IDs depend on the place of the root in its repository.
         for found in (report, trace["report"]):
             for item in found["diagnostics"] or []:

@@ -64,6 +64,7 @@ resource "sample" "reverse" {
 		if strict {
 			want = map[int]string{6: "string/number", 7: "string/number", 8: "string/bool", 9: "number/string", 23: "string/number", 26: "number/string", 27: "number/string", 31: "number/string", 35: "bool/string"}
 		}
+		severity := map[bool]string{false: "info", true: "warning"}[strict]
 		r := check(t, opt)
 		if r.Errors != 0 {
 			t.Fatalf("unexpected errors: %+v", r.Diagnostics)
@@ -72,7 +73,7 @@ resource "sample" "reverse" {
 			if d.Code != "TFCK_COERCE" {
 				continue
 			}
-			if d.Range.File != "main.tf" || d.Severity != "warning" || d.Actual+"/"+d.Expected != want[d.Range.Line] {
+			if d.Range.File != "main.tf" || d.Severity != severity || d.Actual+"/"+d.Expected != want[d.Range.Line] {
 				t.Errorf("unexpected conversion: %+v", d)
 			}
 			delete(want, d.Range.Line)
