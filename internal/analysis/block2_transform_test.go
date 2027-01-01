@@ -31,7 +31,7 @@ func FuzzResourceReferenceRewrite(f *testing.F) {
 			t.Fatal(ds)
 		}
 		body := f.Body.(*hclsyntax.Body)
-		shortenResourceReferences(body)
+		simplifySyntax(body)
 		for name, want := range map[string]string{"a": ref, "b": "resource." + ref, "c": ref} {
 			e := body.Attributes[name].Expr
 			if loop, ok := e.(*hclsyntax.ForExpr); ok {
@@ -66,7 +66,7 @@ func FuzzResourceReferenceRewrite(f *testing.F) {
 			return ends
 		}
 		before := references()
-		shortenResourceReferences(body)
+		simplifySyntax(body)
 		if !slices.Equal(before, references()) {
 			t.Fatal("shortening changed the final step of a traversal")
 		}

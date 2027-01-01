@@ -116,6 +116,9 @@ func Display(v cty.Value) string {
 		}
 		return strconv.Quote(s)
 	case cty.Number:
+		if v.AsBigFloat().Sign() == 0 {
+			return "0" // Not -0.
+		}
 		return v.AsBigFloat().Text('g', -1)
 	case cty.Bool:
 		return strconv.FormatBool(v.True())

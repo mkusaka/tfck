@@ -53,7 +53,7 @@ c = resource.x_y["b"]
 		t.Fatal(ds)
 	}
 	body := f.Body.(*hclsyntax.Body)
-	shortenResourceReferences(body)
+	simplifySyntax(body)
 	short := 0
 	_ = hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
 		if x, ok := n.(*hclsyntax.ScopeTraversalExpr); ok && x.Traversal.RootName() != "resource" {

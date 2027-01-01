@@ -44,7 +44,7 @@ func testFileName(name string) bool {
 func (m *module) ownFiles(visit func(dir string, depth int, entry os.DirEntry)) {
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
-		entries, err := m.Disk.ReadDir(filepath.Join(m.rootDir, dir))
+		entries, err := m.readDir(dir)
 		if err != nil || depth > 0 && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) }) {
 			return
 		}
@@ -65,10 +65,10 @@ func (m *module) ownFiles(visit func(dir string, depth int, entry os.DirEntry)) 
 // configuration of its own. Its files then test the parent module.
 func (m *module) testAssumptions(automatic map[string]input) []assumption {
 	configured := func(dir string) bool {
-		entries, _ := m.Disk.ReadDir(dir)
+		entries, _ := m.readDir(dir)
 		return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) })
 	}
-	if filepath.Base(m.rootDir) == "tests" && configured(filepath.Dir(m.rootDir)) {
+	if filepath.Base(m.rootDir) == "tests" && configured("..") {
 		return nil
 	}
 	var out []assumption
@@ -86,8 +86,8 @@ func (m *module) testAssumptions(automatic map[string]input) []assumption {
 		}
 	}
 	m.ownFiles(visit)
-	if configured(filepath.Join(m.rootDir, "tests")) {
-		entries, _ := m.Disk.ReadDir(filepath.Join(m.rootDir, "tests"))
+	if configured("tests") {
+		entries, _ := m.readDir("tests")
 		for _, entry := range entries {
 			visit("tests", 1, entry)
 		}
