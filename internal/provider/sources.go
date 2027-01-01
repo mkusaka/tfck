@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mkusaka/tfck/internal/provider/source"
 	"io"
 	"net/http"
 	"os"
@@ -26,7 +27,7 @@ const (
 type replacementFile struct {
 	Address, Version string
 	Format           int
-	Types            map[string]ArgumentFacts
+	Types            map[string]source.Facts
 	// Partial marks missing lists of values, which a later run can add.
 	Partial bool
 }
@@ -42,7 +43,7 @@ func replacementPath(address, version string) string {
 // Roots of one repository share providers, so a run decodes each file once.
 var decodedReplacements sync.Map
 
-func readReplacements(address, version string) (types map[string]ArgumentFacts, partial bool) {
+func readReplacements(address, version string) (types map[string]source.Facts, partial bool) {
 	path := replacementPath(address, version)
 	info, err := os.Stat(path)
 	if err != nil {
@@ -73,14 +74,14 @@ func readReplacements(address, version string) (types map[string]ArgumentFacts, 
 
 // SourceFacts holds what the sources of the locked providers say.
 type SourceFacts struct {
-	Versions map[string]string        // Locked versions by source address.
-	Types    map[string]ArgumentFacts // By ResourceKey.
+	Versions map[string]string       // Locked versions by source address.
+	Types    map[string]source.Facts // By ResourceKey.
 }
 
 // LockedSourceFacts returns facts about the providers that the lockfile of a
 // root selects, if their source was read earlier.
 func LockedSourceFacts(ctx context.Context, root string) SourceFacts {
-	out := SourceFacts{map[string]string{}, map[string]ArgumentFacts{}}
+	out := SourceFacts{map[string]string{}, map[string]source.Facts{}}
 	locked, _, err := readLockedProviders(ctx, root)
 	if err != nil {
 		return out
@@ -144,7 +145,7 @@ func ReadProviderSources(ctx context.Context, root, base string, log io.Writer) 
 	return nil
 }
 
-func writeReplacements(p lockedProvider, types map[string]ArgumentFacts, partial bool) error {
+func writeReplacements(p lockedProvider, types map[string]source.Facts, partial bool) error {
 	path := replacementPath(p.address, p.version)
 	data, err := json.Marshal(replacementFile{p.address, p.version, replacementFormat, types, partial})
 	if err != nil || path == "" || os.MkdirAll(filepath.Dir(path), 0700) != nil {
@@ -168,7 +169,7 @@ var (
 	sourceTag        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 )
 
-func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (map[string]ArgumentFacts, bool, error) {
+func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (map[string]source.Facts, bool, error) {
 	path, public := strings.CutPrefix(p.address, publicRegistry+"/")
 	if !public {
 		return nil, false, errors.New("only providers of the public registry are supported")
@@ -212,7 +213,7 @@ func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (
 		return nil, false, err
 	}
 	defer archive.Close()
-	return sourceArguments(ctx, archive, arguments, proxyPackage)
+	return source.Read(ctx, archive, arguments, source.ProxyPackage)
 }
 
 func download(ctx context.Context, url string) (io.ReadCloser, error) {

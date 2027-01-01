@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../internal/provider"
 # Upstream commit baa53cc, published by viperproject/gobra Actions run 50107929674.
 image=ghcr.io/viperproject/gobra@sha256:75b509bddc95d31953335de568f3cb91e9d66f361835595b4890197518c2eb92
 scratch=$(mktemp -d)

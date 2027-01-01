@@ -6,7 +6,7 @@ import (
 )
 
 // The selected code stands between < and >.
-func TestRemoval(t *testing.T) {
+func TestRemovalTakesOwnLines(t *testing.T) {
 	for _, tc := range []struct{ name, source, want string }{
 		{"whole line", "a = 1\n<b = 2>\nc = 3\n", "a = 1\nc = 3\n"},
 		{"indentation", "x {\n \t<b = 2> \t\r\n  c = 3\n}\n", "x {\n  c = 3\n}\n"},

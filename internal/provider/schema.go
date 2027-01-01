@@ -22,6 +22,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/mkusaka/tfck/internal/marks"
+	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
@@ -33,11 +34,11 @@ type Registry struct {
 	plain      map[string][]map[string]*block
 	bindings   map[string]string
 	attached   map[string]bool
-	provenance map[string]source
+	provenance map[string]origin
 	blocked    map[string]string
 	rules      map[string]map[string][]Constraint
 	clients    []*connection
-	source     map[string]ArgumentFacts
+	source     map[string]source.Facts
 	sourced    *sync.Map // Blocks with limits from source, by resource key.
 
 	sourceVersions map[string]string // Locked providers whose source was read.

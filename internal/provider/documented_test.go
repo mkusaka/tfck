@@ -5,6 +5,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -60,7 +61,7 @@ func TestDocumentedPermits(t *testing.T) {
 	fold := Constraint{Kind: "enum", Values: []string{"Ab", "c"}, IgnoreCase: true}
 	between := Constraint{Kind: "integer_range", Min: 2, Max: 4}
 	length := Constraint{Kind: "length_range", Min: 2, Max: 3}
-	re := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"a": {AttributeType: cty.String, Optional: true}}}).limited("", map[string][]Constraint{"a": {{Kind: "regex", Pattern: "^a"}}}).fields["a"].limits[0]
+	re := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"a": {AttributeType: cty.String, Optional: true}}}).limited("", map[string][]source.Limit{"a": {{Kind: "regex", Pattern: "^a"}}}).fields["a"].limits[0]
 	for _, tc := range []struct {
 		c    Constraint
 		v    cty.Value

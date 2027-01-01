@@ -261,361 +261,410 @@ func ServeWithProviders(parent context.Context, in io.Reader, out io.Writer, ana
 	return serve(parent, in, out, false, analyze, start, arguments)
 }
 
+// server is one editor session. The goroutine that reads messages owns the
+// workspaces. Analyses and answers run in the background on copies.
+type server struct {
+	*stream
+	ctx  context.Context // Ends with the session.
+	stop context.CancelFunc
+
+	analyze, validate Analyzer
+	arguments         Completer
+	closeProviders    func()
+
+	workspaces projects
+	folders    map[string]bool
+	stopped    bool // After a shutdown request.
+
+	// What the client supports.
+	dynamicWatch, relatedInformation, documentChanges bool
+
+	work     sync.WaitGroup
+	analysis sync.Mutex // One analysis at a time.
+	mu       sync.Mutex // Guards active.
+	active   map[string]context.CancelFunc
+}
+
 func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool, analyze Analyzer, start ProviderSession, arguments Completer) error {
 	if input, ok := in.(io.Closer); ok {
 		stop := context.AfterFunc(transport, func() { _ = input.Close() })
 		defer stop()
 	}
-	parent, finish := context.WithCancel(transport)
-	s := &stream{w: out, publications: map[string]diagnosticPublication{}}
-	var validate Analyzer
-	closeProviders := func() {}
+	s := &server{stream: &stream{w: out, publications: map[string]diagnosticPublication{}}, analyze: analyze, arguments: arguments,
+		closeProviders: func() {}, workspaces: projects{}, folders: map[string]bool{}, active: map[string]context.CancelFunc{}}
+	s.ctx, s.stop = context.WithCancel(transport)
 	if start != nil {
 		var cleanup func()
-		validate, cleanup = start(parent, func(msg string) {
-			s.sendContext(parent, object{"method": "window/logMessage", "params": object{"type": 2, "message": msg}})
+		s.validate, cleanup = start(s.ctx, func(msg string) {
+			s.sendContext(s.ctx, object{"method": "window/logMessage", "params": object{"type": 2, "message": msg}})
 		})
-		closeProviders = sync.OnceFunc(cleanup)
+		s.closeProviders = sync.OnceFunc(cleanup)
 	}
-	defer closeProviders()
+	defer s.closeProviders()
+	defer s.work.Wait()
+	defer s.stop()
 	r := bufio.NewReader(in)
-	var wg sync.WaitGroup
-	var mu, analysis sync.Mutex
-	active := map[string]context.CancelFunc{}
-	workspaces := projects{}
-	shutdown := false
-	dynamicWatch := false
-	relatedInformation := false
-	documentChanges := false
-	folders := map[string]bool{}
-	schedule := func(w *workspace, root string, edit bool) {
-		if w.cancel != nil {
-			w.cancel()
-		}
-		w.commit()
-		ctx, cancel := context.WithCancel(parent)
-		w.cancel = cancel
-		related := relatedInformation
-		revision := workspaces.overlay(root)
-		revision.folders = slices.Sorted(maps.Keys(folders))
-		var providerAt time.Time
-		if edit && validate != nil {
-			providerAt = time.Now().Add(providerEditIdle)
-		}
-		wg.Go(func() {
-			// Let interactive requests run before a full analysis. A short burst
-			// of keystrokes produces diagnostics for only the last revision.
-			if edit {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(15 * time.Millisecond):
-				}
-			}
-			analysis.Lock()
-			if ctx.Err() != nil {
-				analysis.Unlock()
-				return
-			}
-			files := revision.files()
-			var ds []Diagnostic
-			if analyze != nil {
-				ds = analyze(ctx, root, files)
-			}
-			static := revision.diagnosticSets(ctx, root, ds, related)
-			s.publish(ctx, root, static, false)
-			analysis.Unlock()
-			if validate == nil || ctx.Err() != nil {
-				return
-			}
-			if wait := time.Until(providerAt); wait > 0 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(wait):
-				}
-			}
-			if ds := validate(ctx, root, files); ds != nil {
-				static = revision.diagnosticSets(ctx, root, ds, related)
-			}
-			s.publish(ctx, root, static, true)
-		})
-	}
-	// respond answers a request in the background until it is canceled.
-	respond := func(id json.RawMessage, ctx context.Context, stop context.CancelFunc, answer func() (any, int)) {
-		mu.Lock()
-		if active[string(id)] != nil {
-			mu.Unlock()
-			stop()
-			s.fail(id, -32600, "Duplicate request ID")
-			return
-		}
-		active[string(id)] = stop
-		mu.Unlock()
-		wg.Go(func() {
-			defer func() { mu.Lock(); delete(active, string(id)); mu.Unlock(); stop() }()
-			result, code := answer()
-			if ctx.Err() != nil {
-				s.fail(id, -32800, "Request cancelled")
-				return
-			}
-			if code != 0 {
-				s.fail(id, code, "Unsupported request or invalid parameters")
-				return
-			}
-			s.send(object{"id": id, "result": result})
-		})
-	}
-	defer wg.Wait()
-	defer finish()
 	for {
-		frame, e := nextFrame(transport, r)
-		if parent.Err() != nil {
-			return parent.Err()
+		frame, err := nextFrame(transport, r)
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
 		}
-		if e == io.EOF {
+		if err == io.EOF {
 			if !drainEOF {
-				finish()
+				s.stop()
 			}
 			break
 		}
-		if e != nil {
-			return e
+		if err != nil {
+			return err
 		}
 		var msg message
 		if json.Unmarshal(frame, &msg) != nil {
 			s.fail(nil, -32700, "Invalid JSON")
 			continue
 		}
-		id := msg.ID
-		if shutdown && msg.Method != "exit" {
-			if id != nil {
-				s.fail(id, -32600, "Server shut down")
-			}
-			continue
+		if msg.Method == "exit" {
+			s.stop()
+			break
 		}
-		switch msg.Method {
-		case "exit":
-			finish()
-			wg.Wait()
-			return s.err
-		case "shutdown":
-			shutdown = true
-			// Cancel background diagnostics before waiting for earlier responses.
-			for _, w := range workspaces {
-				if w.cancel != nil {
-					w.cancel()
-				}
-			}
-			wg.Wait()
-			closeProviders()
-			s.send(object{"id": id, "result": nil})
-			continue
-		case "":
-			continue // client response to capability registration
-		case "initialized":
-			if dynamicWatch {
-				var watchers []object
-				for _, glob := range patterns {
-					watchers = append(watchers, object{"globPattern": glob, "kind": 7})
-				}
-				registration := object{"id": "tfck-watch", "method": "workspace/didChangeWatchedFiles", "registerOptions": object{"watchers": watchers}}
-				s.send(object{"id": "tfck-register", "method": "client/registerCapability", "params": object{"registrations": []object{registration}}})
-			}
-			continue
-		case "initialize":
-			var init struct {
-				RootURI          string
-				WorkspaceFolders []struct{ URI string }
-				Capabilities     struct {
-					TextDocument struct {
-						PublishDiagnostics struct{ RelatedInformation bool }
-					}
-					Workspace struct {
-						DidChangeWatchedFiles struct{ DynamicRegistration bool }
-						WorkspaceEdit         struct{ DocumentChanges bool }
-					}
-				}
-			}
-			if json.Unmarshal(msg.Params, &init) == nil {
-				for _, folder := range init.WorkspaceFolders {
-					if dir := localURIPath(folder.URI); dir != "" {
-						folders[dir] = true
-					}
-				}
-				if dir := localURIPath(init.RootURI); init.WorkspaceFolders == nil && dir != "" {
-					folders[dir] = true
-				}
-				dynamicWatch = init.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
-				relatedInformation = init.Capabilities.TextDocument.PublishDiagnostics.RelatedInformation
-				documentChanges = init.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
-			}
-			s.send(object{"id": id, "result": capabilities()})
-			continue
-		case "workspace/didChangeWorkspaceFolders":
-			var change struct {
-				Event struct{ Added, Removed []struct{ URI string } }
-			}
-			if json.Unmarshal(msg.Params, &change) == nil {
-				for _, folder := range change.Event.Removed {
-					delete(folders, localURIPath(folder.URI))
-				}
-				for _, folder := range change.Event.Added {
-					if dir := localURIPath(folder.URI); dir != "" {
-						folders[dir] = true
-					}
-				}
-				for dir, w := range workspaces {
-					schedule(w, dir, false)
-				}
-			}
-			continue
-		case "$/cancelRequest":
-			var p struct{ ID json.RawMessage }
-			if json.Unmarshal(msg.Params, &p) == nil {
-				mu.Lock()
-				if stop := active[string(p.ID)]; stop != nil {
-					stop()
-				}
-				mu.Unlock()
-			}
-			continue
-		}
+		s.handle(msg)
+	}
+	s.work.Wait()
+	return s.err
+}
 
+func (s *server) handle(msg message) {
+	if s.stopped {
+		if msg.ID != nil {
+			s.fail(msg.ID, -32600, "Server shut down")
+		}
+		return
+	}
+	switch msg.Method {
+	case "": // A client's response to a registration.
+	case "shutdown":
+		s.shutdown(msg.ID)
+	case "initialize", "initialized", "workspace/didChangeWorkspaceFolders", "$/cancelRequest":
+		s.session(msg)
+	default:
 		var p params
 		if json.Unmarshal(msg.Params, &p) != nil {
-			if id != nil {
-				s.fail(id, -32602, "Invalid parameters")
+			if msg.ID != nil {
+				s.fail(msg.ID, -32602, "Invalid parameters")
 			}
-			continue
+			return
 		}
 		switch msg.Method {
 		case "workspace/didChangeWatchedFiles", "workspace/didCreateFiles", "workspace/didDeleteFiles", "workspace/didRenameFiles":
-			dirs := workspaces.fileChanges(s, msg.Method, p)
-			affected := workspaces.affected(dirs)
-			if p.changesRules() {
-				affected = workspaces
+			s.filesChanged(msg.Method, p)
+		case "workspace/symbol", "workspace/willRenameFiles":
+			s.answerWorkspace(msg, p)
+		default:
+			s.document(msg, p)
+		}
+	}
+}
+
+func (s *server) shutdown(id json.RawMessage) {
+	s.stopped = true
+	// Cancel background diagnostics before waiting for earlier responses.
+	for _, w := range s.workspaces {
+		if w.cancel != nil {
+			w.cancel()
+		}
+	}
+	s.work.Wait()
+	s.closeProviders()
+	s.send(object{"id": id, "result": nil})
+}
+
+// session handles what concerns the client or its folders as a whole.
+func (s *server) session(msg message) {
+	id := msg.ID
+	switch msg.Method {
+	case "initialized":
+		if s.dynamicWatch {
+			var watchers []object
+			for _, glob := range patterns {
+				watchers = append(watchers, object{"globPattern": glob, "kind": 7})
 			}
-			for dir, w := range affected {
-				if _, changed := dirs[dir]; changed {
-					w.refresh(dir)
-				}
-				schedule(w, dir, false)
-			}
-			continue
+			registration := object{"id": "tfck-watch", "method": "workspace/didChangeWatchedFiles", "registerOptions": object{"watchers": watchers}}
+			s.send(object{"id": "tfck-register", "method": "client/registerCapability", "params": object{"registrations": []object{registration}}})
 		}
-		if msg.Method == "workspace/symbol" || msg.Method == "workspace/willRenameFiles" {
-			ctx, stop := context.WithCancel(parent)
-			view := workspaces.project(ctx, slices.Sorted(maps.Keys(folders)))
-			respond(id, ctx, stop, func() (any, int) {
-				if msg.Method == "workspace/symbol" {
-					return view.search(p.Query), 0
+	case "initialize":
+		var init struct {
+			RootURI          string
+			WorkspaceFolders []struct{ URI string }
+			Capabilities     struct {
+				TextDocument struct {
+					PublishDiagnostics struct{ RelatedInformation bool }
 				}
-				return view.renameFiles(p.Files), 0
-			})
-			continue
-		}
-		path := filePath(p.TextDocument.URI)
-		if path == "" {
-			if id != nil {
-				s.fail(id, -32601, "Unsupported method or document")
-			}
-			continue
-		}
-		root, name := filepath.Dir(path), filepath.Base(path)
-		w := workspaces[root]
-		if id == nil {
-			switch msg.Method {
-			case "textDocument/didOpen":
-				w = workspaces.get(root)
-				w.docs[name] = newDocument(p.TextDocument.Text)
-				w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
-				w.refresh(root)
-			case "textDocument/didChange":
-				if w == nil || w.open[name].uri == "" || p.TextDocument.Version <= w.open[name].version {
-					continue
-				}
-				edited, ok := w.docs[name].apply(p.ContentChanges)
-				if !ok {
-					continue
-				}
-				if w.cancel != nil {
-					w.cancel()
-				}
-				w.docs[name] = edited
-				w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
-			case "textDocument/didSave":
-				if w == nil {
-					continue
-				}
-				w.refresh(root)
-			case "textDocument/didClose":
-				if d, _ := workspaces.closeFile(s, path); d == nil {
-					continue
-				}
-				if workspaces[root] != nil {
-					w.refresh(root)
-				}
-			default:
-				continue
-			}
-			for dir, target := range workspaces.affected(map[string]bool{root: isConfig(name)}) {
-				schedule(target, dir, msg.Method == "textDocument/didChange")
-			}
-			continue
-		}
-		if w == nil || w.docs[name] == nil {
-			s.fail(id, -32602, "Document is not open")
-			continue
-		}
-		snap, names := w.snap, slices.Sorted(maps.Keys(w.docs))
-		open := maps.Clone(w.open)
-		doc, versioned := w.docs[name], documentChanges
-		var overlay func() map[string][]byte
-		if arguments != nil && msg.Method == "textDocument/completion" {
-			revision := workspaces.overlay(root)
-			overlay = revision.files
-		}
-		ctx, stop := context.WithCancel(parent)
-		view := workspaces.project(ctx, slices.Sorted(maps.Keys(folders)))
-		respond(id, ctx, stop, func() (any, int) {
-			switch msg.Method {
-			case "textDocument/codeAction":
-				return codeActions(ctx, name, doc, open[name], versioned, p), 0
-			case "textDocument/formatting":
-				return format(name, doc), 0
-			case "textDocument/signatureHelp":
-				return signature(doc, p), 0
-			case "textDocument/documentLink":
-				return view.links(root, name), 0
-			case "textDocument/definition", "textDocument/references", "textDocument/documentHighlight", "textDocument/rename", "textDocument/prepareRename":
-				return view.navigate(msg.Method, root, name, p)
-			case "textDocument/completion":
-				if items := view.completeOutput(root, name, p); items != nil {
-					return items, 0
-				}
-			case "textDocument/hover":
-				if found := view.hover(root, name, p); found != nil {
-					return found, 0
+				Workspace struct {
+					DidChangeWatchedFiles struct{ DynamicRegistration bool }
+					WorkspaceEdit         struct{ DocumentChanges bool }
 				}
 			}
-			items, whole := completeArgument(arguments, msg.Method, root, name, doc, p, overlay)
-			if whole {
+		}
+		if json.Unmarshal(msg.Params, &init) == nil {
+			for _, folder := range init.WorkspaceFolders {
+				if dir := localURIPath(folder.URI); dir != "" {
+					s.folders[dir] = true
+				}
+			}
+			if dir := localURIPath(init.RootURI); init.WorkspaceFolders == nil && dir != "" {
+				s.folders[dir] = true
+			}
+			s.dynamicWatch = init.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
+			s.relatedInformation = init.Capabilities.TextDocument.PublishDiagnostics.RelatedInformation
+			s.documentChanges = init.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
+		}
+		s.send(object{"id": id, "result": capabilities()})
+	case "workspace/didChangeWorkspaceFolders":
+		var change struct {
+			Event struct{ Added, Removed []struct{ URI string } }
+		}
+		if json.Unmarshal(msg.Params, &change) == nil {
+			for _, folder := range change.Event.Removed {
+				delete(s.folders, localURIPath(folder.URI))
+			}
+			for _, folder := range change.Event.Added {
+				if dir := localURIPath(folder.URI); dir != "" {
+					s.folders[dir] = true
+				}
+			}
+			for dir, w := range s.workspaces {
+				s.schedule(w, dir, false)
+			}
+		}
+	case "$/cancelRequest":
+		var p struct{ ID json.RawMessage }
+		if json.Unmarshal(msg.Params, &p) == nil {
+			s.mu.Lock()
+			if stop := s.active[string(p.ID)]; stop != nil {
+				stop()
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+// schedule analyzes a root in the background, after an edit with some delay.
+func (s *server) schedule(w *workspace, root string, edit bool) {
+	if w.cancel != nil {
+		w.cancel()
+	}
+	w.commit()
+	ctx, cancel := context.WithCancel(s.ctx)
+	w.cancel = cancel
+	related := s.relatedInformation
+	revision := s.workspaces.overlay(root)
+	revision.folders = slices.Sorted(maps.Keys(s.folders))
+	var providerAt time.Time
+	if edit && s.validate != nil {
+		providerAt = time.Now().Add(providerEditIdle)
+	}
+	s.work.Go(func() {
+		// Let interactive requests run before a full analysis. A short burst
+		// of keystrokes produces diagnostics for only the last revision.
+		if edit {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+		s.analysis.Lock()
+		if ctx.Err() != nil {
+			s.analysis.Unlock()
+			return
+		}
+		files := revision.files()
+		var ds []Diagnostic
+		if s.analyze != nil {
+			ds = s.analyze(ctx, root, files)
+		}
+		static := revision.diagnosticSets(ctx, root, ds, related)
+		s.publish(ctx, root, static, false)
+		s.analysis.Unlock()
+		if s.validate == nil || ctx.Err() != nil {
+			return
+		}
+		if wait := time.Until(providerAt); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+		if ds := s.validate(ctx, root, files); ds != nil {
+			static = revision.diagnosticSets(ctx, root, ds, related)
+		}
+		s.publish(ctx, root, static, true)
+	})
+}
+
+// respond answers a request in the background until it is canceled.
+func (s *server) respond(id json.RawMessage, ctx context.Context, stop context.CancelFunc, answer func() (any, int)) {
+	s.mu.Lock()
+	if s.active[string(id)] != nil {
+		s.mu.Unlock()
+		stop()
+		s.fail(id, -32600, "Duplicate request ID")
+		return
+	}
+	s.active[string(id)] = stop
+	s.mu.Unlock()
+	s.work.Go(func() {
+		defer func() { s.mu.Lock(); delete(s.active, string(id)); s.mu.Unlock(); stop() }()
+		result, code := answer()
+		if ctx.Err() != nil {
+			s.fail(id, -32800, "Request cancelled")
+			return
+		}
+		if code != 0 {
+			s.fail(id, code, "Unsupported request or invalid parameters")
+			return
+		}
+		s.send(object{"id": id, "result": result})
+	})
+}
+
+func (s *server) filesChanged(method string, p params) {
+	dirs := s.workspaces.fileChanges(s.stream, method, p)
+	affected := s.workspaces.affected(dirs)
+	if p.changesRules() {
+		affected = s.workspaces
+	}
+	for dir, w := range affected {
+		if _, changed := dirs[dir]; changed {
+			w.refresh(dir)
+		}
+		s.schedule(w, dir, false)
+	}
+}
+
+func (s *server) answerWorkspace(msg message, p params) {
+	id := msg.ID
+	ctx, stop := context.WithCancel(s.ctx)
+	view := s.workspaces.project(ctx, slices.Sorted(maps.Keys(s.folders)))
+	s.respond(id, ctx, stop, func() (any, int) {
+		if msg.Method == "workspace/symbol" {
+			return view.search(p.Query), 0
+		}
+		return view.renameFiles(p.Files), 0
+	})
+}
+
+func (s *server) document(msg message, p params) {
+	path := filePath(p.TextDocument.URI)
+	if path == "" {
+		if msg.ID != nil {
+			s.fail(msg.ID, -32601, "Unsupported method or document")
+		}
+		return
+	}
+	root, name := filepath.Dir(path), filepath.Base(path)
+	if msg.ID == nil {
+		s.documentChanged(msg.Method, path, p)
+		return
+	}
+	w := s.workspaces[root]
+	if w == nil || w.docs[name] == nil {
+		s.fail(msg.ID, -32602, "Document is not open")
+		return
+	}
+	s.answerDocument(msg, root, name, w, p)
+}
+
+func (s *server) documentChanged(method, path string, p params) {
+	root, name := filepath.Dir(path), filepath.Base(path)
+	w := s.workspaces[root]
+	switch method {
+	case "textDocument/didOpen":
+		w = s.workspaces.get(root)
+		w.docs[name] = newDocument(p.TextDocument.Text)
+		w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
+		w.refresh(root)
+	case "textDocument/didChange":
+		if w == nil || w.open[name].uri == "" || p.TextDocument.Version <= w.open[name].version {
+			return
+		}
+		edited, ok := w.docs[name].apply(p.ContentChanges)
+		if !ok {
+			return
+		}
+		if w.cancel != nil {
+			w.cancel()
+		}
+		w.docs[name] = edited
+		w.open[name] = buffer{p.TextDocument.URI, p.TextDocument.Version}
+	case "textDocument/didSave":
+		if w == nil {
+			return
+		}
+		w.refresh(root)
+	case "textDocument/didClose":
+		if d, _ := s.workspaces.closeFile(s.stream, path); d == nil {
+			return
+		}
+		if s.workspaces[root] != nil {
+			w.refresh(root)
+		}
+	default:
+		return
+	}
+	for dir, target := range s.workspaces.affected(map[string]bool{root: isConfig(name)}) {
+		s.schedule(target, dir, method == "textDocument/didChange")
+	}
+}
+
+func (s *server) answerDocument(msg message, root, name string, w *workspace, p params) {
+	id, arguments := msg.ID, s.arguments
+	snap, names := w.snap, slices.Sorted(maps.Keys(w.docs))
+	open := maps.Clone(w.open)
+	doc, versioned := w.docs[name], s.documentChanges
+	var overlay func() map[string][]byte
+	if arguments != nil && msg.Method == "textDocument/completion" {
+		revision := s.workspaces.overlay(root)
+		overlay = revision.files
+	}
+	ctx, stop := context.WithCancel(s.ctx)
+	view := s.workspaces.project(ctx, slices.Sorted(maps.Keys(s.folders)))
+	s.respond(id, ctx, stop, func() (any, int) {
+		switch msg.Method {
+		case "textDocument/codeAction":
+			return codeActions(ctx, name, doc, open[name], versioned, p), 0
+		case "textDocument/formatting":
+			return format(name, doc), 0
+		case "textDocument/signatureHelp":
+			return signature(doc, p), 0
+		case "textDocument/documentLink":
+			return view.links(root, name), 0
+		case "textDocument/definition", "textDocument/references", "textDocument/documentHighlight", "textDocument/rename", "textDocument/prepareRename":
+			return view.navigate(msg.Method, root, name, p)
+		case "textDocument/completion":
+			if items := view.completeOutput(root, name, p); items != nil {
 				return items, 0
 			}
-			m, err := loadModule(ctx, snap, names)
-			if err != nil {
-				return nil, 0
+		case "textDocument/hover":
+			if found := view.hover(root, name, p); found != nil {
+				return found, 0
 			}
-			result, code := m.request(msg.Method, root, name, open, p)
-			if more, ok := result.([]object); ok && len(items) > 0 {
-				result = append(items, more...)
-			}
-			return result, code
-		})
-	}
-	wg.Wait()
-	return s.err
+		}
+		items, whole := completeArgument(arguments, msg.Method, root, name, doc, p, overlay)
+		if whole {
+			return items, 0
+		}
+		m, err := loadModule(ctx, snap, names)
+		if err != nil {
+			return nil, 0
+		}
+		result, code := m.request(msg.Method, root, name, open, p)
+		if more, ok := result.([]object); ok && len(items) > 0 {
+			result = append(items, more...)
+		}
+		return result, code
+	})
 }
 
 func (m *module) request(method, root, name string, open map[string]buffer, p params) (any, int) {

@@ -3,7 +3,7 @@
 set -euo pipefail
 : "${LOCAL_PROVIDER_SOURCE:?Set LOCAL_PROVIDER_SOURCE to a trusted local provider source tree}"
 source_root=$(cd "$LOCAL_PROVIDER_SOURCE" && pwd -P)
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../internal/provider"
 root=$(pwd -P)
 scratch=$(mktemp -d)
 scratch=$(cd "$scratch" && pwd -P)

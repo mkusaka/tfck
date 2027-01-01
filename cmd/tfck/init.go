@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,4 +54,81 @@ func installDependencies(ctx context.Context, root string, output io.Writer) err
 		_, err = io.WriteString(output, "\nTerraform updated .terraform.lock.hcl. Commit it to keep provider versions and hashes.\n")
 	}
 	return err
+}
+
+// install is tfck init.
+func install(args []string, out, errOut io.Writer) int { return prepare(args, out, errOut, true) }
+
+// cacheSchemas is tfck schema.
+func cacheSchemas(args []string, out, errOut io.Writer) int { return prepare(args, out, errOut, false) }
+
+// prepare fills the schema cache, and downloads what it needs before if asked.
+func prepare(args []string, out, errOut io.Writer, download bool) int {
+	var source bool
+	var base string
+	fs := flag.NewFlagSet("tfck", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if download {
+		fs.BoolVar(&source, "provider-source", false, "")
+		fs.StringVar(&base, "base", "", "")
+	}
+	root := "."
+	given := false
+	for {
+		if err := fs.Parse(args); err != nil {
+			return failure(errOut, fmt.Errorf("%w%s\nSee tfck --help", err, correction(err)))
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		if given || fs.Arg(0) == "" {
+			return failure(errOut, "give one directory\nSee tfck --help")
+		}
+		root, given, args = fs.Arg(0), true, fs.Args()[1:]
+	}
+	if base != "" && !source {
+		return failure(errOut, "--base needs --provider-source")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	if download {
+		if err := installDependencies(ctx, root, errOut); err != nil {
+			return failure(errOut, err)
+		}
+	}
+	reg, err := provider.Load("", "")
+	if err != nil {
+		return failure(errOut, "Cannot load schema or catalog")
+	}
+	defer reg.Close()
+	cached, warnings, err := reg.AttachDiscovered(ctx, root)
+	if err != nil {
+		return failure(errOut, provider.DiscoveryMessage(err))
+	}
+	for _, warning := range warnings {
+		fmt.Fprintln(errOut, warning)
+	}
+	for _, entry := range cached {
+		if _, err := fmt.Fprintln(out, "Cached", entry); err != nil {
+			return failure(errOut, "Cannot print cached providers")
+		}
+	}
+	if source {
+		older := ""
+		if base != "" {
+			dir, cleanup, err := baseRoot(ctx, root, base)
+			defer cleanup()
+			if err != nil {
+				return failure(errOut, err)
+			}
+			older = dir
+		}
+		if err := provider.ReadProviderSources(ctx, root, older, errOut); err != nil {
+			return failure(errOut, provider.DiscoveryMessage(err))
+		}
+	}
+	if len(warnings) > 0 {
+		return 2
+	}
+	return 0
 }

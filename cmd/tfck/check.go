@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -21,160 +20,8 @@ import (
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/fix"
 	"github.com/mkusaka/tfck/internal/lsp"
-	"github.com/mkusaka/tfck/internal/pattern"
 	"github.com/mkusaka/tfck/internal/provider"
-	"github.com/mkusaka/tfck/internal/selector"
 )
-
-// request holds the options of the main command.
-type request struct {
-	text map[string]*string
-	flag map[string]*bool
-
-	vars, binaries files
-	places         []string
-	position       string
-	selected       lsp.Query
-	limited        bool   // The code is selected, not only the place.
-	complete       bool   // Suggest what can follow instead.
-	action         string // --fix, --rewrite, --rename, --delete, --move or nothing.
-	reasons        map[string]string
-	fixed          []fix.Edit
-	out, errOut    io.Writer
-}
-
-func (r *request) get(name string) string { return *r.text[name] }
-
-var actions = []string{"fix", "rewrite", "rename", "delete", "move"}
-
-func parseRequest(args []string) (*request, error) {
-	r := &request{text: map[string]*string{}, flag: map[string]*bool{}}
-	fs := flag.NewFlagSet("tfck", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	for name, value := range map[string]string{"pattern": "", "kind": "", "strictness": "", "level": "", "rewrite": "", "rename": "", "move": "", "format": "text", "mode": "symbolic",
-		"profile": "compatible", "schema": "", "catalog": "", "provider-validation": "static", "suppress": "", "complete": "", "fail-on": "error", "base": ""} {
-		r.text[name] = fs.String(name, value, "")
-	}
-	for short, name := range map[string]string{"p": "pattern", "k": "kind", "r": "rewrite"} {
-		fs.StringVar(r.text[name], short, "", "")
-	}
-	for _, name := range []string{"fix", "unsafe", "delete", "dry-run", "offline", "require-complete"} {
-		r.flag[name] = fs.Bool(name, false, "")
-	}
-	fs.Var(&r.vars, "var-file", "")
-	fs.Var(&r.binaries, "provider-bin", "")
-	for {
-		if err := fs.Parse(args); err != nil {
-			return nil, err
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		text := fs.Arg(0)
-		args = fs.Args()[1:]
-		if _, position := lsp.ParsePosition(text); !position {
-			r.places = append(r.places, text)
-		} else if r.position != "" {
-			return nil, errors.New("give one position at a time")
-		} else {
-			r.position = text
-		}
-	}
-	given := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	for short, name := range map[string]string{"p": "pattern", "k": "kind", "r": "rewrite"} {
-		given[name] = given[name] || given[short]
-	}
-	for name, allowed := range map[string]string{"level": "info warn error", "format": "text json sarif github", "mode": "symbolic concrete", "profile": "compatible strict",
-		"provider-validation": "static rpc", "fail-on": "warn error", "strictness": "smart relaxed"} {
-		if (given[name] || r.get(name) != "") && !slices.Contains(strings.Fields(allowed), r.get(name)) {
-			return nil, fmt.Errorf("--%s accepts %s", name, strings.ReplaceAll(allowed, " ", ", "))
-		}
-	}
-	selections := 0
-	for _, yes := range []bool{given["pattern"], given["kind"], r.position != ""} {
-		if yes {
-			selections++
-		}
-	}
-	r.limited, r.complete = selections > 0, given["complete"]
-	var err error
-	switch {
-	case selections > 1:
-		return nil, errors.New("give one of a pattern with -p, a selector with -k, or FILE:LINE:COLUMN")
-	case given["pattern"]:
-		r.selected.Pattern, err = pattern.Parse(r.get("pattern"))
-	case given["kind"]:
-		r.selected.Selector, err = selector.Parse(r.get("kind"))
-	case r.position != "":
-		r.selected, _ = lsp.ParsePosition(r.position)
-	default:
-		r.selected.All = true
-	}
-	if err != nil {
-		return nil, err
-	}
-	if given["strictness"] {
-		if !given["pattern"] {
-			return nil, errors.New("--strictness applies to -p")
-		}
-		r.selected.Pattern.Exact = r.get("strictness") == "relaxed"
-	}
-	for _, name := range actions {
-		if given[name] && (r.flag[name] == nil || *r.flag[name]) {
-			if r.action != "" {
-				return nil, fmt.Errorf("use --%s and --%s one after the other", r.action, name)
-			}
-			r.action = name
-		}
-	}
-	rpc := r.get("provider-validation") == "rpc"
-	switch {
-	case r.complete && (r.action != "" || given["pattern"] || given["kind"] || len(r.places) > 1 || r.position != "" && len(r.places) > 0):
-		return nil, errors.New("--complete takes one directory or FILE:LINE:COLUMN, and no other selection or action")
-	case r.action == "rewrite" && !given["pattern"]:
-		return nil, errors.New("--rewrite needs a pattern with -p. Use --rename to change names")
-	case (r.action == "rename" || r.action == "delete") && !r.limited:
-		return nil, errors.New("--" + r.action + " needs -p, -k or FILE:LINE:COLUMN")
-	case r.action == "move" && (r.limited || len(r.places) != 1):
-		return nil, errors.New("--move needs the one path to move")
-	case *r.flag["dry-run"] && r.action == "":
-		return nil, errors.New("--dry-run needs --fix, --rewrite, --rename, --delete or --move")
-	case *r.flag["unsafe"] && r.action != "fix":
-		return nil, errors.New("--unsafe needs --fix")
-	case r.get("format") != "text" && r.get("format") != "json" && (*r.flag["dry-run"] || r.action != "" && r.action != "fix"):
-		return nil, errors.New("changes are printed as text or json")
-	case !rpc && len(r.binaries) > 0 || rpc && *r.flag["offline"]:
-		return nil, errors.New("RPC requires explicit --provider-validation rpc without --offline")
-	}
-	if r.get("level") == "" {
-		*r.text["level"] = "warn"
-		if r.limited {
-			*r.text["level"] = "info"
-		}
-	}
-	return r, nil
-}
-
-// correction names the option that a wrong one was probably meant to be.
-func correction(err error) string {
-	wrong, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -")
-	if !ok {
-		return ""
-	}
-	var names []string
-	for name := range strings.FieldsSeq(usage) {
-		if name, ok := strings.CutPrefix(strings.Trim(name, "[],."), "--"); ok {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	best, _ := provider.ClosestMatch(strings.TrimPrefix(wrong, "-"), slices.Compact(names))
-	if best == "" {
-		return ""
-	}
-	return ". Did you mean --" + best + "?"
-}
 
 // check looks at the selected code or changes it.
 func check(args []string, out, errOut io.Writer) int {
@@ -184,7 +31,7 @@ func check(args []string, out, errOut io.Writer) int {
 		return fail(fmt.Errorf("%w%s\nSee tfck --help", err, correction(err)))
 	}
 	r.out, r.errOut = out, errOut
-	if r.reasons, err = readWaivers(r.get("suppress")); err != nil {
+	if r.reasons, err = readWaivers(r.suppress); err != nil {
 		return fail(errors.New("Invalid suppression file"))
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -232,16 +79,16 @@ func (r *request) suggest(ctx context.Context, w *lsp.Workspace, where *area) in
 			break
 		}
 	}
-	opt, release, err := r.options(ctx, locked)
+	opt, release, err := r.options(ctx, locked, r.errOut)
 	if err != nil {
 		return fail(err)
 	}
 	defer release()
-	found, err := w.Complete(r.selected, dir, r.get("complete"), completer(ctx, opt))
+	found, err := w.Complete(r.selected, dir, r.unfinished, completer(ctx, opt))
 	if err != nil {
 		return fail(err)
 	}
-	if r.get("format") == "json" {
+	if r.format == "json" {
 		err = r.encode(found)
 	} else {
 		var b strings.Builder
@@ -277,13 +124,13 @@ func (r *request) change(w *lsp.Workspace, where *area) int {
 	var err error
 	switch r.action {
 	case "rewrite":
-		changes, err = w.Rewrite(r.selected, r.get("rewrite"))
+		changes, err = w.Rewrite(r.selected, r.rewrite)
 	case "rename":
-		changes, err = w.Rename(r.selected, r.get("rename"))
+		changes, err = w.Rename(r.selected, r.rename)
 	case "delete":
 		changes, err = w.Delete(r.selected)
 	default:
-		to := r.get("move")
+		to := r.move
 		if !filepath.IsAbs(to) {
 			to = filepath.Join(where.cwd, to)
 		}
@@ -292,13 +139,13 @@ func (r *request) change(w *lsp.Workspace, where *area) int {
 	if err != nil {
 		return fail(err)
 	}
-	dry := *r.flag["dry-run"]
+	dry := r.dryRun
 	if !dry {
 		if err := changes.Write(); err != nil {
 			return fail(err)
 		}
 	}
-	if r.get("format") == "json" {
+	if r.format == "json" {
 		err = r.encode(changes)
 	} else {
 		err = printChanges(r.out, changes)
@@ -313,42 +160,6 @@ func (r *request) change(w *lsp.Workspace, where *area) int {
 		return 1
 	}
 	return 0
-}
-
-// options prepares the analysis of one root. The returned function releases
-// the provider schemas.
-func (r *request) options(ctx context.Context, root string) (analysis.Options, func(), error) {
-	reg, err := provider.Load(r.get("schema"), r.get("catalog"))
-	if err != nil {
-		return analysis.Options{}, nil, errors.New("Cannot load schema or catalog")
-	}
-	release := reg.Close
-	if r.get("provider-validation") != "rpc" {
-		view, closeCache := reg.WithCachedSchemas(ctx, root)
-		view.WithSource(provider.LockedSourceFacts(ctx, root))
-		release = func() { closeCache(); reg.Close() }
-		reg = view
-	} else if len(r.binaries) > 0 {
-		if reg.Attach(ctx, r.binaries...) != nil {
-			release()
-			return analysis.Options{}, nil, errors.New("Provider unavailable")
-		}
-	} else {
-		_, warnings, err := reg.AttachDiscovered(ctx, root)
-		if err != nil {
-			release()
-			return analysis.Options{}, nil, errors.New(provider.DiscoveryMessage(err))
-		}
-		for _, warning := range warnings {
-			fmt.Fprintln(r.errOut, warning)
-		}
-	}
-	opt := analysis.Options{Root: root, Provider: reg, Vars: r.vars, Strict: r.get("profile") == "strict", Concrete: r.get("mode") == "concrete" || len(r.vars) > 0}
-	if opt.Rules, err = analysis.ReadRules(root); err != nil {
-		release()
-		return opt, nil, err
-	}
-	return opt, release, nil
 }
 
 // waived reports whether a finding was reviewed. A waiver is pinned to an
@@ -394,7 +205,7 @@ func (r *request) fix(ctx context.Context, w *lsp.Workspace, where *area) (exit 
 	edits := []fix.Edit{}
 	planned := map[string]bool{} // By the plan of a module above, when nothing is written.
 	for _, root := range modules {
-		opt, release, err := r.options(ctx, root)
+		opt, release, err := r.options(ctx, root, r.errOut)
 		if err != nil {
 			return fail(err)
 		}
@@ -413,19 +224,19 @@ func (r *request) fix(ctx context.Context, w *lsp.Workspace, where *area) (exit 
 			}
 			return where.covers(path) && !planned[path]
 		}}
-		plan, err := fix.Plan(ctx, opt, *r.flag["unsafe"], limit, r.errOut)
+		plan, err := fix.Plan(ctx, opt, r.unsafe, limit, r.errOut)
 		release()
 		if err != nil {
 			return fail(errors.New("Fix analysis unavailable. Check input files."))
 		}
 		for _, e := range plan.Edits {
-			planned[absolute(e.File)] = *r.flag["dry-run"]
+			planned[absolute(e.File)] = r.dryRun
 			e.File, e.ID = name(e.File), findingID(where, root, e.ID)
 			edits = append(edits, e)
 		}
-		if !*r.flag["dry-run"] {
+		if !r.dryRun {
 			err = plan.Write(ctx, root)
-		} else if r.get("format") == "text" {
+		} else if r.format == "text" {
 			err = plan.Diff(r.out, name)
 		}
 		if err != nil {
@@ -433,10 +244,10 @@ func (r *request) fix(ctx context.Context, w *lsp.Workspace, where *area) (exit 
 		}
 	}
 	r.fixed = edits
-	if !*r.flag["dry-run"] {
+	if !r.dryRun {
 		return 0, false
 	}
-	if r.get("format") == "json" {
+	if r.format == "json" {
 		if err := r.encode(edits); err != nil {
 			return fail(errors.New("Cannot print fixes"))
 		}
@@ -448,17 +259,9 @@ func overlaps(s lsp.Selection, path string, at analysis.Location) bool {
 	return s.Overlaps(path, at.Line, at.Column, at.EndLine, at.EndColumn)
 }
 
-// jsonReport is what --format json prints.
-type jsonReport struct {
-	analysis.Report
-	Matches []lsp.Hit  `json:"matches,omitempty"`
-	Fixed   []fix.Edit `json:"fixed,omitempty"`
-	full    bool       // List every place of a check that was not performed.
-}
-
 func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int {
 	fail := func(err error) int { fmt.Fprintln(r.errOut, err); return 2 }
-	level := r.get("level")
+	level := r.level
 	modules := where.modules()
 	var selection lsp.Selection
 	if r.limited || level == "info" {
@@ -475,7 +278,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		return fail(err)
 	}
 	base := ""
-	if rev := r.get("base"); rev != "" {
+	if rev := r.base; rev != "" {
 		dir, cleanup, err := baseRoot(ctx, where.top, rev)
 		defer cleanup()
 		if err != nil {
@@ -496,7 +299,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	})
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0))))
-	if r.get("provider-validation") == "rpc" {
+	if r.rpc() {
 		slots = make(chan struct{}, 1)
 	}
 	for i, root := range roots {
@@ -508,7 +311,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 					errs[i] = errors.New("Internal failure. Input details redacted.")
 				}
 			}()
-			opt, release, err := r.options(ctx, root)
+			opt, release, err := r.options(ctx, root, r.errOut)
 			if err != nil {
 				errs[i] = err
 				return
@@ -615,7 +418,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	merged.Diagnostics = slices.DeleteFunc(merged.Diagnostics, func(d analysis.Diagnostic) bool {
 		return !showFinding(d.Severity, level)
 	})
-	if r.get("format") == "json" {
+	if r.format == "json" {
 		if err := r.addRepairs(ctx, where, roots, merged.Diagnostics, origin); err != nil {
 			return fail(err)
 		}
@@ -624,9 +427,9 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	if level == "info" {
 		full.Matches = selection.Hits
 	}
-	err = printReport(r.out, r.get("format"), full)
-	strict := r.get("fail-on") == "warn"
-	return reportExit(err != nil, merged.Errors > 0, warnings, strict, merged.Deferred > 0, *r.flag["require-complete"])
+	err = printReport(r.out, r.format, full)
+	strict := r.failOn == "warn"
+	return reportExit(err != nil, merged.Errors > 0, warnings, strict, merged.Deferred > 0, r.requireComplete)
 }
 
 // addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
@@ -644,7 +447,7 @@ func (r *request) addRepairs(ctx context.Context, where *area, roots []string, d
 	}
 	for i, found := range wanted {
 		root := roots[i]
-		opt, release, err := r.options(ctx, root)
+		opt, release, err := r.options(ctx, root, r.errOut)
 		if err != nil {
 			return err
 		}
@@ -681,67 +484,5 @@ func relocate(where *area, root string, d *analysis.Diagnostic) {
 	d.Related = slices.Clone(d.Related)
 	for i := range d.Related {
 		move(&d.Related[i])
-	}
-}
-
-func printChanges(out io.Writer, changes lsp.Changes) error {
-	var b strings.Builder
-	for _, e := range changes.Edits {
-		old, text := strings.Trim(e.Old, "\r\n"), strings.Trim(e.New, "\r\n")
-		switch {
-		case e.Old == "":
-			fmt.Fprintf(&b, "%s add\n%s\n", e.Place, text)
-		case e.New == "":
-			fmt.Fprintf(&b, "%s delete\n%s\n", e.Place, old)
-		case strings.Contains(old+text, "\n"):
-			fmt.Fprintf(&b, "%s\n- %s\n+ %s\n", e.Place, strings.ReplaceAll(old, "\n", "\n- "), strings.ReplaceAll(text, "\n", "\n+ "))
-		default:
-			fmt.Fprintf(&b, "%s %s -> %s\n", e.Place, old, text)
-		}
-	}
-	if changes.From != "" {
-		fmt.Fprintf(&b, "%s -> %s\n", changes.From, changes.To)
-	}
-	_, err := io.WriteString(out, b.String())
-	return err
-}
-
-func printHits(b *strings.Builder, found []lsp.Hit) {
-	for _, h := range found {
-		at := fmt.Sprintf("%s:%d:%d", h.File, h.Range.Start.Line+1, h.Range.Start.Column+1)
-		indent := "  "
-		if !h.Declares {
-			text := h.Text
-			if first, _, more := strings.Cut(text, "\n"); more {
-				text = strings.TrimRight(first, "\r") + " ..."
-			}
-			fmt.Fprintf(b, "%s info %s\n", at, text)
-			if h.In != "" {
-				fmt.Fprintf(b, "  in: %s\n", h.In)
-			}
-			indent = "    "
-		}
-		for _, s := range h.Symbols {
-			if h.Declares {
-				fmt.Fprintf(b, "%s info %s\n", s.Place, s.Address)
-			} else {
-				fmt.Fprintf(b, "  %s %s\n", s.Address, s.Place)
-			}
-			line := func(name, text string) {
-				if text != "" {
-					fmt.Fprintf(b, "%s%s: %s\n", indent, name, strings.ReplaceAll(text, "\n", "\n"+indent+"  "))
-				}
-			}
-			line("docs", s.Docs)
-			line("type", s.Type)
-			line("default", s.Default)
-			line("value", s.Value)
-			line("url", s.URL)
-			var refs []string
-			for _, r := range s.References {
-				refs = append(refs, r.String())
-			}
-			line("references", strings.Join(refs, "\n"))
-		}
 	}
 }

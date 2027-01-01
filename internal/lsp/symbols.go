@@ -283,11 +283,11 @@ func (n *blockNode) Field(path string) (string, bool) {
 		}
 	}
 	for _, child := range n.children {
-		if len(steps) > 1 && child.block.Type == steps[0] {
+		if len(steps) > 1 && child.Is(steps[0]) {
 			if text, ok := child.Field(strings.Join(steps[1:], ".")); ok {
 				return text, true
 			}
-		} else if len(steps) == 1 && child.block.Type == steps[0] {
+		} else if len(steps) == 1 && child.Is(steps[0]) {
 			return "", true
 		}
 	}
@@ -503,7 +503,7 @@ func (p *project) at(root string, q Query) *blockNode {
 			continue
 		}
 		lines := strings.SplitAfter(idx.text, "\n")
-		if q.Line > len(lines) {
+		if q.Line < 1 || q.Line > len(lines) {
 			return nil
 		}
 		offset := len(strings.Join(lines[:q.Line-1], ""))
@@ -511,9 +511,10 @@ func (p *project) at(root string, q Query) *blockNode {
 		if q.Column == 1 {
 			offset += len(line) - len(strings.TrimLeft(line, " \t"))
 		} else {
+			end := offset + len(line)
 			for range q.Column - 1 {
-				_, size := utf8.DecodeRuneInString(idx.text[offset:])
-				offset += size
+				_, size := utf8.DecodeRuneInString(idx.text[offset:end])
+				offset += size // Nothing behind the end of the line.
 			}
 		}
 		offset = min(offset, len(idx.text))

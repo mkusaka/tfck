@@ -80,7 +80,7 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 
 - Run `go test ./...`, `go vet ./...` and `go test -race -shuffle=on ./...` on a runner with a C compiler for the race detector. The CI workflow contains the bounded fuzz targets.
 - Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 generated modules across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
-- Run `bash internal/provider/prove.sh` and `bash scripts/mutate.sh`. The scripts count proved contracts and killed mutations. Proofs trust extraction, Gobra and its integer and slice models; they do not verify the callers' construction of those inputs.
+- Run `bash scripts/prove.sh` and `bash scripts/mutate.sh`. The scripts count proved contracts and killed mutations. Proofs trust extraction, Gobra and its integer and slice models; they do not verify the callers' construction of those inputs.
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
 - Run `bash scripts/performance.sh` on Linux for the latency and memory budgets. See [performance](architecture.md#performance) for measurements of real modules and for profiling.
 

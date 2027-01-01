@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/mkusaka/tfck/internal/provider/source"
 )
 
 func TestReplacements(t *testing.T) {
@@ -59,7 +60,7 @@ func TestReplacements(t *testing.T) {
 			write(base, tc.before, tc.childBefore)
 			write(root, tc.after, tc.childAfter)
 			got := ""
-			for _, d := range check(t, Options{Root: root, Base: base, Provider: reg, Source: provider.SourceFacts{Types: map[string]provider.ArgumentFacts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"disk.kind", "name", "port"}}}}}).Diagnostics {
+			for _, d := range check(t, Options{Root: root, Base: base, Provider: reg, Source: provider.SourceFacts{Types: map[string]source.Facts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"disk.kind", "name", "port"}}}}}).Diagnostics {
 				if d.Code == "TFCK_REPLACE" {
 					_, rest, _ := strings.Cut(d.Message, "replaces ")
 					got, _, _ = strings.Cut(rest, ":")
@@ -92,7 +93,7 @@ func TestReplacementsByEnvironment(t *testing.T) {
 				}
 			}
 		}
-		for _, d := range check(t, Options{Root: dirs[1], Base: dirs[0], Provider: reg, Source: provider.SourceFacts{Types: map[string]provider.ArgumentFacts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"name"}}}}}).Diagnostics {
+		for _, d := range check(t, Options{Root: dirs[1], Base: dirs[0], Provider: reg, Source: provider.SourceFacts{Types: map[string]source.Facts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"name"}}}}}).Diagnostics {
 			if d.Code == "TFCK_REPLACE" {
 				_, when, _ := strings.Cut(d.Message, "another")
 				out = append(out, strings.TrimPrefix(when, ", ")+" "+d.Actual)
@@ -121,7 +122,7 @@ func TestReplacementsByEnvironment(t *testing.T) {
 func TestChangedProviderDefaults(t *testing.T) {
 	const key = "registry.terraform.io/hashicorp/example"
 	facts := func(version string, defaults map[string]string) provider.SourceFacts {
-		return provider.SourceFacts{Versions: map[string]string{key: version}, Types: map[string]provider.ArgumentFacts{key + "/example_db": {Replace: []string{"engine"}, Defaults: defaults}}}
+		return provider.SourceFacts{Versions: map[string]string{key: version}, Types: map[string]source.Facts{key + "/example_db": {Replace: []string{"engine"}, Defaults: defaults}}}
 	}
 	db := func(name, body string) string { return "resource \"example_db\" \"" + name + "\" {\n" + body + "\n}\n" }
 	old := facts("1.0.0", map[string]string{"public": "true", "engine": "\"a\"", "size": "1", "kind": "", "mode": "\"x\"", "disk.fast": "false"})

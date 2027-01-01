@@ -13,7 +13,7 @@ The canonical function inventory tracks Terraform 1.15.0. Registration covers 11
 
 ## Validation
 
-Run `go test ./internal/builtin` from the repository root. The suite checks the function inventory, type propagation, generated inputs for set idempotence and fuzz seeds for base64 round trips and property checks for gzip framing. Run `sh internal/builtin/differential.sh` to compare expression results against Terraform 1.15.0 in isolated console processes. Set `TFCK_TERRAFORM` to override the executable. This comparison uses JSON, so tests for type fidelity run separately.
+Run `go test ./internal/builtin` from the repository root. The suite checks the function inventory, type propagation, generated inputs for set idempotence and fuzz seeds for base64 round trips and property checks for gzip framing. Run `sh scripts/differential.sh` to compare expression results against Terraform 1.15.0 in isolated console processes. Set `TFCK_TERRAFORM` to override the executable. This comparison uses JSON, so tests for type fidelity run separately.
 
 Use `go test -run '^$' -bench . -benchmem ./internal/builtin` to measure environment construction and conversion overhead.
 

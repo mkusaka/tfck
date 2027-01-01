@@ -1,4 +1,7 @@
-package provider
+// Package source learns from the Go source of a provider what its schema does
+// not say: which arguments replace a resource, their defaults and the values
+// that they accept. It parses the source and never builds or runs it.
+package source
 
 import (
 	"archive/tar"
@@ -35,20 +38,32 @@ import (
 // cannot decide.
 
 const (
-	maxSourceArchive = 512 << 20
-	maxSourceTotal   = 2 << 30
-	maxSourceFile    = 8 << 20
+	maxArchive = 512 << 20
+	maxTotal   = 2 << 30
+	maxFile    = 8 << 20
 )
 
-var errProviderSource = errors.New("cannot read the provider's source")
+var errUnreadable = errors.New("cannot read the provider's source")
 
-type sourcePackage struct {
+// Limit restricts the value of an argument. It has the kinds and fields of a
+// constraint in a reviewed catalog.
+type Limit struct {
+	Kind       string   `json:"kind"`
+	Min        int64    `json:"min,omitempty"`
+	Max        int64    `json:"max,omitempty"`
+	Pattern    string   `json:"pattern,omitempty"`
+	Fields     []string `json:"fields,omitempty"`
+	Values     []string `json:"values,omitempty"`
+	IgnoreCase bool     `json:"ignore_case,omitempty"`
+}
+
+type goPackage struct {
 	consts     map[string]string
 	values     map[string][]string // Of string enumerations, by type.
-	vars       map[string]sourceValue
-	funcs      map[string]*sourceFunc
+	vars       map[string]literalValue
+	funcs      map[string]*goFunc
 	mentions   map[string]bool // Resource types named in the package.
-	candidates []sourceSchema
+	candidates []schemaLiteral
 	// adjusts holds the types of files that assign Default or ForceNew.
 	adjusts map[string]map[string]bool
 	planned []plannedResult
@@ -56,11 +71,11 @@ type sourcePackage struct {
 
 // plannedResult is the name in a call diff.SetNew(name, value).
 type plannedResult struct {
-	file *sourceFile
+	file *goFile
 	name ast.Expr
 }
 
-type sourceFile struct {
+type goFile struct {
 	dir, name string
 	syntax    *ast.File
 	imports   map[string]string
@@ -68,77 +83,77 @@ type sourceFile struct {
 	locals    map[string]bool // Names that some function declares.
 }
 
-type sourceFunc struct {
+type goFunc struct {
 	decl *ast.FuncDecl
-	file *sourceFile
+	file *goFile
 }
 
-type sourceSchema struct {
-	file   *sourceFile
-	fields map[string]sourceField
+type schemaLiteral struct {
+	file   *goFile
+	fields map[string]argument
 }
 
-type sourceField struct {
-	fact sourceFact
+type argument struct {
+	fact verdict
 	// value is the JSON form of a literal default, "" without a default and
 	// unknownDefault if the source computes it.
 	value string
 	// nested holds the fields of a block, by path below it.
-	nested map[string]sourceField
-	limits []Constraint
+	nested map[string]argument
+	limits []Limit
 	groups map[string][]string // Peers by ConflictsWith and the like.
 }
 
 const unknownDefault = "?"
 
-// ArgumentFacts is what a provider's source says about one resource type.
-type ArgumentFacts struct {
-	Replace  []string                `json:"replace,omitempty"`
-	Defaults map[string]string       `json:"defaults,omitempty"` // Every argument whose default is certain.
-	Limits   map[string][]Constraint `json:"limits,omitempty"`
-	Planned  []string                `json:"planned,omitempty"` // Results that the provider can set in the plan.
+// Facts is what a provider's source says about one resource type.
+type Facts struct {
+	Replace  []string           `json:"replace,omitempty"`
+	Defaults map[string]string  `json:"defaults,omitempty"` // Every argument whose default is certain.
+	Limits   map[string][]Limit `json:"limits,omitempty"`
+	Planned  []string           `json:"planned,omitempty"` // Results that the provider can set in the plan.
 }
 
-type sourceFact int
+type verdict int
 
 const (
-	noField sourceFact = iota
+	noField verdict = iota
 	keepsResource
 	replacesResource
 	undecided
 	outputField // Set by the provider alone.
 )
 
-type providerSource struct {
+type reader struct {
 	module   string
-	packages map[string]*sourcePackage
+	packages map[string]*goPackage
 }
 
 var quotedType = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
 
-// sourceArguments reads a gzipped source tree. The arguments maps each
+// Read reads a gzipped source tree. The arguments maps each
 // resource type to the arguments that a configuration can set.
 // Lists of values can come from its dependencies, which fetch reads if it is
 // set. partial tells that some of those are missing.
-func sourceArguments(ctx context.Context, archive io.Reader, arguments map[string][]string, fetch fetchPackage) (facts map[string]ArgumentFacts, partial bool, err error) {
-	z, err := gzip.NewReader(io.LimitReader(archive, maxSourceArchive))
+func Read(ctx context.Context, archive io.Reader, arguments map[string][]string, fetch Fetch) (facts map[string]Facts, partial bool, err error) {
+	z, err := gzip.NewReader(io.LimitReader(archive, maxArchive))
 	if err != nil {
-		return nil, false, errProviderSource
+		return nil, false, errUnreadable
 	}
-	src := &providerSource{packages: map[string]*sourcePackage{}}
+	src := &reader{packages: map[string]*goPackage{}}
 	var required []module.Version
-	var files []*sourceFile
+	var files []*goFile
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	set := token.NewFileSet()
-	parse := func(name string, text []byte) *sourceFile {
+	parse := func(name string, text []byte) *goFile {
 		f, err := parser.ParseFile(set, name, text, parser.SkipObjectResolution)
 		if err != nil {
 			return nil
 		}
-		file := &sourceFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, locals: localNames(f)}
+		file := &goFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, locals: localNames(f)}
 		for _, i := range f.Imports {
 			target, _ := strconv.Unquote(i.Path.Value)
 			alias := path.Base(target)
@@ -161,18 +176,18 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 			break
 		}
 		if err != nil || ctx.Err() != nil {
-			return nil, false, errProviderSource
+			return nil, false, errUnreadable
 		}
-		if total += h.Size; total > maxSourceTotal {
-			return nil, false, errProviderSource
+		if total += h.Size; total > maxTotal {
+			return nil, false, errUnreadable
 		}
 		_, name, _ := strings.Cut(path.Clean(h.Name), "/") // Below the archive's own directory.
-		if h.Typeflag != tar.TypeReg || h.Size > maxSourceFile || name != "go.mod" && (!strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go")) {
+		if h.Typeflag != tar.TypeReg || h.Size > maxFile || name != "go.mod" && (!strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go")) {
 			continue
 		}
 		text, err := io.ReadAll(r)
 		if err != nil {
-			return nil, false, errProviderSource
+			return nil, false, errUnreadable
 		}
 		if name == "go.mod" {
 			src.module, required = requirements(text)
@@ -194,7 +209,7 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 		})
 	}
 	wg.Wait()
-	slices.SortFunc(files, func(a, b *sourceFile) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(files, func(a, b *goFile) int { return strings.Compare(a.name, b.name) })
 	for _, f := range files {
 		src.declare(f)
 	}
@@ -203,13 +218,13 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 	}
 	for _, f := range files {
 		if ctx.Err() != nil {
-			return nil, false, errProviderSource
+			return nil, false, errUnreadable
 		}
 		if !strings.HasPrefix(f.name, "vendor/") {
 			src.collect(f)
 		}
 	}
-	out := map[string]ArgumentFacts{}
+	out := map[string]Facts{}
 	for typ, names := range arguments {
 		if found := src.facts(typ, names); len(found.Replace)+len(found.Defaults)+len(found.Limits)+len(found.Planned) > 0 {
 			out[typ] = found
@@ -218,10 +233,10 @@ func sourceArguments(ctx context.Context, archive io.Reader, arguments map[strin
 	return out, partial, nil
 }
 
-func (s *providerSource) declare(f *sourceFile) {
+func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &sourcePackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*sourceFunc{}, mentions: map[string]bool{}, vars: map[string]sourceValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
@@ -244,7 +259,7 @@ func (s *providerSource) declare(f *sourceFile) {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
 			if d.Recv == nil {
-				p.funcs[d.Name.Name] = &sourceFunc{d, f}
+				p.funcs[d.Name.Name] = &goFunc{d, f}
 			} else if typ, values := listedValues(d); typ != "" {
 				p.values[typ] = values
 			}
@@ -253,7 +268,7 @@ func (s *providerSource) declare(f *sourceFile) {
 				for _, spec := range d.Specs {
 					v := spec.(*ast.ValueSpec)
 					for i := 0; i < len(v.Names) && i < len(v.Values); i++ {
-						p.vars[v.Names[i].Name] = sourceValue{v.Values[i], sourceScope{file: f}}
+						p.vars[v.Names[i].Name] = literalValue{v.Values[i], scope{file: f}}
 					}
 				}
 			}
@@ -272,7 +287,7 @@ func (s *providerSource) declare(f *sourceFile) {
 	}
 }
 
-func (s *providerSource) imported(f *sourceFile, alias string) *sourcePackage {
+func (s *reader) imported(f *goFile, alias string) *goPackage {
 	target := f.imports[alias]
 	if p := s.packages[strings.TrimPrefix(target, s.module+"/")]; p != nil {
 		return p
@@ -281,7 +296,7 @@ func (s *providerSource) imported(f *sourceFile, alias string) *sourcePackage {
 }
 
 // collect records the outermost schema literals of a file.
-func (s *providerSource) collect(f *sourceFile) {
+func (s *reader) collect(f *goFile) {
 	ast.Inspect(f.syntax, func(n ast.Node) bool {
 		x, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -290,7 +305,7 @@ func (s *providerSource) collect(f *sourceFile) {
 		if _, isMap := x.Type.(*ast.MapType); !isMap || len(x.Elts) == 0 {
 			return true
 		}
-		fields, outputs := map[string]sourceField{}, 0
+		fields, outputs := map[string]argument{}, 0
 		for _, e := range x.Elts {
 			kv, ok := e.(*ast.KeyValueExpr)
 			if !ok {
@@ -306,12 +321,12 @@ func (s *providerSource) collect(f *sourceFile) {
 		if len(fields) == 0 || 2*(len(fields)+outputs) < len(x.Elts) {
 			return true
 		}
-		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, sourceSchema{f, fields})
+		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fields})
 		return false
 	})
 }
 
-func (s *providerSource) name(f *sourceFile, e ast.Expr) string {
+func (s *reader) name(f *goFile, e ast.Expr) string {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		name, _ := strconv.Unquote(x.Value)
@@ -328,7 +343,7 @@ func (s *providerSource) name(f *sourceFile, e ast.Expr) string {
 	return ""
 }
 
-func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceField {
+func (s *reader) field(f *goFile, e ast.Expr, depth int) argument {
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
@@ -337,11 +352,11 @@ func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceField
 		return s.literalField(f, x, depth)
 	case *ast.CallExpr:
 		callee := s.callee(f, x)
-		unclear := sourceField{fact: undecided, value: unknownDefault}
+		unclear := argument{fact: undecided, value: unknownDefault}
 		if callee == nil || callee.decl.Body == nil || depth > 4 {
 			return unclear
 		}
-		found := sourceField{}
+		found := argument{}
 		ast.Inspect(callee.decl.Body, func(n ast.Node) bool {
 			if _, nested := n.(*ast.FuncLit); nested {
 				return false
@@ -367,12 +382,12 @@ func (s *providerSource) field(f *sourceFile, e ast.Expr, depth int) sourceField
 		}
 		return found
 	}
-	return sourceField{}
+	return argument{}
 }
 
 // defaultValue decodes a literal, a string constant, or a static default of
 // the plugin framework such as stringdefault.StaticString("x").
-func (s *providerSource) defaultValue(f *sourceFile, e ast.Expr) string {
+func (s *reader) defaultValue(f *goFile, e ast.Expr) string {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		switch x.Kind {
@@ -419,21 +434,21 @@ func (s *providerSource) defaultValue(f *sourceFile, e ast.Expr) string {
 	return unknownDefault
 }
 
-func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit, depth int) sourceField {
+func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argument {
 	value := ""
-	var nested map[string]sourceField
-	var limits []Constraint
+	var nested map[string]argument
+	var limits []Limit
 	groups := map[string][]string{}
 	scalar := false
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
 		if !ok {
-			return sourceField{}
+			return argument{}
 		}
 		key, ok := kv.Key.(*ast.Ident)
 		if !ok {
-			return sourceField{}
+			return argument{}
 		}
 		switch key.Name {
 		case "Required", "Optional":
@@ -446,9 +461,9 @@ func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit, depth 
 				scalar = sel.Sel.Name == "TypeString" || sel.Sel.Name == "TypeInt" || sel.Sel.Name == "TypeFloat"
 			}
 		case "ValidateFunc", "ValidateDiagFunc":
-			limits = s.limits(sourceScope{file: f}, kv.Value, 0)
+			limits = s.limits(scope{file: f}, kv.Value, 0)
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
-			if peers, ok := s.texts(sourceScope{file: f}, kv.Value, 0); ok {
+			if peers, ok := s.texts(scope{file: f}, kv.Value, 0); ok {
 				groups[key.Name] = peers
 			}
 		case "Elem", "NestedObject", "Attributes", "Blocks":
@@ -481,20 +496,20 @@ func (s *providerSource) literalField(f *sourceFile, x *ast.CompositeLit, depth 
 	}
 	switch {
 	case !isField:
-		return sourceField{}
+		return argument{}
 	case computed && !settable:
-		return sourceField{fact: outputField}
+		return argument{fact: outputField}
 	}
 	if !scalar {
 		limits = nil
 	}
-	return sourceField{fact, value, nested, limits, groups}
+	return argument{fact, value, nested, limits, groups}
 }
 
 // facts picks the literal that describes a type. Several resources of one
 // service often look alike, so a file that names the type comes first, and
 // candidates of equal rank must agree.
-func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
+func (s *reader) facts(typ string, names []string) Facts {
 	typ, data := strings.CutPrefix(typ, "data.")
 	names = slices.Sorted(slices.Values(names)) // The first of a group reports it.
 	arguments := make(map[string]bool, len(names))
@@ -503,13 +518,13 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 	}
 	_, short, _ := strings.Cut(typ, "_")
 	type ranked struct {
-		schema sourceSchema
+		schema schemaLiteral
 		score  float64
 	}
 	var all []ranked
 	best := 0.0
 	// Small providers build type names at run time, so none is written out.
-	unnamed := !slices.ContainsFunc(slices.Collect(maps.Values(s.packages)), func(p *sourcePackage) bool { return p.mentions[typ] })
+	unnamed := !slices.ContainsFunc(slices.Collect(maps.Values(s.packages)), func(p *goPackage) bool { return p.mentions[typ] })
 	for dir, p := range s.packages {
 		if len(p.candidates) == 0 || !unnamed && !p.mentions[typ] && !s.mentionedAbove(dir, typ) {
 			continue
@@ -543,9 +558,9 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 			best = max(best, score)
 		}
 	}
-	out := ArgumentFacts{Defaults: map[string]string{}}
+	out := Facts{Defaults: map[string]string{}}
 	for _, name := range names {
-		var agreed sourceField
+		var agreed argument
 		known := false
 		for _, r := range all {
 			if r.score < best-0.05 {
@@ -553,7 +568,7 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 			}
 			got, ok := r.schema.fields[name]
 			if !ok {
-				got = sourceField{fact: undecided, value: unknownDefault}
+				got = argument{fact: undecided, value: unknownDefault}
 			}
 			if !known {
 				agreed, known = got, true
@@ -608,7 +623,7 @@ func (s *providerSource) facts(typ string, names []string) ArgumentFacts {
 
 // mentionedAbove covers providers that register a type one or two directories
 // above its implementation.
-func (s *providerSource) mentionedAbove(dir, typ string) bool {
+func (s *reader) mentionedAbove(dir, typ string) bool {
 	for range 2 {
 		dir = path.Dir(dir)
 		if p := s.packages[dir]; p != nil && p.mentions[typ] {
@@ -620,7 +635,7 @@ func (s *providerSource) mentionedAbove(dir, typ string) bool {
 
 // nestedFields flattens the fields below a block: the Schema of an SDK
 // resource, or the Attributes and Blocks of a nested object.
-func (s *providerSource) nestedFields(f *sourceFile, e ast.Expr, depth int) map[string]sourceField {
+func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int) map[string]argument {
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
@@ -636,7 +651,7 @@ func (s *providerSource) nestedFields(f *sourceFile, e ast.Expr, depth int) map[
 	if !ok {
 		return nil
 	}
-	out := map[string]sourceField{}
+	out := map[string]argument{}
 	if _, isMap := x.Type.(*ast.MapType); !isMap {
 		for _, e := range x.Elts {
 			kv, ok := e.(*ast.KeyValueExpr)
@@ -667,7 +682,7 @@ func (s *providerSource) nestedFields(f *sourceFile, e ast.Expr, depth int) map[
 	return out
 }
 
-func (s *providerSource) callee(f *sourceFile, x *ast.CallExpr) *sourceFunc {
+func (s *reader) callee(f *goFile, x *ast.CallExpr) *goFunc {
 	switch fun := x.Fun.(type) {
 	case *ast.Ident:
 		return s.packages[f.dir].funcs[fun.Name]
@@ -682,7 +697,7 @@ func (s *providerSource) callee(f *sourceFile, x *ast.CallExpr) *sourceFunc {
 }
 
 // agreeLimits keeps limits only if both candidates state the same ones.
-func (f *sourceField) agreeLimits(other sourceField) {
+func (f *argument) agreeLimits(other argument) {
 	if !reflect.DeepEqual(f.limits, other.limits) {
 		f.limits = nil
 	}
@@ -691,7 +706,7 @@ func (f *sourceField) agreeLimits(other sourceField) {
 	}
 }
 
-func (a *ArgumentFacts) add(name string, f sourceField) {
+func (a *Facts) add(name string, f argument) {
 	a.addLimits(name, f)
 	if f.fact == replacesResource {
 		a.Replace = append(a.Replace, name)
@@ -702,8 +717,8 @@ func (a *ArgumentFacts) add(name string, f sourceField) {
 }
 
 // commonFields keeps what two candidates agree on.
-func commonFields(a, b map[string]sourceField) map[string]sourceField {
-	out := map[string]sourceField{}
+func commonFields(a, b map[string]argument) map[string]argument {
+	out := map[string]argument{}
 	for path, x := range a {
 		y, ok := b[path]
 		if !ok {

@@ -1,4 +1,4 @@
-package provider
+package source
 
 import (
 	"go/ast"
@@ -9,33 +9,32 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 )
 
-// sourceScope resolves the names in an expression. The body of a helper such
+// scope resolves the names in an expression. The body of a helper such
 // as ValidateEnum(values) refers to what its caller passed.
-type sourceScope struct {
-	file   *sourceFile
-	params map[string]sourceValue
+type scope struct {
+	file   *goFile
+	params map[string]literalValue
 }
 
-type sourceValue struct {
+type literalValue struct {
 	expr ast.Expr
-	in   sourceScope
+	in   scope
 }
 
 const validationPackage = "github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 
 // variable follows a parameter or a variable of a package. A name that is also
 // local to some function of the file is left alone.
-func (s *providerSource) variable(sc sourceScope, e ast.Expr) (sourceValue, bool) {
+func (s *reader) variable(sc scope, e ast.Expr) (literalValue, bool) {
 	switch x := e.(type) {
 	case *ast.Ident:
 		if v, ok := sc.params[x.Name]; ok {
 			return v, true
 		}
 		if sc.file.locals[x.Name] {
-			return sourceValue{}, false
+			return literalValue{}, false
 		}
 		v, ok := s.packages[sc.file.dir].vars[x.Name]
 		return v, ok
@@ -47,10 +46,10 @@ func (s *providerSource) variable(sc sourceScope, e ast.Expr) (sourceValue, bool
 			}
 		}
 	}
-	return sourceValue{}, false
+	return literalValue{}, false
 }
 
-func (s *providerSource) texts(sc sourceScope, e ast.Expr, depth int) (out []string, ok bool) {
+func (s *reader) texts(sc scope, e ast.Expr, depth int) (out []string, ok bool) {
 	if v, found := s.variable(sc, e); found && depth < 6 {
 		return s.texts(v.in, v.expr, depth+1)
 	}
@@ -98,7 +97,7 @@ func (s *providerSource) texts(sc sourceScope, e ast.Expr, depth int) (out []str
 	return out, len(out) > 0
 }
 
-func (s *providerSource) text(sc sourceScope, e ast.Expr) (string, bool) {
+func (s *reader) text(sc scope, e ast.Expr) (string, bool) {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		text, err := strconv.Unquote(x.Value)
@@ -126,7 +125,7 @@ func (s *providerSource) text(sc sourceScope, e ast.Expr) (string, bool) {
 	return "", false
 }
 
-func (s *providerSource) integer(sc sourceScope, e ast.Expr) (int64, bool) {
+func (s *reader) integer(sc scope, e ast.Expr) (int64, bool) {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		n, err := strconv.ParseInt(x.Value, 0, 64)
@@ -160,7 +159,7 @@ func (s *providerSource) integer(sc sourceScope, e ast.Expr) (int64, bool) {
 
 // limits reads a ValidateFunc made of the validators of the plugin SDK. Of a
 // conjunction it keeps the parts that it understands.
-func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constraint {
+func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if depth > 6 {
 		return nil
 	}
@@ -172,8 +171,8 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 		}
 		return ""
 	}
-	bounded := func(kind string, lower, upper ast.Expr) []Constraint {
-		c := Constraint{Kind: kind, Min: math.MinInt64, Max: math.MaxInt64}
+	bounded := func(kind string, lower, upper ast.Expr) []Limit {
+		c := Limit{Kind: kind, Min: math.MinInt64, Max: math.MaxInt64}
 		if kind == "length_range" {
 			c.Min = 0
 		}
@@ -187,13 +186,13 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 		if !ok || c.Min > c.Max {
 			return nil
 		}
-		return []Constraint{c}
+		return []Limit{c}
 	}
 	switch helper(e) {
 	case "IsPortNumber":
-		return []Constraint{{Kind: "integer_range", Min: 1, Max: 65535}}
+		return []Limit{{Kind: "integer_range", Min: 1, Max: 65535}}
 	case "StringIsNotEmpty":
-		return []Constraint{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
+		return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
 	}
 	if x, ok := e.(*ast.Ident); ok {
 		if v, ok := sc.params[x.Name]; ok {
@@ -208,7 +207,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 	switch {
 	case name == "":
 	case name == "All" || name == "AllDiag":
-		var out []Constraint
+		var out []Limit
 		for _, a := range args {
 			out = append(out, s.limits(sc, a, depth+1)...)
 		}
@@ -218,7 +217,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 	case name == "StringInSlice" && len(args) == 2:
 		fold, ok := args[1].(*ast.Ident)
 		if values, listed := s.texts(sc, args[0], 0); ok && listed && (fold.Name == "true" || fold.Name == "false") {
-			return []Constraint{{Kind: "enum", Values: values, IgnoreCase: fold.Name == "true"}}
+			return []Limit{{Kind: "enum", Values: values, IgnoreCase: fold.Name == "true"}}
 		}
 	case name == "IntInSlice" && len(args) == 1:
 		if list, ok := args[0].(*ast.CompositeLit); ok && len(list.Elts) > 0 {
@@ -230,7 +229,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 				}
 				values = append(values, strconv.FormatInt(n, 10))
 			}
-			return []Constraint{{Kind: "enum", Values: values}}
+			return []Limit{{Kind: "enum", Values: values}}
 		}
 	case name == "IntBetween" && len(args) == 2:
 		return bounded("integer_range", args[0], args[1])
@@ -245,7 +244,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 			if sel, ok := compile.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "MustCompile" {
 				if text, ok := s.text(sc, compile.Args[0]); ok && text != "" {
 					if _, err := regexp.Compile(text); err == nil {
-						return []Constraint{{Kind: "regex", Pattern: text}}
+						return []Limit{{Kind: "regex", Pattern: text}}
 					}
 				}
 			}
@@ -257,7 +256,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 	if fun, typ := typeArgument(call.Fun); typ != nil && len(args) == 0 {
 		if found, fold := s.enumValidator(s.callee(sc.file, &ast.CallExpr{Fun: fun}), 0); found {
 			if values := s.valuesOf(sc, typ); len(values) > 0 {
-				return []Constraint{{Kind: "enum", Values: values, IgnoreCase: fold}}
+				return []Limit{{Kind: "enum", Values: values, IgnoreCase: fold}}
 			}
 		}
 		return nil
@@ -271,7 +270,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 	if !ok || len(ret.Results) != 1 {
 		return nil
 	}
-	inner := sourceScope{callee.file, map[string]sourceValue{}}
+	inner := scope{callee.file, map[string]literalValue{}}
 	i := 0
 	for _, field := range callee.decl.Type.Params.List {
 		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
@@ -279,7 +278,7 @@ func (s *providerSource) limits(sc sourceScope, e ast.Expr, depth int) []Constra
 		}
 		for _, name := range field.Names {
 			if i < len(args) {
-				inner.params[name.Name] = sourceValue{args[i], sc}
+				inner.params[name.Name] = literalValue{args[i], sc}
 			}
 			i++
 		}
@@ -340,7 +339,7 @@ func localNames(f *ast.File) map[string]bool {
 
 // argumentGroups turns the lists of a top-level argument into constraints.
 // Paths into blocks are left out.
-func argumentGroups(name string, groups map[string][]string) (out []Constraint, subjects []string) {
+func argumentGroups(name string, groups map[string][]string) (out []Limit, subjects []string) {
 	for _, kind := range slices.Sorted(maps.Keys(groups)) {
 		var peers []string
 		for _, peer := range groups[kind] {
@@ -357,21 +356,21 @@ func argumentGroups(name string, groups map[string][]string) (out []Constraint, 
 		case len(peers) == 0:
 		case kind == "RequiredWith":
 			for _, peer := range peers { // The catalog names the missing argument.
-				out, subjects = append(out, Constraint{Kind: "required_with", Fields: []string{name}}), append(subjects, peer)
+				out, subjects = append(out, Limit{Kind: "required_with", Fields: []string{name}}), append(subjects, peer)
 			}
 		default:
 			kinds := map[string]string{"ConflictsWith": "conflicts_with", "ExactlyOneOf": "exactly_one_of", "AtLeastOneOf": "at_least_one_of"}
-			out, subjects = append(out, Constraint{Kind: kinds[kind], Fields: peers}), append(subjects, name)
+			out, subjects = append(out, Limit{Kind: kinds[kind], Fields: peers}), append(subjects, name)
 		}
 	}
 	return out, subjects
 }
 
 // addLimits records the limits of one argument, each group once.
-func (a *ArgumentFacts) addLimits(path string, f sourceField) {
-	add := func(path string, c Constraint) {
+func (a *Facts) addLimits(path string, f argument) {
+	add := func(path string, c Limit) {
 		if a.Limits == nil {
-			a.Limits = map[string][]Constraint{}
+			a.Limits = map[string][]Limit{}
 		}
 		a.Limits[path] = append(a.Limits[path], c)
 	}
@@ -399,65 +398,4 @@ func (a *ArgumentFacts) addLimits(path string, f sourceField) {
 			add(subjects[i], c)
 		}
 	}
-}
-
-// WithSource adds what the source of the locked providers says about values.
-// A live provider or a reviewed catalog takes precedence.
-func (r *Registry) WithSource(facts SourceFacts) {
-	r.source, r.sourced, r.sourceVersions = facts.Types, new(sync.Map), facts.Versions
-}
-
-// KnownInPlan reports whether a provider can compute a result during planning.
-// Only its source tells. Without it, this is assumed of collections of objects:
-// aws_acm_certificate.domain_validation_options is the usual for_each argument.
-func (r *Registry) KnownInPlan(resource, attribute string) bool {
-	key := qualifiedResource(resource)
-	address, _ := resourceParts(key)
-	if slices.Contains(r.facts(key).Planned, attribute) {
-		return true
-	}
-	if r.sourceVersions[address] != "" {
-		return false
-	}
-	t := r.Type(resource)
-	if !t.IsObjectType() || !t.HasAttribute(attribute) {
-		return false
-	}
-	t = t.AttributeType(attribute)
-	return t.IsCollectionType() && t.ElementType().IsObjectType()
-}
-
-// limited copies a block with the limits of its fields. Groups stay behind if
-// one of their members is a block, whose presence is not known here.
-func (b *block) limited(prefix string, limits map[string][]Constraint) *block {
-	out := *b
-	out.fields = make(map[string]field, len(b.fields))
-	for name, f := range b.fields {
-		path := prefix + name
-		for _, c := range limits[path] {
-			if len(c.Fields) == 0 {
-				if c.Kind == "regex" {
-					c.pattern, _ = regexp.Compile(c.Pattern)
-				}
-				if c.Kind != "regex" || c.pattern != nil {
-					f.limits = append(slices.Clip(f.limits), c)
-				}
-				continue
-			}
-			if prefix == "" && !slices.ContainsFunc(append([]string{name}, c.Fields...), func(name string) bool {
-				member, ok := b.fields[name]
-				return !ok || member.nested != nil
-			}) {
-				if out.groups == nil {
-					out.groups = map[string][]Constraint{}
-				}
-				out.groups[name] = append(out.groups[name], c)
-			}
-		}
-		if f.nested != nil && strings.Count(path, ".") < 12 {
-			f.nested = f.nested.limited(path+".", limits)
-		}
-		out.fields[name] = f
-	}
-	return &out
 }

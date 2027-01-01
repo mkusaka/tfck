@@ -1,37 +1,15 @@
-package provider
+package source
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/zclconf/go-cty/cty"
+	"github.com/mkusaka/tfck/internal/testutil"
 )
-
-func sourceArchive(t *testing.T, files map[string]string) *bytes.Buffer {
-	t.Helper()
-	var out bytes.Buffer
-	z := gzip.NewWriter(&out)
-	w := tar.NewWriter(z)
-	for name, text := range files {
-		if err := w.WriteHeader(&tar.Header{Name: "provider-1.0/" + name, Typeflag: tar.TypeReg, Mode: 0600, Size: int64(len(text))}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(text)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if w.Close() != nil || z.Close() != nil {
-		t.Fatal("cannot write the archive")
-	}
-	return &out
-}
 
 func TestReplacingArguments(t *testing.T) {
 	const module = "example.com/provider"
@@ -96,7 +74,7 @@ func derived() map[string]*schema.Schema {
 		"service/broken.go":            "package service\nfunc {",
 		"service/queue_diff.go":        "package service\nvar _ = \"x_queue\"\nconst attrRule = \"computed_rule\"\nfunc diff(d *schema.ResourceDiff) {\n\td.SetNew(\"options\", 1)\n\td.SetNew(attrRule, 1)\n\td.SetNewComputed(\"arn\")\n}\n",
 	}
-	got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{
 		"x_queue":        {"name", "location", "tags", "delay", "kind", "rule"},
 		"x_queue_policy": {"name", "policy"},
 		"x_topic":        {"name", "mode", "size"},
@@ -106,7 +84,7 @@ func derived() map[string]*schema.Schema {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]ArgumentFacts{
+	want := map[string]Facts{
 		"x_queue":        {Replace: []string{"location", "name", "rule.delay", "rule.target.arn"}, Defaults: map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": "", "rule.limit": "3"}, Planned: []string{"computed_rule", "options"}},
 		"x_queue_policy": {Defaults: map[string]string{"name": "", "policy": ""}},
 		"x_derived":      {Replace: []string{"name"}, Defaults: map[string]string{}},
@@ -115,7 +93,7 @@ func derived() map[string]*schema.Schema {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if _, _, err := sourceArguments(t.Context(), bytes.NewReader([]byte("not an archive")), nil, nil); err == nil {
+	if _, _, err := Read(t.Context(), bytes.NewReader([]byte("not an archive")), nil, nil); err == nil {
 		t.Fatal("accepted a broken archive")
 	}
 }
@@ -154,11 +132,11 @@ func disk() *schema.Resource {
 }`,
 	}
 	names := []string{"size", "kind", "odd", "local", "any", "name", "prefix", "port", "days", "image", "snapshot", "rule"}
-	got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_disk": names}, nil)
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_disk": names}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]Constraint{
+	want := map[string][]Limit{
 		"size":       {{Kind: "enum", Values: []string{"s", "m"}}},
 		"kind":       {{Kind: "enum", Values: []string{"A", "B"}, IgnoreCase: true}, {Kind: "required_with", Fields: []string{"days"}}},
 		"name":       {{Kind: "length_range", Min: 1, Max: 64}, {Kind: "regex", Pattern: "^a"}},
@@ -170,53 +148,19 @@ func disk() *schema.Resource {
 	}
 	limits := got["x_disk"].Limits
 	if name := limits["name"]; len(name) == 3 { // Either side of the pair can state it.
-		want["name"], want["prefix"] = append(want["name"], Constraint{Kind: "conflicts_with", Fields: []string{"prefix"}}), nil
+		want["name"], want["prefix"] = append(want["name"], Limit{Kind: "conflicts_with", Fields: []string{"prefix"}}), nil
 		delete(want, "prefix")
 	}
 	if one := limits["snapshot"]; one != nil {
-		want["snapshot"] = []Constraint{{Kind: "exactly_one_of", Fields: []string{"image"}}}
+		want["snapshot"] = []Limit{{Kind: "exactly_one_of", Fields: []string{"image"}}}
 		delete(want, "image")
 	}
-	for _, list := range []map[string][]Constraint{limits, want} {
+	for _, list := range []map[string][]Limit{limits, want} {
 		for _, cs := range list {
-			slices.SortFunc(cs, func(a, b Constraint) int { return strings.Compare(a.Kind, b.Kind) })
+			slices.SortFunc(cs, func(a, b Limit) int { return strings.Compare(a.Kind, b.Kind) })
 		}
 	}
 	if !reflect.DeepEqual(limits, want) {
 		t.Fatalf("got %+v\nwant %+v", limits, want)
-	}
-	attrs := map[string]*tfjson.SchemaAttribute{}
-	for _, name := range names {
-		attrs[name] = &tfjson.SchemaAttribute{AttributeType: cty.String, Optional: true}
-	}
-	attrs["port"].AttributeType, attrs["days"].AttributeType = cty.Number, cty.Number
-	compiled, err := compile(&tfjson.SchemaBlock{Attributes: attrs})
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_disk")
-	r := &Registry{types: map[string]*block{key: compiled}}
-	r.WithSource(SourceFacts{Types: map[string]ArgumentFacts{key: got["x_disk"]}})
-	image := cty.StringVal("i")
-	for _, tc := range []struct {
-		attrs map[string]cty.Value
-		want  string
-	}{
-		{map[string]cty.Value{"image": image}, ""},
-		{map[string]cty.Value{"image": image, "size": cty.StringVal("m"), "kind": cty.StringVal("b"), "name": cty.StringVal("abc"), "port": cty.NumberIntVal(80)}, ""},
-		{map[string]cty.Value{"image": image, "size": cty.StringVal("M")}, "size"},
-		{map[string]cty.Value{"image": image, "name": cty.StringVal("b")}, "name"},
-		{map[string]cty.Value{"image": image, "port": cty.NumberIntVal(0)}, "port"},
-		{map[string]cty.Value{"image": image, "days": cty.NumberIntVal(1)}, "kind"},
-		{map[string]cty.Value{"image": image, "size": cty.UnknownVal(cty.String)}, ""},
-		{map[string]cty.Value{"image": cty.UnknownVal(cty.String)}, ""},
-		{map[string]cty.Value{"image": image, "snapshot": image}, "exactly"},
-		{map[string]cty.Value{}, "exactly"},
-		{map[string]cty.Value{"image": image, "name": cty.StringVal("a"), "prefix": cty.StringVal("a")}, "conflicts"},
-	} {
-		ds := r.Validate(t.Context(), key, tc.attrs)
-		if tc.want == "" && len(ds) != 0 || tc.want != "" && (len(ds) != 1 || ds[0].Code != "TFCK-V007" || !strings.Contains(ds[0].Attribute+" "+ds[0].Message, tc.want)) {
-			t.Errorf("%v: %+v", tc.attrs, ds)
-		}
 	}
 }

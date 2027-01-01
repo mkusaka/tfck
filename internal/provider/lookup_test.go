@@ -10,6 +10,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/mkusaka/tfck/internal/marks"
+	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -150,13 +151,13 @@ func TestSourceLimitsInRegistry(t *testing.T) {
 		NestedBlocks: map[string]*tfjson.SchemaBlockType{"rule": {NestingMode: "list", Block: leaf}, "req": {NestingMode: "list", Block: leaf, MinItems: 1}},
 	})
 	enum := []Constraint{{Kind: "enum", Values: []string{"A"}}}
-	limits := map[string][]Constraint{
-		"name": enum, "rule.level": enum,
+	limits := map[string][]source.Limit{
+		"name": {{Kind: "enum", Values: []string{"A"}}}, "rule.level": {{Kind: "enum", Values: []string{"A"}}},
 		"secret": {{Kind: "enum", Values: []string{"s"}}, {Kind: "conflicts_with", Fields: []string{"name"}}},
 		"other":  {{Kind: "regex", Pattern: "("}, {Kind: "conflicts_with", Fields: []string{"rule"}}, {Kind: "exactly_one_of", Fields: []string{"gone"}}},
 		"mode":   {{Kind: "regex", Pattern: "^m"}},
 	}
-	facts := ArgumentFacts{Limits: limits, Defaults: map[string]string{"name": `"d"`}, Replace: []string{"rule.level"}, Planned: []string{"names"}}
+	facts := source.Facts{Limits: limits, Defaults: map[string]string{"name": `"d"`}, Replace: []string{"rule.level"}, Planned: []string{"names"}}
 	r := &Registry{types: map[string]*block{key: compiled}}
 	for name, want := range map[string]bool{"domains": true, "names": false, "ro": false, "rule": true, "nope": false} {
 		if r.KnownInPlan(key, name) != want {
@@ -166,7 +167,7 @@ func TestSourceLimitsInRegistry(t *testing.T) {
 	if r.KnownInPlan("nope", "domains") {
 		t.Error("unknown type")
 	}
-	r.WithSource(SourceFacts{Types: map[string]ArgumentFacts{key: facts}, Versions: map[string]string{address: "1.0.0"}})
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: facts}, Versions: map[string]string{address: "1.0.0"}})
 	if !r.KnownInPlan(key, "names") || r.KnownInPlan(key, "domains") {
 		t.Fatal("the source says what is planned")
 	}
@@ -240,7 +241,7 @@ func TestSourceLimitsInRegistry(t *testing.T) {
 	}
 	// A live provider checks the limits itself.
 	compiled.rpc = func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic { return nil }
-	r.WithSource(SourceFacts{Types: map[string]ArgumentFacts{key: facts}})
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: facts}})
 	if r.schema(key) != compiled {
 		t.Fatal("changed a live schema")
 	}

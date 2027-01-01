@@ -1,4 +1,4 @@
-package provider
+package source
 
 import (
 	"archive/zip"
@@ -20,17 +20,17 @@ import (
 	"golang.org/x/mod/module"
 )
 
-// fetchPackage returns the Go files of one package of a module.
-type fetchPackage func(ctx context.Context, mod module.Version, dir string) (map[string][]byte, error)
+// Fetch returns the Go files of one package of a module.
+type Fetch func(ctx context.Context, mod module.Version, dir string) (map[string][]byte, error)
 
 const (
-	maxSourcePackage = 32 << 20
-	rangeSize        = 256 << 10
+	maxPackage = 32 << 20
+	rangeSize  = 256 << 10
 )
 
-// proxyPackage reads single files from the archive that the Go module proxy
+// ProxyPackage reads single files from the archive that the Go module proxy
 // has, without downloading the rest.
-func proxyPackage(ctx context.Context, mod module.Version, dir string) (map[string][]byte, error) {
+func ProxyPackage(ctx context.Context, mod module.Version, dir string) (map[string][]byte, error) {
 	escaped, err := module.EscapePath(mod.Path)
 	if err != nil {
 		return nil, err
@@ -54,14 +54,14 @@ func proxyPackage(ctx context.Context, mod module.Version, dir string) (map[stri
 		if !inside || strings.Contains(name, "/") || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		if total += int64(f.UncompressedSize64); f.UncompressedSize64 > maxSourceFile || total > maxSourcePackage {
+		if total += int64(f.UncompressedSize64); f.UncompressedSize64 > maxFile || total > maxPackage {
 			return nil, errors.New("package too large")
 		}
 		body, err := f.Open()
 		if err != nil {
 			return nil, err
 		}
-		text, err := io.ReadAll(io.LimitReader(body, maxSourceFile))
+		text, err := io.ReadAll(io.LimitReader(body, maxFile))
 		body.Close()
 		if err != nil {
 			return nil, err
@@ -136,7 +136,7 @@ func requirements(text []byte) (name string, out []module.Version) {
 
 // loadValues adds the packages of dependencies that validators refer to, for
 // their lists of values. It reports whether all of them could be read.
-func (s *providerSource) loadValues(ctx context.Context, files []*sourceFile, required []module.Version, fetch fetchPackage, parse func(name string, text []byte) *sourceFile) (complete bool) {
+func (s *reader) loadValues(ctx context.Context, files []*goFile, required []module.Version, fetch Fetch, parse func(name string, text []byte) *goFile) (complete bool) {
 	wanted := map[string]module.Version{}
 	for _, f := range files {
 		if strings.HasPrefix(f.name, "vendor/") {
@@ -244,7 +244,7 @@ func typeArgument(e ast.Expr) (fun, typ ast.Expr) {
 }
 
 // valuesOf returns the enumeration that a type stands for.
-func (s *providerSource) valuesOf(sc sourceScope, typ ast.Expr) []string {
+func (s *reader) valuesOf(sc scope, typ ast.Expr) []string {
 	switch x := typ.(type) {
 	case *ast.Ident:
 		if p := s.packages[sc.file.dir]; p != nil {
@@ -264,7 +264,7 @@ func (s *providerSource) valuesOf(sc sourceScope, typ ast.Expr) []string {
 // membership in the values of its type argument: somewhere on the way it calls
 // StringInSlice(F[T](), ...). fold is set unless a false literal rules out
 // that it ignores case.
-func (s *providerSource) enumValidator(f *sourceFunc, depth int) (found, fold bool) {
+func (s *reader) enumValidator(f *goFunc, depth int) (found, fold bool) {
 	if f == nil || f.decl.Body == nil || f.decl.Type.TypeParams == nil || depth > 4 {
 		return false, true
 	}
@@ -301,7 +301,7 @@ func (s *providerSource) enumValidator(f *sourceFunc, depth int) (found, fold bo
 	return found, !strict
 }
 
-func returnsStrings(f *sourceFunc) bool {
+func returnsStrings(f *goFunc) bool {
 	if f == nil || f.decl.Type.Results == nil || len(f.decl.Type.Results.List) != 1 {
 		return false
 	}

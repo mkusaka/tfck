@@ -1,4 +1,4 @@
-package provider
+package source
 
 import (
 	"context"
@@ -11,12 +11,14 @@ import (
 	"testing"
 
 	"golang.org/x/mod/module"
+
+	"github.com/mkusaka/tfck/internal/testutil"
 )
 
 const sourceImports = "import (\"example.com/provider/verify\"; \"example.com/provider/names\"; \"" + validationPackage + "\"; \"regexp\")\n"
 
 // readFields reads the arguments of one resource, each written as a schema literal.
-func readFields(t *testing.T, fields map[string]string) ArgumentFacts {
+func readFields(t *testing.T, fields map[string]string) Facts {
 	t.Helper()
 	var body, list strings.Builder
 	var names []string
@@ -61,7 +63,7 @@ func Ints(v ...string) []int { return nil }
 `,
 		"service/thing.go": list.String(),
 	}
-	got, partial, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_thing": names}, nil)
+	got, partial, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_thing": names}, nil)
 	if err != nil || partial {
 		t.Fatal(partial, err)
 	}
@@ -70,16 +72,16 @@ func Ints(v ...string) []int { return nil }
 
 func TestSourceValidators(t *testing.T) {
 	const str, num, flt = "schema.TypeString", "schema.TypeInt", "schema.TypeFloat"
-	enum := func(values ...string) []Constraint { return []Constraint{{Kind: "enum", Values: values}} }
-	between := func(lower, upper int64) []Constraint {
-		return []Constraint{{Kind: "integer_range", Min: lower, Max: upper}}
+	enum := func(values ...string) []Limit { return []Limit{{Kind: "enum", Values: values}} }
+	between := func(lower, upper int64) []Limit {
+		return []Limit{{Kind: "integer_range", Min: lower, Max: upper}}
 	}
-	length := func(lower, upper int64) []Constraint {
-		return []Constraint{{Kind: "length_range", Min: lower, Max: upper}}
+	length := func(lower, upper int64) []Limit {
+		return []Limit{{Kind: "length_range", Min: lower, Max: upper}}
 	}
 	cases := []struct {
 		typ, validator string
-		want           []Constraint
+		want           []Limit
 	}{
 		{num, "validation.IntBetween(1, 5)", between(1, 5)},
 		{flt, "validation.IntBetween(-5, (5))", between(-5, 5)},
@@ -142,7 +144,7 @@ func TestSourceValidators(t *testing.T) {
 		{str, "validation.StringInSlice(shared, fold)", nil},
 		{str, "validation.StringInSlice(shared, isFold())", nil},
 		{str, "validation.StringInSlice(shared)", nil},
-		{str, "validation.StringMatch(regexp.MustCompile(names.Bound), \"\")", []Constraint{{Kind: "regex", Pattern: "^b"}}},
+		{str, "validation.StringMatch(regexp.MustCompile(names.Bound), \"\")", []Limit{{Kind: "regex", Pattern: "^b"}}},
 		{str, "validation.StringMatch(regexp.MustCompile(\"\"), \"\")", nil},
 		{str, "validation.StringMatch(regexp.MustCompile(\"(\"), \"\")", nil},
 		{str, "validation.StringMatch(regexp.MustCompile(unknown), \"\")", nil},
@@ -170,7 +172,7 @@ func TestSourceValidators(t *testing.T) {
 		// Only a validator of a scalar applies to the argument itself.
 		{"schema.TypeList", "validation.IntAtLeast(1)", nil},
 	}
-	fields, want := map[string]string{}, map[string][]Constraint{}
+	fields, want := map[string]string{}, map[string][]Limit{}
 	for i, tc := range cases {
 		name := "f" + string(rune('a'+i/26)) + string(rune('a'+i%26))
 		fields[name] = "{Type: " + tc.typ + ", Optional: true, ValidateFunc: " + tc.validator + "}"
@@ -207,7 +209,7 @@ func TestSourceGroups(t *testing.T) {
 		"n": s + ", ExactlyOneOf: []string{\"o\"}}",
 		"o": s + ", ConflictsWith: []string{\"n\"}}",
 	}).Limits
-	want := map[string][]Constraint{
+	want := map[string][]Limit{
 		"c": {{Kind: "at_least_one_of", Fields: []string{"d", "e"}}},
 		"g": {{Kind: "required_with", Fields: []string{"f"}}},
 		"f": {{Kind: "required_with", Fields: []string{"g"}}},
@@ -344,7 +346,7 @@ func (Unlisted) Values() { panic(1) }
 	type request struct{ module, version, dir string }
 	var mu sync.Mutex
 	var asked []request
-	fetch := func(fail bool) fetchPackage {
+	fetch := func(fail bool) Fetch {
 		return func(_ context.Context, mod module.Version, dir string) (map[string][]byte, error) {
 			mu.Lock()
 			asked = append(asked, request{mod.Path, mod.Version, dir})
@@ -360,7 +362,7 @@ func (Unlisted) Values() { panic(1) }
 		}
 	}
 	names := []string{"exact", "fold", "direct", "values", "slice", "nothing", "plain", "recursive", "generic", "unlisted", "absent"}
-	want := map[string][]Constraint{
+	want := map[string][]Limit{
 		"exact":  {{Kind: "enum", Values: []string{"a", "b"}}},
 		"fold":   {{Kind: "enum", Values: []string{"a", "b"}, IgnoreCase: true}},
 		"direct": {{Kind: "enum", Values: []string{"a", "b"}, IgnoreCase: true}},
@@ -369,7 +371,7 @@ func (Unlisted) Values() { panic(1) }
 	}
 	for _, fail := range []bool{false, true} {
 		asked = nil
-		got, partial, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_thing": names}, fetch(fail))
+		got, partial, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_thing": names}, fetch(fail))
 		if err != nil || partial != fail {
 			t.Fatal(partial, err)
 		}
@@ -385,7 +387,7 @@ func (Unlisted) Values() { panic(1) }
 		}
 	}
 	// Without a way to read dependencies their lists are unknown.
-	got, partial, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{"x_thing": names}, nil)
+	got, partial, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_thing": names}, nil)
 	if err != nil || partial || len(got["x_thing"].Limits) != 0 {
 		t.Fatal(got, partial, err)
 	}

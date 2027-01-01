@@ -2,7 +2,7 @@
 # Download and run the pinned local provider sources in separate test
 # processes. The analyzer and release packages never fetch these sources.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../internal/provider"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 wire_check() {
@@ -12,7 +12,7 @@ wire_check() {
         "https://codeload.github.com/hashicorp/terraform-provider-local/zip/refs/tags/v$version"
     (cd "$scratch" && echo "$digest  source.zip" | shasum -a 256 --check)
     unzip -q "$scratch/source.zip" -d "$scratch"
-    LOCAL_PROVIDER_SOURCE="$scratch/terraform-provider-local-$version" bash wire.sh "$family"
+    LOCAL_PROVIDER_SOURCE="$scratch/terraform-provider-local-$version" bash ../../scripts/wire.sh "$family"
 }
 # HashiCorp local v2.5.3, commit 47a22a41fe30c6efc290d31d77309d96fb0264a2.
 wire_check framework 2.5.3 41b573749212dea59f06ec8480733ef2dcb3ce48d0cb678c05cfb858405a50f4
