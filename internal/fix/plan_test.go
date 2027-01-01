@@ -651,3 +651,25 @@ func TestPlanSkipsVarFiles(t *testing.T) {
 		}
 	}
 }
+
+// Without a lockfile the schema is a guess, so errors are warnings and a
+// repair needs --unsafe.
+func TestRepairableAssumedName(t *testing.T) {
+	for _, tc := range []struct {
+		code, severity string
+		safe, unsafe   bool
+	}{
+		{"TFCK-V001", "error", true, true}, {"TFCK-V001", "warning", false, true}, {"TFCK-V001", "deferred", false, false},
+		{"TFCK_EXTRA", "warning", true, true}, {"TFCK-V006", "error", false, false}, {"TFCK_TRY", "warning", false, true},
+	} {
+		d := analysis.Diagnostic{Code: tc.code, Severity: tc.severity}
+		d.Suggestion = "name"
+		if Repairable(d, false) != tc.safe || Repairable(d, true) != tc.unsafe {
+			t.Errorf("%s %s", tc.code, tc.severity)
+		}
+		d.AmbiguousSuggestion = true
+		if Repairable(d, false) || Repairable(d, true) != (tc.code == "TFCK_TRY") {
+			t.Errorf("ambiguous %s %s", tc.code, tc.severity)
+		}
+	}
+}

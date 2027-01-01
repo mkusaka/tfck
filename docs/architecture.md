@@ -1,5 +1,26 @@
 # Architecture
 
+## Packages
+
+Each package only imports those below it. `internal/analysis` knows nothing about the command line, the editor or edits.
+
+| Package | Purpose |
+| --- | --- |
+| `cmd/tfck` | Options (`options.go`), places (`places.go`), checks and actions (`check.go`), formats (`output.go`) and one file for each group of other commands |
+| `internal/lsp` | The index of declarations and references in a workspace. Search, rename, move and delete on the command line use it, and the editor session (`server.go`) as well |
+| `internal/fix` | Turns findings into edits and verifies them with a second analysis |
+| `internal/analysis` | Reads modules, evaluates them and reports findings |
+| `internal/provider` | Schemas, limits, the schema cache, and validation by a live provider |
+| `internal/provider/source` | Learns limits, replacements and defaults from the Go source of a provider |
+| `internal/builtin` | The functions of Terraform |
+| `internal/rule` | The list of diagnostic codes. Suppressions, levels, repairs and documentation use it |
+| `internal/pattern`, `internal/selector`, `internal/query`, `internal/graph`, `internal/marks`, `internal/docsearch` | Small parts without knowledge of each other |
+| `internal/mutate`, `internal/testutil` | Tools for tests |
+
+In `internal/analysis`, `module.go` reads and binds declarations, `instances.go` expands and checks them, `eval.go` evaluates expressions, and `cases.go` repeats this for permitted inputs. `reach.go`, `expansion_refs.go` and `facts.go` prove what holds for unknown values. The other files contain one topic each, named after it. The package is large because these checks share the evaluation state of a module. `internal/lsp` holds both the index and the protocol for a similar reason: a split would have exported about 110 names and separated nothing.
+
+Files that end in `_policy.go` contain small functions without dependencies whose contracts are [proven](../internal/provider/README.md#proof-reproducibility).
+
 ## Scope and decisions
 
 One module snapshot serves both the CLI and the stdio server. The main design constraint is preserving evidence when evaluation cannot produce a value. The offline analyzer never reads state as an input to inference. A configuration may explicitly read a file through a built-in, subject to the evaluator's file policy.
@@ -9,7 +30,7 @@ One module snapshot serves both the CLI and the stdio server. The main design co
 3. cty supplies conversion and partial values. A typed unknown, an unknown type, null and an empty collection have different behavior. For an unknown expansion, evaluate a representative instance. A known empty input produces no instance diagnostics. For a known object, bind entries separately to preserve heterogeneous shapes. Defer checks that could not be performed, not every unknown expansion. For example, an unknown condition still defers its check, but an input-only map with a valid `for_each` type does not defer the key check.
 4. Source tracing follows direct inputs and key-preserving projections. Fall back to the assignment when correlation cannot be established. Avoid printing dynamic keys or original values. The registry applies provider-specific marks before rendering trace attributes.
 5. Schema decoding, reviewed rules and raw validation RPCs are separate. Offline operation remains possible when no executable can start. The protocol fixture uses a separate process to avoid registering duplicate protobuf descriptors. Compiling a server into the client test binary previously caused a package initialization panic.
-6. The editor maintains immutable query inputs and a bounded parsed-file cache. The CLI shares syntax only within one run. Names and content digests control syntax reuse. Recompute semantic results when inputs change. Stale work is canceled before diagnostics are published.
+6. The editor maintains immutable query inputs and a bounded parsed-file cache. One run of the command reads each file once (`analysis.Disk`), and its roots and cases share the files, syntax trees and decoded schemas. Names and content digests control syntax reuse. Recompute semantic results when inputs change. Stale work is canceled before diagnostics are published.
 7. Provider schemas and connections are keyed by source address and resource type, resolved through each module's `required_providers`, aliases and remaps. Provider configurations share resource normalization, diagnostic locations and redaction. Function signatures supply types without executing the function. Discovery runs a package only if its hash is in the lockfile and atomically caches its schemas by source, version, `h1:` package hash and cache format. Static CLI and editor passes reopen the root lockfile and decode only requested entries; explicit snapshots take precedence. A cache miss does not start a provider. Editor sessions keep opt-in providers alive per root and publish static results first. Hover and most completion use the separate syntax index. Argument names come from the schema cache and the inputs of the called module.
 8. Automatic fixes are edits derived from findings, applied to an in-memory overlay and analyzed again. The analyzer itself never writes files. The command line and the editor share one locator for the token to replace.
 9. Decisions that must not be wrong, such as redaction, package verification and the meaning of silence about an expansion, are small pure functions with [proven contracts](../internal/provider/README.md#proof-reproducibility).
@@ -29,18 +50,16 @@ Only debug and expression queries collect the full declaration graph. The output
 
 ## Performance
 
-Symbolic diagnosis analyzes the module once in general and once per [case](rules.md#cases), in parallel. The cases dominate the cost, so they share source files, syntax trees and facts derived from syntax, and each case evaluates only the root declarations that depend on the assumed inputs. A property test compares this with evaluating everything. The command sets a garbage collection target of 400 percent, which trades memory for time in a short process. Above 512 MiB it collects more often. Set `GOGC` and `GOMEMLIMIT` to choose other values.
+Symbolic diagnosis analyzes each root module once in general and once per [case](rules.md#cases), in parallel. Four things keep this fast:
 
-Median wall time and processor time for one root module with cached provider schemas, on an 18-core Apple silicon laptop, before and after this sharing:
+- Cases share source files, syntax trees and facts derived from syntax, and each case evaluates only the root declarations that depend on the assumed inputs. A property test compares this with evaluating everything.
+- Roots share the files and decoded resource types of a run.
+- Values of nested blocks are built in one pass and only where they are needed. Some provider types, such as web ACLs, have thousands of nested attributes, and comparing or copying such a type costs more than all checks. A property test compares the single pass with the general steps.
+- The command sets a garbage collection target of 400 percent, which trades memory for time in a short process. Above 512 MiB it collects more often. Set `GOGC` and `GOMEMLIMIT` to choose other values.
 
-| Module | Before | After |
-| --- | --- | --- |
-| terraform-aws-vpc | 410 ms, 3.3 s CPU | 83 ms, 0.6 s CPU |
-| terraform-aws-eks | 357 ms, 2.9 s CPU | 119 ms, 0.8 s CPU |
-| google-kubernetes-engine, beta-private-cluster | 496 ms, 4.4 s CPU | 186 ms, 1.7 s CPU |
-| avm-res-compute-virtualmachine | 240 ms, 1.8 s CPU | 107 ms, 0.7 s CPU |
+PERFTABLE
 
-To measure or profile the whole command, set `TFCK_BENCH_ROOTS` to a path list of real roots, or leave it unset for a generated module:
+To measure or profile the whole command, set `TFCK_BENCH_ROOTS` to a path list of real directories and `TFCK_BENCH_CACHE` to a schema cache. Without them the benchmark uses a generated module and no schemas.
 
 ```sh
 go test ./cmd/tfck -run '^$' -bench BenchmarkDiagnose -benchmem -cpuprofile cpu.out -memprofile mem.out

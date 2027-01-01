@@ -20,7 +20,7 @@ The validation and fallback rules apply to both profiles. Warnings about nulls t
 
 ### Override files
 
-`override.tf`, `override.tf.json`, `*_override.tf`, and `*_override.tf.json` are applied after base files, in filename order. Overrides replace attributes and whole groups of nested blocks of the same type, including dynamic blocks. Resource lifecycle settings merge by argument, locals by name, and `required_providers` by provider name. A backend or cloud override replaces the previous backend configuration. An override that requires a base declaration reports **TFCK_REQUIRED** if none matches. Findings use the source range of the argument that survives the merge, so editor diagnostics and `tfck fix` can target the file that supplied it. Ambiguous JSON merges and unsupported override semantics produce **TFCK_SCOPE** instead of guessing at the resulting declaration.
+`override.tf`, `override.tf.json`, `*_override.tf`, and `*_override.tf.json` are applied after base files, in filename order. Overrides replace attributes and whole groups of nested blocks of the same type, including dynamic blocks. Resource lifecycle settings merge by argument, locals by name, and `required_providers` by provider name. A backend or cloud override replaces the previous backend configuration. An override that requires a base declaration reports **TFCK_REQUIRED** if none matches. Findings use the source range of the argument that survives the merge, so editor diagnostics and `tfck --fix` can target the file that supplied it. Ambiguous JSON merges and unsupported override semantics produce **TFCK_SCOPE** instead of guessing at the resulting declaration.
 
 `TestStaticLanguageTerraformValidate` records provider-free cases against Terraform 1.15.0, including cases where validate and tfck intentionally differ. Set `TFCK_TERRAFORM` to enable the comparison. Set `TFCK_TERRAFORM_TESTDATA` as well to compare Terraform's configuration corpus.
 
@@ -40,7 +40,7 @@ Symbolic analysis keeps inputs unknown, so it misses errors that need one partic
 - each `*.tfvars` and `*.tfvars.json` file in the root, or up to two directories below it if they hold no configuration (such as `envs/prod.tfvars`), combined with the defaults and the files that Terraform loads by itself. One run then covers every environment that has a file,
 - without such files, every input with a default omitted at once. A failure means that a caller has to set an input that looks optional; remove its default to say so.
 
-A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor and `--fix` do not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
+A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor adds the findings of cases in the background, after the general ones. `--fix` does not analyze cases, and concrete mode has only one. At most 512 values and 512 files are tried.
 
 ## Test files
 
@@ -75,7 +75,7 @@ These checks need a schema, but no catalog and no list maintained in tfck.
 
 Provider diagnostics name identifier-only paths such as `ingress.from_portt`, without indices, labels or values. Native HCL uses the argument name for unsupported or computed arguments, the expression (or its traceable input) for a rejected value, and a block header for missing arguments or block counts. If an RPC path cannot identify a single block, tfck uses the closest unambiguous header. JSON retains expression-level ranges for nested values.
 
-A possibly null value does not trigger a computed-only (`TFCK-V003`), deprecated (`TFCK-V004`) or conversion (`TFCK-V006`) finding offline. The live provider can still reject the configuration. An unsupported argument name (`TFCK-V001`) is an error even when its value is null.
+A possibly null value does not trigger a computed-only (`TFCK-V003`) or deprecated (`TFCK-V004`) finding offline. A conversion (`TFCK-V006`) is different: a list never becomes a number, not even if it is null, so Terraform rejects `delay_seconds = var.names` whatever the value is. tfck reports that for unknown values as well, and as a warning if only the entries of an unknown collection have the wrong type. The live provider can still reject other configurations. An unsupported argument name (`TFCK-V001`) is an error even when its value is null.
 
 Unsupported object attributes name the requested attribute and list up to eight valid attribute identifiers on an unmarked object. A nearby spelling is suggested when available. Undeclared references name the missing declaration. A suggestion replaces just the last label if that is the only difference, or shows the full address otherwise. Type errors show the expected and actual types when available. For example, `object({name=string, port=number})` describes an object with two fields. Diagnostics do not copy raw HCL error text or include input values in their IDs.
 
@@ -141,7 +141,7 @@ Suppressed findings do not affect the exit status, appear in editor diagnostics 
 
 ## Automatic fixes
 
-`tfck --fix` applies verified edits in native `.tf` files of the selected places. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. It also skips edits to local modules outside of these places, names the directory to add, and never writes those edits even with `--unsafe`. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry.
+`tfck --fix` applies verified edits in native `.tf` files of the selected places. It skips installed modules, symlinks, `.terraform`, JSON, variable input files, and the lockfile. It also skips edits to local modules outside of these places, names the directory to add, and never writes those edits even with `--unsafe`. Safe fixes require a unique nearest spelling and a source position that identifies the token. In particular, a shape observed only in one instance or loop element is not enough to repair an attribute. Object key replacements are skipped if the proposed key could overwrite an existing entry. If no lockfile selects the version of the provider, the repair of a misspelled argument counts as unsafe.
 
 | Diagnostic | Safety | When an edit is available |
 | --- | --- | --- |
@@ -334,15 +334,6 @@ A configured nested block may not contain its computed output fields yet. When t
 - **TFCK_SCHEMA** is deferred and names the selected source when its schema is unavailable. The message explains how to fill the schema cache or pass a snapshot. tfck does not check against a schema known to belong to a different source, even if it exports the same type. Ephemeral resource values are redacted, including when the number of instances is unknown.
 - A conflicting locked provider version causes `TFCK-V011` and defers checks from the stale catalog. Independent schema and RPC checks continue. For a direct constraint query, `tfck constraints TYPE.FIELD --root DIR --catalog FILE` returns exit 2 when the selected catalog is unavailable.
 
-## Other codes
+## All codes
 
-| Code | Meaning |
-| --- | --- |
-| `TFCK_TYPE` | An input or module argument does not convert to the declared type |
-| `TFCK_EACH` | `for_each` is not a map, an object or a set of strings |
-| `TFCK_FUNCTION` | A provider function does not exist or is called with the wrong arguments |
-| `TFCK_CHECK_DATA` | A data source in a `check` block uses an argument that is not allowed there |
-| `TFCK_LIMIT` | An expansion was too large to analyze completely |
-| `TFCK-V002` | A required provider argument or block is missing |
-| `TFCK-V007` | A value or a combination of arguments violates a reviewed constraint catalog, or the [source of the provider](#limits-from-provider-source) |
-| `TFCK-V009` | The live provider did not finish a validation request |
+[Diagnostic codes](codes.md) lists every code with its usual level and repair, and `tfck docs CODE` prints what this documentation says about one. Two of them only say that a check was not finished: **TFCK_LIMIT** is deferred if an expansion is too large to analyze completely, and **TFCK-V009** if the live provider did not answer a validation request.

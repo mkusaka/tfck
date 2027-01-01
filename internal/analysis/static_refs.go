@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 
@@ -82,7 +83,19 @@ func (m *module) undeclared(key string, r hcl.Range) {
 	suggestion, ambiguous := provider.ClosestMatch(key, candidates)
 	prefix := key[:strings.LastIndexByte(key, '.')+1]
 	details := provider.Details{Suggestion: strings.TrimPrefix(suggestion, prefix), AmbiguousSuggestion: ambiguous}
-	m.addDetails(details, "TFCK_REFERENCE", "error", "Undeclared reference "+key+". try and can cannot catch an undeclared name.", r)
+	message := "Undeclared reference " + key
+	if m.recovers(r) {
+		message += ". try and can cannot catch an undeclared name."
+	}
+	m.addDetails(details, "TFCK_REFERENCE", "error", message, r)
+}
+
+// recovers reports whether try or can stands before a place on its line.
+func (m *module) recovers(r hcl.Range) bool {
+	src := m.sources[r.Filename]
+	before := src[:min(len(src), max(0, r.Start.Byte))]
+	line := before[bytes.LastIndexByte(before, '\n')+1:]
+	return bytes.Contains(line, []byte("try(")) || bytes.Contains(line, []byte("can("))
 }
 
 // Nested provider arguments can have names such as source or version, so

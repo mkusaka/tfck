@@ -22,8 +22,11 @@ Two principles decide most trade-offs:
 | Local modules outside the root and installed modules | Done | [Rules](rules.md#installed-modules) |
 | Provider upgrades: a changed lockfile makes its root affected, and the new schema shows removed and deprecated arguments | Done | [README](../README.md#pull-requests) |
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
-| Cached schemas for static CLI and editor diagnostics | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
+| Cached schemas for static CLI and editor diagnostics, also without a lockfile | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
+| Limits, replacements and defaults from the source of a provider | Done for the older SDK; validators of the plugin framework are left out | [Rules](rules.md#limits-from-provider-source) |
+| Finding, renaming, moving and deleting code with all references | Done | [Query](query.md) |
+| Support for coding agents: a skill, explanations by code, repairs in JSON | Done | [README](../README.md#coding-agents) |
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |
 | Validation of moved, removed and import targets, provider blocks and functions, check data sources, and built-in provisioners and connections | Done for configuration-only checks; unavailable schemas and runtime-only checks are deferred | [Rules](rules.md#state-migration-and-import-blocks) |
 | Editor diagnostics including cases, provider validation, quick fixes, hover, completion of references and arguments, navigation, rename | Done | [Editor notes](../internal/lsp/README.md) |
@@ -68,7 +71,7 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 - **Running a provider is an explicit choice.** It executes third-party code. Discovery accepts only a package whose `h1:` hash is in the lockfile. Static analysis stays the default everywhere, including the editor.
 - **Reports show ordinary values and hide marked ones.** An earlier version withheld every value, which left a reader unable to repair a finding from the report. If any value of a resource is sensitive, ephemeral or write-only, its provider text and rejected value are withheld as a whole, because the provider sees the unmarked configuration and may quote any part of it. The debug trace still contains no values.
 - **An error in an instance of unknown count is an error.** It has `possible` certainty, since the instance may not exist, but every existing instance would fail.
-- **Ask the provider instead of maintaining constraint lists.** Catalogs remain for offline use. Extracting validators from provider source was considered and dropped, because probing the live validator covers the same cases without a list to maintain.
+- **Ask the provider instead of maintaining constraint lists.** Its schema, its source and its validation request all say what it accepts. Reading the source was first dropped in favor of the live validator, and added later: it needs no running provider, and it is the only place that says which change replaces a resource. What the reader does not recognize is left out. Catalogs remain for rules that none of these states.
 - **Cases instead of value propagation.** Repeating the analysis per permitted value reuses every existing rule through locals, modules and providers. Tracking value sets through each kind of expression would have to be built and proven for each one.
 - **Findings about installed modules are limited to errors and unchecked parts.** The reader cannot edit that code, so advice about its style or intent is dropped.
 - **A stale installation is not analyzed.** If the recorded source or version no longer matches the call, the module stays deferred until `tfck init` runs again.
@@ -86,7 +89,8 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 
 | Evidence | Coverage and boundaries |
 | --- | --- |
-| [Gobra proofs](../internal/provider/README.md#proof-reproducibility) | Default and constraint decisions, length bounds, expansion and budget decisions, the spread of a change to calling modules, diagnostic certainty and exit precedence, provider package and RPC policies, edit conflicts and preserved byte gaps, editor byte ranges and UTF-16 column steps. |
+| [Gobra proofs](../internal/provider/README.md#proof-reproducibility) | Default and constraint decisions, length bounds, expansion and budget decisions, the spread of a change to calling modules, diagnostic certainty and exit precedence, provider package and RPC policies, edit conflicts and preserved byte gaps, editor byte ranges and UTF-16 column steps, and what a deletion may take besides the selected code. |
+| [Mutation tests](../scripts/mutate.sh) | `internal/mutate` changes one condition or statement at a time and runs the tests that reach it. CI requires that the tests notice every change of the proven functions and of the small packages, apart from a counted number without an effect. For other packages it lists what no test notices. |
 | Generated properties | Findings for one input value hold for random other inputs, a variable file gives the same errors as a concrete run, and override files equal a module merged by hand. A definite finding is checked at the same site with partial and complete sampled inputs; symbolic and concrete runs are compared with cached runs. Generated cases check redaction in diagnostic and trace formats and editor diagnostics, and compare whole-file splices with right-to-left edits. |
 | Example tests and external checks | HCL parsing, refinement and instance selection, input precedence, cty conversions, root and symlink handling, token targeting and edit rebasing, editor rename and transport, provider path selection and live RPC. Unicode round trips are also fuzzed. These checks do not prove all paths or inputs. |
 
