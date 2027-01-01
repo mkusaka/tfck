@@ -3,6 +3,7 @@ package builtin
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,6 +223,39 @@ func TestFilesetIrregular(t *testing.T) {
 		got, err = f.Call([]value{cty.StringVal("closed"), cty.StringVal("*")})
 		if err != nil || got.IsKnown() {
 			t.Errorf("fileset of a closed directory = %#v %v, want unknown", got, err)
+		}
+	}
+}
+
+// An unknown argument never makes a valid call fail.
+func TestCallsWithUnknownArguments(t *testing.T) {
+	m := Functions("")
+	samples := []value{
+		cty.DynamicVal, cty.UnknownVal(str), cty.UnknownVal(num), cty.UnknownVal(cty.List(str)), cty.UnknownVal(cty.Set(str)), cty.UnknownVal(cty.Map(str)),
+		cty.StringVal("a"), cty.ListVal([]value{cty.StringVal("a")}), cty.EmptyTupleVal, cty.EmptyObjectVal, cty.NullVal(dyn),
+		cty.UnknownVal(str).RefineNotNull(), cty.UnknownVal(cty.List(str)).RefineNotNull(), cty.DynamicVal.Mark("sensitive"),
+	}
+	for _, name := range []string{"coalesce", "length"} {
+		for _, a := range samples {
+			for _, b := range samples {
+				args := []value{a, b}
+				if name == "length" {
+					args = args[:1]
+				}
+				var types []typ
+				for _, v := range args {
+					types = append(types, v.Type())
+				}
+				want, err := m[name].ReturnType(types)
+				if err != nil || name == "length" && (a.IsNull() || a.Type() == num) {
+					continue
+				}
+				got, err := m[name].Call(args)
+				known := !slices.ContainsFunc(args, func(v value) bool { u, _ := v.Unmark(); return !u.IsWhollyKnown() })
+				if err != nil && !known || err == nil && want != dyn && !got.Type().Equals(want) {
+					t.Errorf("%s(%#v) = %#v, %v", name, args, got, err)
+				}
+			}
 		}
 	}
 }
