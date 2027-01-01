@@ -43,6 +43,15 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 	for name, f := range b.fields {
 		path := prefix + name
 		for _, limit := range limits[path] {
+			if limit.Kind == "block_count" {
+				if f.isBlock && (f.mode == "list" || f.mode == "set") && f.min == 0 && f.max == 0 {
+					f.min, f.max = uint64(max(limit.Min, 0)), uint64(max(limit.Max, 0))
+					if f.min > 0 {
+						out.required = append(slices.Clip(out.required), name)
+					}
+				}
+				continue
+			}
 			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase}
 			if len(c.Fields) == 0 {
 				if c.Kind == "regex" {

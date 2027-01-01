@@ -189,7 +189,8 @@ func run(dir string, by []string, only *regexp.Regexp, jobs int) (int, error) {
 		}
 		work = append(work, func() {
 			if survived[id] = !killed(suites, id, reached[id]); survived[id] {
-				fmt.Printf("survived %s: %s\n", mutants[id].where, mutants[id].what)
+				// Not "FILE:LINE:COLUMN: TEXT", which GitHub shows as an error.
+				fmt.Printf("survived: %s at %s\n", mutants[id].what, mutants[id].where)
 			}
 		})
 	}

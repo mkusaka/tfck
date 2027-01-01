@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -100,5 +101,56 @@ func StringMatch(pattern, message string) validator.String { return check{patter
 	}
 	if len(fetched) != 1 || fetched[0] != "example.com/sdk types" {
 		t.Errorf("fetched %v, want only the list of values", fetched)
+	}
+}
+
+func TestFrameworkBlocks(t *testing.T) {
+	const imports = "import (\"" + frameworkHelpers + "listvalidator\"; \"" + frameworkHelpers + "setvalidator\")\n"
+	block := func(kind, rest string) string {
+		return "schema." + kind + "NestedBlock{NestedObject: schema.NestedBlockObject{}, " + rest + "}"
+	}
+	blocks := []struct {
+		text     string
+		min, max int64
+	}{
+		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtMost(1)}"), 1, 1},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(3), listvalidator.SizeAtMost(2)}"), 0, 2},
+		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4)}"), 0, 4}, // None at all is fine.
+		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4), listvalidator.IsRequired()}"), 2, 4},
+		{block("Set", "Validators: []validator.Set{setvalidator.IsRequired(), setvalidator.SizeAtLeast(3)}"), 3, 0},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(1)}"), 0, 0},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(unknown)}"), 0, 0},
+		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtLeast(3), listvalidator.SizeAtMost(2)}"), 0, 0},
+		{block("List", "Validators: []validator.List{listvalidator.UniqueValues()}"), 0, 0},
+		{block("Single", "Validators: []validator.List{listvalidator.IsRequired()}"), 0, 0},
+		{"schema.ListAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0},
+	}
+	// The attributes alone are less than half of the names.
+	body := "func now() { _ = schema.Schema{Attributes: map[string]schema.Attribute{\"name\": schema.StringAttribute{Required: true}}, Blocks: map[string]schema.Block{\n"
+	names := []string{"name"}
+	for i, b := range blocks {
+		name := "b" + string(rune('a'+i))
+		names = append(names, name)
+		body += "\"" + name + "\": " + b.text + ",\n"
+	}
+	body += "}} }\n"
+	// Old states have schemas of their own, without validators.
+	old := strings.NewReplacer("func now() { _ =", "func before() schema.Schema { return", "}} }", "}} }").Replace(body)
+	old = regexp.MustCompile(`Validators: [^\n]*\}\},`).ReplaceAllString(old, "},")
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+		"go.mod":     "module example.com/provider\n",
+		"s/thing.go": "package s\n" + imports + "var _ = \"x_thing\"\n" + body + old + "func move() { v := before(); _ = resource.StateUpgrader{PriorSchema: &v} }\n",
+	}), map[string][]string{"x_thing": names}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range blocks {
+		var want []Limit
+		if b.min != 0 || b.max != 0 {
+			want = []Limit{{Kind: "block_count", Min: b.min, Max: b.max}}
+		}
+		if limits := got["x_thing"].Limits[names[i+1]]; !reflect.DeepEqual(limits, want) {
+			t.Errorf("%s: got %+v, want %+v", b.text, limits, want)
+		}
 	}
 }

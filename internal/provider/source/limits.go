@@ -161,24 +161,80 @@ func (s *reader) integer(sc scope, e ast.Expr) (int64, bool) {
 	return 0, false
 }
 
+// helperName names a validator of the SDK, such as IntBetween, or of the
+// framework, such as int64validator.Between.
+func helperName(sc scope, e ast.Expr) string {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	alias, ok := sel.X.(*ast.Ident)
+	if !ok || sc.file.locals[alias.Name] {
+		return ""
+	}
+	target := sc.file.imports[alias.Name]
+	if kind, ok := strings.CutPrefix(target, frameworkHelpers); ok {
+		return kind + "." + sel.Sel.Name
+	} else if target == validationPackage {
+		return sel.Sel.Name
+	}
+	return ""
+}
+
+// blockCount reads how many blocks the validators of a nested block permit.
+// The framework hides this from the schema. Except for IsRequired, they accept
+// that there is none.
+func (s *reader) blockCount(sc scope, validators []ast.Expr) []Limit {
+	c := Limit{Kind: "block_count"}
+	required, least := false, int64(1)
+	for _, v := range validators {
+		call, ok := v.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		kind, name, _ := strings.Cut(helperName(sc, call.Fun), ".")
+		if kind != "listvalidator" && kind != "setvalidator" {
+			continue
+		}
+		var n []int64
+		for _, a := range call.Args {
+			if i, ok := s.integer(sc, a); ok {
+				n = append(n, i)
+			}
+		}
+		if len(n) != len(call.Args) {
+			continue
+		}
+		lower, upper := int64(0), int64(0)
+		switch {
+		case name == "IsRequired":
+			required = true
+		case name == "SizeAtLeast" && len(n) == 1:
+			lower = n[0]
+		case name == "SizeAtMost" && len(n) == 1:
+			upper = n[0]
+		case name == "SizeBetween" && len(n) == 2:
+			lower, upper = n[0], n[1]
+		}
+		least = max(least, lower)
+		if upper > 0 && (c.Max == 0 || upper < c.Max) {
+			c.Max = upper
+		}
+	}
+	if required {
+		c.Min = least
+	}
+	if c.Min == 0 && c.Max == 0 || c.Max != 0 && c.Min > c.Max {
+		return nil
+	}
+	return []Limit{c}
+}
+
 // limits reads a ValidateFunc made of the validators of the plugin SDK. Of a
 // conjunction it keeps the parts that it understands.
 func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if depth > 6 {
 		return nil
-	}
-	helper := func(e ast.Expr) string {
-		if sel, ok := e.(*ast.SelectorExpr); ok {
-			if alias, ok := sel.X.(*ast.Ident); ok && !sc.file.locals[alias.Name] {
-				target := sc.file.imports[alias.Name]
-				if kind, ok := strings.CutPrefix(target, frameworkHelpers); ok {
-					return kind + "." + sel.Sel.Name
-				} else if target == validationPackage {
-					return sel.Sel.Name
-				}
-			}
-		}
-		return ""
 	}
 	bounded := func(kind string, lower, upper ast.Expr) []Limit {
 		c := Limit{Kind: kind, Min: math.MinInt64, Max: math.MaxInt64}
@@ -197,7 +253,7 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		}
 		return []Limit{c}
 	}
-	switch helper(e) {
+	switch helperName(sc, e) {
 	case "IsPortNumber":
 		return []Limit{{Kind: "integer_range", Min: 1, Max: 65535}}
 	case "StringIsNotEmpty":
@@ -212,7 +268,7 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if !ok {
 		return nil
 	}
-	name, args := helper(call.Fun), call.Args
+	name, args := helperName(sc, call.Fun), call.Args
 	if name == "stringvalidator.OneOf" || name == "stringvalidator.OneOfCaseInsensitive" {
 		list := ast.Expr(&ast.CompositeLit{Type: &ast.ArrayType{}, Elts: args})
 		if call.Ellipsis != token.NoPos {
