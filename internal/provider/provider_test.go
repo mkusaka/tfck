@@ -113,7 +113,11 @@ func TestPossiblyNullProviderArguments(t *testing.T) {
 		}
 		reg := &Registry{types: map[string]*block{"example": b}}
 		validate := func(value cty.Value, unsupported bool) []Diagnostic {
-			attrs := map[string]cty.Value{"computed": value, "legacy": value, "shape": value}
+			shape := value
+			if definite, _ := presence(value); !definite { // No string converts to a list, not even null.
+				shape = cty.UnknownVal(cty.List(cty.String)).WithSameMarks(value)
+			}
+			attrs := map[string]cty.Value{"computed": value, "legacy": value, "shape": shape}
 			if unsupported {
 				attrs["unknown"] = value
 			}
@@ -149,7 +153,7 @@ func TestPossiblyNullProviderArguments(t *testing.T) {
 			var got []string
 			for _, d := range ds {
 				got = append(got, d.Code+":"+d.Attribute)
-				if !strings.Contains(d.Message, d.Attribute) || d.Actual != "" {
+				if !strings.Contains(d.Message, d.Attribute) || d.Actual != "" && (d.Code != "TFCK-V006" || d.Actual != "string" || v.IsMarked()) {
 					t.Fatal(d)
 				}
 			}
@@ -321,7 +325,7 @@ func TestGroupDefault(t *testing.T) {
 	}
 	for _, materialize := range []bool{false, true} {
 		var nullable diagnostics
-		b.normalize("", map[string]cty.Value{"group": cty.UnknownVal(cty.String)}, &nullable, materialize)
+		b.normalize("", map[string]cty.Value{"group": cty.DynamicVal}, &nullable, materialize)
 		if len(nullable) != 0 {
 			t.Fatal("possibly null group must stay silent", nullable)
 		}

@@ -49,6 +49,7 @@ type Diagnostic struct {
 	Details
 	Source   int // caller's source for the innermost block that can be identified
 	topLevel bool
+	untyped  bool // Only the type of an unknown value is wrong.
 	rpcPath  *tftypes.AttributePath
 }
 
@@ -415,6 +416,10 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 	n := 0
 	for _, d := range ds {
 		d.nameAttribute()
+		if d.untyped && d.Possible {
+			d.Severity = "warning" // Terraform has no type for the iterator of an unknown collection.
+		}
+		d.untyped = false
 		if n > 0 {
 			prev := &ds[n-1]
 			same := *prev
@@ -428,6 +433,31 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 		n++
 	}
 	return ds[:n]
+}
+
+// ValidateAbsent checks the written content of a dynamic block that has no
+// entries. Terraform only looks at it once there is an entry.
+func (r *Registry) ValidateAbsent(ctx context.Context, resource, path string, item BlockInstance) []Diagnostic {
+	b := r.schema(resource)
+	for name := range strings.SplitSeq(strings.TrimSuffix(path, "."), ".") {
+		if b == nil {
+			return nil
+		}
+		b = b.fields[name].blockForm().nested
+	}
+	if b == nil || ctx.Err() != nil {
+		return nil
+	}
+	var ds diagnostics
+	b.normalizeBlocks(path, blockAttributes(item.Value), item.Children, &ds, false, nil)
+	ds = slices.DeleteFunc(ds, func(d Diagnostic) bool { return d.Severity != "error" })
+	for i := range ds {
+		d := &ds[i]
+		d.nameAttribute()
+		d.Severity, d.Possible = "warning", true
+		d.Message = strings.TrimSuffix(d.Message, ".") + ", once the collection of this dynamic block has entries."
+	}
+	return ds
 }
 
 func (d *Diagnostic) nameAttribute() {
@@ -992,8 +1022,15 @@ func (f field) badCount(path string, count int, show bool, ds *diagnostics) {
 }
 
 func mismatch(path string, ty cty.Type, v cty.Value, ds *diagnostics) cty.Value {
-	if configured, _ := presence(v); configured {
-		ds.fail("TFCK-V006", path, "Value cannot be converted to the provider's declared type.", Details{Expected: TypeName(ty), Actual: Display(v)})
+	// No value of some types converts, not even null. Terraform then rejects an unknown one as well.
+	never := !v.Type().Equals(ty) && convert.GetConversionUnsafe(v.Type(), ty) == nil
+	if configured, _ := presence(v); configured || never {
+		actual := Display(v)
+		if actual == "" && !v.IsMarked() {
+			actual = TypeName(v.Type())
+		}
+		ds.fail("TFCK-V006", path, "Value cannot be converted to the provider's declared type.", Details{Expected: TypeName(ty), Actual: actual})
+		(*ds)[len(*ds)-1].untyped = !configured
 	}
 	return cty.UnknownVal(ty).WithSameMarks(v)
 }

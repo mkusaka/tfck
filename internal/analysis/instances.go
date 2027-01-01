@@ -340,8 +340,9 @@ type providerSource struct {
 	attrs  hcl.Attributes
 	scope  bindings
 	depth  int
-	path   string           // Names of the enclosing blocks, each followed by a dot.
-	gates  []hcl.Expression // Collections of the enclosing dynamic blocks.
+	path   string                  // Names of the enclosing blocks, each followed by a dot.
+	gates  []hcl.Expression        // Collections of the enclosing dynamic blocks.
+	absent *provider.BlockInstance // Content of a dynamic block without entries.
 }
 
 func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[]providerSource, depth int, schema string) provider.NestedBlocks {
@@ -376,7 +377,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 					scope = maps.Clone(scope)
 					delete(scope, "each")
 				}
-				*sources = append(*sources, providerSource{header, b, attrs, scope, depth, path, slices.Clone(m.blockGates)})
+				*sources = append(*sources, providerSource{header: header, body: b, attrs: attrs, scope: scope, depth: depth, path: path, gates: slices.Clone(m.blockGates)})
 				item.Source = len(*sources)
 			}
 			group.Instances = append(group.Instances, item)
@@ -515,6 +516,9 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 				m.checkReferenceExpr(labels.Expr, inner)
 			}
 			m.checkNestedBody(contents[0].Body, inner)
+			if sources != nil && m.assume == nil {
+				m.absentContent(name, contents[0], sources, depth, m.blockPath)
+			}
 			continue
 		}
 		remaining := coll.LengthInt()
@@ -531,6 +535,37 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		vals[name] = nestedValue(group)
 	}
 	return grouped
+}
+
+// absentContent records the shape of a block that no entry of a collection
+// creates here. Only constants have values: the rest of the content may rely
+// on the entry that is missing.
+func (m *module) absentContent(name string, block *hcl.Block, sources *[]providerSource, depth int, outer string) {
+	body, ok := block.Body.(*hclsyntax.Body)
+	if !ok {
+		return
+	}
+	path, attrs, vals, children := outer+name+".", m.attributesOf(body), bindings{}, provider.NestedBlocks{}
+	for k, a := range attrs {
+		vals[k] = m.valueOutside(a.Expr)
+		if len(m.syntaxOf(a.Expr).variables) > 0 {
+			vals[k] = cty.DynamicVal
+		}
+	}
+	for _, inner := range body.Blocks {
+		child, content := inner.Type, inner.AsHCLBlock()
+		if child == "dynamic" && len(inner.Labels) == 1 {
+			contents := m.blocksOf(inner.Body, "content")
+			if child = inner.Labels[0]; len(contents) != 1 {
+				continue
+			}
+			content = contents[0]
+		}
+		vals[child], children[child] = cty.DynamicVal, provider.BlockGroup{UnknownCount: true}
+		m.absentContent(child, content, sources, depth+1, path)
+	}
+	*sources = append(*sources, providerSource{header: block.DefRange, body: body, attrs: attrs, depth: depth, path: path,
+		absent: &provider.BlockInstance{Value: cty.ObjectVal(vals), Children: children}})
 }
 
 func dynamicElement(t cty.Type) (key, value cty.Value) {
@@ -661,7 +696,14 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 		}
 		m.checkValidation(resource, attrs, vals, nested, diagnostics)
 		m.checkReachable(resource, "", attrs, scope, nil, vals, nested, diagnostics)
-		for _, s := range sources {
+		for i, s := range sources {
+			if s.absent != nil {
+				for _, d := range m.Provider.ValidateAbsent(m.ctx, resource, s.path, *s.absent) {
+					d.Source = i + 1
+					diagnostics = append(diagnostics, d)
+				}
+				continue
+			}
 			m.checkReachable(resource, s.path, s.attrs, s.scope, s.gates, nil, nil, nil)
 		}
 		if b.Type != "ephemeral" {
