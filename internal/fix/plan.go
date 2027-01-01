@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/rule"
 )
 
 type Edit struct {
@@ -246,17 +247,18 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 	return repairs, nil
 }
 
+// Repairable reports whether a repair of a finding may exist. Only Plan can
+// tell whether it holds.
+func Repairable(d analysis.Diagnostic, unsafe bool) bool {
+	return safeName(d) || unsafe && unsafeCode(d.Code)
+}
+
 func safeName(d analysis.Diagnostic) bool {
-	if d.Suggestion == "" || d.AmbiguousSuggestion {
+	r, _ := rule.Lookup(d.Code)
+	if r.Fix != "safe" || d.Suggestion == "" || d.AmbiguousSuggestion {
 		return false
 	}
-	switch d.Code {
-	case "TFCK_HIDDEN_ATTRIBUTE", "TFCK_EXTRA":
-		return true
-	case "TFCK_EXPRESSION", "TFCK_REFERENCE", "TFCK-V001", "TFCK_ARGUMENT", "TFCK_BLOCK":
-		return d.Severity == "error"
-	}
-	return false
+	return r.Level == "warning" || d.Severity == "error"
 }
 
 type skippedEdit struct {

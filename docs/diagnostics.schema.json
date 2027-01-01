@@ -92,6 +92,43 @@
           "provider_message": {
             "type": "string",
             "description": "Provider diagnostic text when safe to report. Omitted in analyses using TF_VAR_ inputs."
+          },
+          "fix": {
+            "description": "The repair that --fix would make, verified by a second analysis. Apply its edits together.",
+            "type": "object",
+            "required": [
+              "safety",
+              "edits"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "safety": {
+                "enum": [
+                  "safe",
+                  "unsafe"
+                ],
+                "description": "unsafe needs --unsafe and a review."
+              },
+              "edits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "range",
+                    "replacement"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "range": {
+                      "$ref": "#/$defs/location"
+                    },
+                    "replacement": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

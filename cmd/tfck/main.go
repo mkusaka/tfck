@@ -15,12 +15,16 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/mkusaka/tfck"
 	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/fix"
 	"github.com/mkusaka/tfck/internal/lsp"
 	"github.com/mkusaka/tfck/internal/provider"
 )
 
 type files []string
+
+var commands = []string{"init", "schema", "affected", "debug", "type", "explain", "constraints", "catalog", "lsp", "docs", "skill", "version"}
 
 func (f *files) String() string     { return "variable files" }
 func (f *files) Set(s string) error { *f = append(*f, s); return nil }
@@ -35,7 +39,8 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `Agents: start with tfck docs, or tfck docs search "QUERY" with an English query or a diagnostic code.
+const usage = `Agents: tfck skill explains how to work with tfck. tfck docs CODE explains a finding,
+and tfck docs search "QUERY" finds the rest. Use --format json for fixes and exact ranges.
 
 tfck checks, finds and changes Terraform configurations without state.
 
@@ -97,8 +102,9 @@ Other commands
   tfck type EXPR, tfck explain EXPR  Inspect an expression in the module of --root DIR
   tfck constraints TYPE.FIELD --catalog FILE, tfck catalog MANIFEST...
   tfck lsp                           Start the language server on stdio
-  tfck docs [ID], tfck docs search "QUERY"
+  tfck docs [ID | CODE], tfck docs search "QUERY"
                                      Browse the documentation of this version offline
+  tfck skill                         Print the skill for coding agents
   tfck version
   A directory with such a name needs ./ in front.
 
@@ -133,6 +139,11 @@ func run(args []string, out, errOut io.Writer) (exit int) {
 	case "catalog":
 		if provider.GenerateCatalog(out, args[1:]...) != nil {
 			return fail("Invalid constraint manifest")
+		}
+		return 0
+	case "skill":
+		if _, err := io.WriteString(out, tfck.Skill); err != nil {
+			return 2
 		}
 		return 0
 	case "docs":
@@ -349,6 +360,7 @@ func printReport(out io.Writer, format string, r jsonReport) error {
 			deferred[reason{d.Code, d.Message}]++
 		}
 	}
+	repairable := 0
 	printed := map[string]bool{} // Instances of a module share their findings.
 	for _, d := range r.Diagnostics {
 		var b strings.Builder
@@ -373,8 +385,15 @@ func printReport(out io.Writer, format string, r jsonReport) error {
 		if _, err := fmt.Fprint(out, b.String()); err != nil {
 			return err
 		}
+		if fix.Repairable(d, false) {
+			repairable++
+		}
 	}
-	_, err := fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed\n", r.Errors, r.Deferred, len(r.Suppressed))
+	hint := ""
+	if repairable > 0 && len(r.Fixed) == 0 {
+		hint = fmt.Sprintf(". Try tfck --fix --dry-run for %d of them", repairable)
+	}
+	_, err := fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed%s\n", r.Errors, r.Deferred, len(r.Suppressed), hint)
 	return err
 }
 

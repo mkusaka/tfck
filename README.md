@@ -56,7 +56,8 @@ The arguments say where to look, `-p` and `-k` what to look for, and an option s
 | `type EXPR`, `explain EXPR` | Evaluate an expression against a module snapshot, optionally include its graph |
 | `catalog MANIFEST...` | Merge reviewed provider manifests, including version and digest |
 | `constraints RESOURCE.ATTRIBUTE --catalog FILE` | Inspect a rule set |
-| `docs [ID]`, `docs search QUERY` | Browse and search the documentation offline |
+| `docs [ID]`, `docs CODE`, `docs search QUERY` | Browse and search the documentation offline, or explain a diagnostic code |
+| `skill` | Print the [skill](skills/tfck/SKILL.md) for coding agents |
 | `lsp` | Start the language server over standard input/output |
 
 Symbolic mode is the default. It keeps variables unknown even with defaults, tries permitted values, omitted inputs and each `.tfvars` file in the root as separate [cases](docs/rules.md#cases), and ignores `TF_VAR_*`, so CI results do not depend on those environment variables. Concrete mode reads defaults, `TF_VAR_name`, `terraform.tfvars`, `terraform.tfvars.json`, auto variable files in filename order, then explicit variable files in argument order (later sources win). An explicit variable file selects concrete evaluation. `--var-file` needs the directory of one root module as the place, and relative names resolve against it. Schema and catalog paths resolve against the process working directory. Use `--profile strict` to make duplicate and extra object keys errors and to warn about implicit primitive conversions. See [input rules](docs/rules.md#input-recovery-and-provider-selection) for parsing and privacy.
@@ -70,6 +71,20 @@ Run `tfck schema DIR` on a trusted root that `terraform init` has prepared to on
 An explicit `--schema FILE` snapshot from `terraform providers schema -json` takes precedence over matching cached resource types. `terraform_data` and `data.terraform_remote_state` have built-in schemas; tfck does not read remote state.
 
 `tfck DIR --provider-validation rpc` runs locally installed providers whose packages match an `h1:` hash in the root lockfile. It reports unavailable providers on stderr and continues with the others. Repeat `--provider-bin [ADDRESS=]FILE` to select trusted executables explicitly instead of discovery. Use an address such as `hashicorp/google-beta` to pin the binary to that source. Without an address, tfck tries to match the executable name to a declared provider, then falls back to an unambiguous resource type match. Schemas are selected through each module's `required_providers` and provider aliases and remaps; a missing schema defers validation rather than using another addressed provider's schema. Both modes run third-party code with process permissions; use them only in trusted environments. `--offline` forbids RPC, and tfck never installs providers. The language server is also static by default; `tfck lsp --provider-validation rpc` adds [background validation](internal/lsp/README.md#optional-provider-validation) for trusted workspaces. See [provider limits](internal/provider/README.md).
+
+## Coding agents
+
+An agent can use the command without configuration. [The skill](skills/tfck/SKILL.md) tells it when and how:
+
+```sh
+npx skills add mkusaka/tfck                                                # from this repository
+mkdir -p .claude/skills/tfck && tfck skill > .claude/skills/tfck/SKILL.md  # the version of the binary
+```
+
+- `tfck docs TFCK_VALUE` explains a finding, and `tfck docs search` finds the rest offline.
+- `tfck --format json` adds `fix` to a finding that tfck can repair, with exact ranges and replacements that a second analysis has verified.
+- Places, patterns and actions print the same JSON as ast-grep, and every action has `--dry-run`.
+- Errors about a wrong option or command name the likely one.
 
 ## Offline documentation
 

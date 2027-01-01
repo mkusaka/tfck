@@ -3,10 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/mkusaka/tfck/internal/rule"
 )
 
 func runDocs(t *testing.T, exit int, args ...string) (string, string) {
@@ -39,31 +40,43 @@ func TestDocs(t *testing.T) {
 	}
 }
 
-// Every diagnostic code leads to a section that explains it.
+// The entry alone explains an error, but not when a check warns or gives up.
 func TestDocsExplainCodes(t *testing.T) {
-	source, err := os.ReadFile("../../internal/analysis/ignore.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, list, _ := strings.Cut(string(source), "func knownIgnoreCode(")
-	list, _, _ = strings.Cut(list, "return true")
-	codes := regexp.MustCompile(`"(TFCK[^"]+)"`).FindAllStringSubmatch(list, -1)
-	if len(codes) < 50 {
-		t.Fatal("cannot read the codes")
-	}
-	for _, m := range codes {
-		var results []struct{ ID string }
-		out, _ := runDocs(t, 0, "search", m[1])
-		if err := json.Unmarshal([]byte(out), &results); err != nil {
-			t.Fatal(err)
+	for _, r := range rule.All {
+		text, _ := runDocs(t, 0, strings.ToLower(r.Code))
+		if !strings.HasPrefix(text, r.Code+" ("+r.Level+")\n"+r.Summary+"\n") || r.Level != "error" && !strings.Contains(text, "\ntfck docs ") {
+			t.Errorf("%s is not documented:\n%s", r.Code, text)
 		}
-		found := false
-		for _, r := range results {
-			section, _ := runDocs(t, 0, r.ID)
-			found = found || strings.Contains(section, m[1])
+	}
+}
+
+// The commands in the skill must exist, and its codes as well.
+func TestSkill(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if exit := runIn([]string{"skill"}, &out, &errOut); exit != 0 || !strings.HasPrefix(out.String(), "---\nname: tfck\n") {
+		t.Fatal(exit, out.String(), errOut.String())
+	}
+	text := out.String()
+	for _, m := range regexp.MustCompile(`(?m)(?:^|\s)(--[a-z][a-z-]*)`).FindAllStringSubmatch(text, -1) {
+		if !strings.Contains(usage, m[1]) {
+			t.Errorf("unknown option %s", m[1])
 		}
-		if !found {
-			t.Errorf("%s is not documented", m[1])
+	}
+	for _, code := range regexp.MustCompile(`TFCK[_-][A-Z0-9_]+`).FindAllString(text, -1) {
+		if _, ok := rule.Lookup(code); !ok {
+			t.Errorf("unknown code %s", code)
+		}
+	}
+}
+
+func TestCorrections(t *testing.T) {
+	for _, tc := range []struct{ arg, want string }{
+		{"--formt", "Did you mean --format?"}, {"--nonsense", "not defined: -nonsense\n"}, {"affcted", "Did you mean tfck affected?"},
+		{"check", "tfck checks without a command"}, {"rename", "Did you mean --rename?"}, {"modules/none", "no such file or directory: modules/none\n"},
+	} {
+		var out, errOut bytes.Buffer
+		if exit := runIn([]string{tc.arg}, &out, &errOut); exit != 2 || !strings.Contains(errOut.String(), tc.want) {
+			t.Errorf("%s: exit %d, %q", tc.arg, exit, errOut.String())
 		}
 	}
 }

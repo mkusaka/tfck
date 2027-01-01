@@ -64,10 +64,22 @@ type Diagnostic struct {
 	Range           Location   `json:"range"`
 	Related         []Location `json:"related,omitempty"`
 	ID              string     `json:"id"`
+	Repair          *Repair    `json:"fix,omitempty"`
 	provider.Details
 	IdentityConversion bool `json:"-"`
 	syntaxError        bool
 	ModuleCall         Location `json:"-"`
+}
+
+// Repair is a change that --fix would make, verified by a second analysis.
+type Repair struct {
+	Safety string `json:"safety"`
+	Edits  []Edit `json:"edits"`
+}
+
+type Edit struct {
+	Range       Location `json:"range"`
+	Replacement string   `json:"replacement"`
 }
 
 // Suppressible keeps parse failures and incomplete checks visible.

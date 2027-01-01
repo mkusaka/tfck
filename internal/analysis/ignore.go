@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/mkusaka/tfck/internal/rule"
 )
 
 const ignoreMarker = "tfck:ignore"
@@ -110,22 +111,9 @@ func (s *session) incompleteIgnoreBody(body hcl.Body) {
 	}
 }
 
-// Keep the public code list independent of which checks happened to report.
 func knownIgnoreCode(code string) bool {
-	switch code {
-	case "TFCK_APPLY_KEYS", "TFCK_CAN", "TFCK_CHECK_DATA", "TFCK_COALESCE", "TFCK_COALESCELIST", "TFCK_COERCE", "TFCK_CONDITION", "TFCK_CONNECTION",
-		"TFCK_CONVERSION", "TFCK_COUNT", "TFCK_CYCLE", "TFCK_DEFAULT_NON_NULL", "TFCK_DUPLICATE", "TFCK_DUPLICATE_KEY",
-		"TFCK_DYNAMIC", "TFCK_EACH", "TFCK_ENUM", "TFCK_EVAL", "TFCK_EXPRESSION", "TFCK_EXTRA", "TFCK_HIDDEN_ATTRIBUTE",
-		"TFCK_FUNCTION", "TFCK_IGNORE", "TFCK_IMPORT", "TFCK_INPUT", "TFCK_INPUT_UNAVAILABLE", "TFCK_KEY", "TFCK_KEYS", "TFCK_LIMIT", "TFCK_LOOKUP",
-		"TFCK_META", "TFCK_MODULE", "TFCK_MOVED", "TFCK_NAME", "TFCK_NULL", "TFCK_NULL_BRANCH", "TFCK_NULL_CONFLICT", "TFCK_NULL_DEFAULT",
-		"TFCK_NULL_META", "TFCK_NULL_USE", "TFCK_NULL_VALIDATION", "TFCK_OPTIONAL_DEFAULT", "TFCK_OVERRIDE_DEFAULT",
-		"TFCK_PROVIDER", "TFCK_PROVISIONER", "TFCK_RANGE", "TFCK_REFERENCE", "TFCK_REMOVED", "TFCK_REQUIRED", "TFCK_SCHEMA", "TFCK_SCOPE", "TFCK_UNUSED", "TFCK_BACKEND", "TFCK_LOCK", "TFCK_INTERFACE", "TFCK_UNMOVED", "TFCK_TEST", "TFCK_TRY", "TFCK_TYPE",
-		"TFCK_ARGUMENT", "TFCK_BLOCK", "TFCK_COMPARE", "TFCK_DEFAULT_INVALID", "TFCK_KEY_COVERAGE", "TFCK_OPTIONAL_USE", "TFCK_VERSION", "TFCK_EPHEMERAL", "TFCK_LIFECYCLE_PATH", "TFCK_SENSITIVE",
-		"TFCK-V001", "TFCK-V002", "TFCK-V003", "TFCK-V004", "TFCK-V005", "TFCK-V006", "TFCK-V007", "TFCK-V008",
-		"TFCK-V009", "TFCK-V010", "TFCK-V011", "TFCK-V012", "TFCK-V013", "TFCK_VALUE", "TFCK_REPLACE", "TFCK_PROVIDER_DEFAULT", "TFCK_LEGACY", "TFCK_UNPINNED", "TFCK_UNTYPED":
-		return true
-	}
-	return false
+	_, ok := rule.Lookup(code)
+	return ok
 }
 
 type providerCoverage struct{ schema, catalog, rpc bool }
