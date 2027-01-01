@@ -309,6 +309,7 @@ func (m *module) checkAssumptions() {
 			opt.assume = &c
 			if c.test != nil && c.test.root != "" {
 				opt.Root = c.test.root
+				opt.Files = rebaseFiles(m.Files, m.rootDir, opt.Root)
 				c.unaffected = nil
 			}
 			r, err := Analyze(m.ctx, opt)

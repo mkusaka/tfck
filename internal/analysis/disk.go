@@ -69,6 +69,20 @@ func (m *module) readDir(dir string) ([]os.DirEntry, error) {
 	return out, err
 }
 
+// rebaseFiles names the files of an editor relative to another root.
+func rebaseFiles(files map[string][]byte, from, to string) map[string][]byte {
+	if files == nil {
+		return nil
+	}
+	out := make(map[string][]byte, len(files))
+	for name, b := range files {
+		if rel, err := filepath.Rel(to, filepath.Join(from, filepath.FromSlash(name))); err == nil {
+			out[filepath.ToSlash(rel)] = b
+		}
+	}
+	return out
+}
+
 // openEntry is a file or directory that only an editor has.
 type openEntry struct {
 	name string
