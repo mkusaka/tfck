@@ -306,6 +306,8 @@ func (s *reader) enumValidator(f *goFunc, depth int) (found, fold bool) {
 				if list, ok := call.Args[0].(*ast.CallExpr); ok && len(list.Args) == 0 {
 					_, typ := typeArgument(list.Fun)
 					found = found || typ != nil
+					name, ok := call.Args[1].(*ast.Ident)
+					strict = strict || typ != nil && ok && name.Name == "false"
 				}
 			}
 		}

@@ -368,8 +368,11 @@ func (p *project) navigate(method, dir, name string, q params) (any, int) {
 		}
 		uri := p.uri(o.path)
 		edits[uri] = append(edits[uri], object{"range": o.idx.extent(o.at.start, o.at.end), "newText": q.NewName})
-		if o.decl && stateful && next != t.name && !o.idx.override && strings.HasSuffix(o.path, ".tf") {
+		if o.decl && stateful && next != t.name && !o.idx.override {
 			// Without this block the next plan destroys the object.
+			if !strings.HasSuffix(o.path, ".tf") {
+				return nil, -32803 // A JSON file has no place to add one.
+			}
 			text := "\nmoved {\n  from = " + t.name + "\n  to   = " + next + "\n}\n"
 			if !strings.HasSuffix(o.idx.text, "\n") {
 				text = "\n" + text

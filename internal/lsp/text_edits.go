@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -31,26 +32,28 @@ func signature(doc *document, q params) any {
 	if !ok {
 		return nil
 	}
+	tokens, _ := hclsyntax.LexConfig([]byte(doc.text[:pos]), "", hcl.InitialPos)
 	depth, active := 0, 0
-	for i := pos - 1; i >= 0 && pos-i < 4096; i-- {
-		switch doc.text[i] {
-		case ')', ']', '}':
+	for _, token := range slices.Backward(tokens) {
+		switch token.Type {
+		case hclsyntax.TokenCParen, hclsyntax.TokenCBrack, hclsyntax.TokenCBrace, hclsyntax.TokenTemplateSeqEnd:
 			depth++
-		case '[', '{':
+		case hclsyntax.TokenOBrack, hclsyntax.TokenOBrace, hclsyntax.TokenTemplateInterp, hclsyntax.TokenTemplateControl:
 			if depth == 0 {
 				active = 0 // Commas inside this literal separate its elements.
 				continue
 			}
 			depth--
-		case ',':
+		case hclsyntax.TokenComma:
 			if depth == 0 {
 				active++
 			}
-		case '(':
+		case hclsyntax.TokenOParen:
 			if depth > 0 {
 				depth--
 				continue
 			}
+			i := token.Range.Start.Byte
 			name := doc.text[len(strings.TrimRightFunc(doc.text[:i], func(r rune) bool { return !separator(r) })):i]
 			f, ok := builtin.Functions("")[name]
 			if !ok {

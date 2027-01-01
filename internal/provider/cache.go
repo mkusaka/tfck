@@ -324,7 +324,7 @@ func decodeCachedEntry(name string, data []byte) (b *block) {
 	}
 	var raw *schemaEntry
 	ty := jsonv2.UnmarshalFunc(func(data []byte, t *cty.Type) error {
-		if t.UnmarshalJSON(data) != nil || !validCachedType(*t) {
+		if decodeType(data, t) != nil || !validCachedType(*t) {
 			return invalidSchema
 		}
 		return nil

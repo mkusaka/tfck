@@ -12,7 +12,7 @@ const builtinTerraform = "terraform.io/builtin/terraform"
 // SourceAddress normalizes a Terraform provider source, without guessing a namespace.
 func SourceAddress(source string) string {
 	addr, err := tfaddr.ParseProviderSource(source)
-	if err != nil || addr.Namespace == tfaddr.UnknownProviderNamespace || addr.Validate() != nil {
+	if err != nil || addr.Validate() != nil {
 		return ""
 	}
 	return addr.String()

@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -19,7 +21,8 @@ func TestBlockResultMatchesGeneralSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, f := range b.fields {
+		for _, name := range slices.Sorted(maps.Keys(b.fields)) {
+			f := b.fields[name]
 			in := f.withoutWriteOnly(randomInput(random, f))
 			fast, ok := f.blockResult(in)
 			if !ok {
@@ -78,9 +81,9 @@ func randomInput(random *rand.Rand, f field) cty.Value {
 	items := make([]cty.Value, random.IntN(4))
 	for i := range items {
 		attrs := map[string]cty.Value{}
-		for name, child := range f.nested.fields {
+		for _, name := range slices.Sorted(maps.Keys(f.nested.fields)) {
 			if random.IntN(2) == 0 {
-				attrs[name] = randomInput(random, child)
+				attrs[name] = randomInput(random, f.nested.fields[name])
 			}
 		}
 		items[i] = cty.ObjectVal(attrs)

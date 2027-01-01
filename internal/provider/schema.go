@@ -108,6 +108,17 @@ type field struct {
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
 
+// decodeType is needed because cty panics if an object type lists an optional
+// attribute that it does not have.
+func decodeType(raw []byte, ty *cty.Type) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = invalidSchema
+		}
+	}()
+	return ty.UnmarshalJSON(raw)
+}
+
 // Decode the underlying representation in a single pass, then run the same
 // version validation as ProviderSchemas.UnmarshalJSON. Large snapshots repeat
 // short type descriptions thousands of times. Bound reuse to this document
@@ -118,13 +129,13 @@ func decodeSchemas(data []byte) (*tfjson.ProviderSchemas, error) {
 	cache := make(map[string]cty.Type)
 	types := jsonv2.UnmarshalFunc(func(raw []byte, ty *cty.Type) error {
 		if len(raw) > 64 {
-			return ty.UnmarshalJSON(raw)
+			return decodeType(raw, ty)
 		}
 		if known, ok := cache[string(raw)]; ok {
 			*ty = known
 			return nil
 		}
-		if err := ty.UnmarshalJSON(raw); err != nil {
+		if err := decodeType(raw, ty); err != nil {
 			return err
 		}
 		if len(cache) < 128 {
