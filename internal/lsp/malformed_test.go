@@ -42,7 +42,7 @@ func TestRenameFindsEveryFormInJSON(t *testing.T) {
 			"resource": {"ex_a": {"b": {"provider": "ex.east", "lifecycle": {"replace_triggered_by": ["data.ex_db.d.id"]}}}},
 			"module": {"m": {"source": "./m", "providers": {"ex": "ex.east"}}}}`,
 	}
-	for name, want := range map[string][]string{"v\" {}": {"[var.next]"}, "east": {`"provider": "ex.next"`, `{"ex": "ex.next"}`}, "d\" {}": {`["data.ex_db.next"]`, `["data.ex_db.next.id"]`}} {
+	for name, want := range map[string][]string{"variable \"v": {"[var.next]"}, "east": {`"provider": "ex.next"`, `{"ex": "ex.next"}`}, "\"ex_db\" \"d": {`["data.ex_db.next"]`, `["data.ex_db.next.id"]`}} {
 		root, p := workspaceFixture(t, files)
 		q := at(t, p, root, "main.tf", name)
 		q.NewName = "next"
