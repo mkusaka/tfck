@@ -83,6 +83,55 @@ func TestLimitsMatchProvider(t *testing.T) {
 					}
 					continue
 				}
+				if len(c.Fields) > 0 {
+					names := append([]string{path}, c.Fields...)
+					var tries [][]string
+					switch c.Kind {
+					case "exactly_one_of":
+						tries = [][]string{nil, names[:2]}
+					case "at_least_one_of":
+						tries = [][]string{nil}
+					case "conflicts_with":
+						tries = [][]string{names[:2]}
+					case "required_with":
+						tries = [][]string{c.Fields}
+					}
+					for _, set := range tries {
+						if slices.ContainsFunc(names, func(name string) bool { return b.fields[name].isBlock }) {
+							skipped++
+							continue
+						}
+						// An argument with an invalid value does not count as set.
+						confirmed, known := false, false
+						var found []string
+						for _, text := range []string{"x", "arn:aws:iam::123456789012:role/x", "10.0.0.0/16", "2001:db8::/56", "{}", "2026-01-01T00:00:00Z"} {
+							for _, number := range []int64{1, 20, 56} {
+								config, ok := with(b, set, text, number)
+								if !ok || confirmed {
+									continue
+								}
+								errors, done := ask(typ, config, b.ty)
+								known, found = known || done, errors
+								confirmed = slices.ContainsFunc(errors, func(text string) bool {
+									return strings.Contains(text, path) && strings.Contains(text, c.Fields[0])
+								})
+							}
+						}
+						switch {
+						case confirmed:
+							rejected++
+						case !known, slices.ContainsFunc(found, func(text string) bool {
+							return slices.ContainsFunc(set, func(name string) bool {
+								return strings.HasPrefix(text, "AttributeName("+strconv.Quote(name)+")")
+							})
+						}):
+							skipped++ // Another error about the same argument comes first.
+						default:
+							t.Errorf("%s.%s accepts %q set, against %+v: %q", typ, path, set, c, found)
+						}
+					}
+					continue
+				}
 				bad, ok := outside(c)
 				if !ok {
 					skipped++
@@ -209,4 +258,50 @@ func blank(ty cty.Type, name string, v cty.Value) cty.Value {
 		}
 	}
 	return cty.ObjectVal(attrs)
+}
+
+// with sets some top-level arguments to one of the given values.
+func with(b *block, names []string, text string, number int64) (cty.Value, bool) {
+	ty := b.ty
+	attrs := blank(ty, "", cty.NilVal).AsValueMap()
+	for name, f := range b.fields {
+		if !f.isBlock {
+			attrs[name] = cty.NullVal(f.ty)
+		}
+	}
+	for _, name := range names {
+		if !ty.HasAttribute(name) {
+			return cty.NilVal, false
+		}
+		at := ty.AttributeType(name)
+		one := func(t cty.Type) cty.Value {
+			switch t {
+			case cty.String:
+				return cty.StringVal(text)
+			case cty.Number:
+				return cty.NumberIntVal(number)
+			case cty.Bool:
+				return cty.True
+			}
+			return cty.NilVal
+		}
+		v := one(at)
+		if at.IsCollectionType() {
+			if e := one(at.ElementType()); e != cty.NilVal {
+				switch {
+				case at.IsListType():
+					v = cty.ListVal([]cty.Value{e})
+				case at.IsSetType():
+					v = cty.SetVal([]cty.Value{e})
+				default:
+					v = cty.MapVal(map[string]cty.Value{"k": e})
+				}
+			}
+		}
+		if v == cty.NilVal {
+			return cty.NilVal, false
+		}
+		attrs[name] = v
+	}
+	return cty.ObjectVal(attrs), true
 }
