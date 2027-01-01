@@ -50,7 +50,7 @@ func printReport(out io.Writer, format string, r jsonReport) error {
 			deferred[reason{d.Code, d.Message}]++
 		}
 	}
-	repairable := 0
+	repairable, risky := 0, 0
 	printed := map[string]bool{} // Instances of a module share their findings.
 	for _, d := range r.Diagnostics {
 		var b strings.Builder
@@ -77,11 +77,15 @@ func printReport(out io.Writer, format string, r jsonReport) error {
 		}
 		if fix.Repairable(d, false) {
 			repairable++
+		} else if fix.Repairable(d, true) {
+			risky++
 		}
 	}
 	hint := ""
 	if repairable > 0 && len(r.Fixed) == 0 {
 		hint = fmt.Sprintf(". Try tfck --fix --dry-run for %d of them", repairable)
+	} else if risky > 0 {
+		hint = fmt.Sprintf(". Try tfck --fix --unsafe --dry-run for %d of them, and review the changes", risky)
 	}
 	_, err := fmt.Fprintf(out, "%d errors, %d deferred, %d suppressed%s\n", r.Errors, r.Deferred, len(r.Suppressed), hint)
 	return err
