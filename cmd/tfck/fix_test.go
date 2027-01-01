@@ -467,6 +467,39 @@ output "without_suggestion" { value = var.entirely_unrelated }
 	}
 }
 
+// The module alone gives no hint that a caller relies on the misspelled name.
+func TestFixKeepsCallers(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{
+		"app/main.tf": `locals { item = { name = "a" } }
+output "name" { value = local.item.nmae }
+`,
+		"live/main.tf": `module "app" { source = "../app" }
+output "name" { value = tonumber(module.app.name) }
+`,
+		"other/main.tf": `module "app" { source = "../app" }
+output "name" { value = upper(module.app.name) }
+`,
+	})
+	plan := func(files ...string) (string, string) {
+		for _, name := range files {
+			if err := os.RemoveAll(filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Chdir(root)
+		var out, errout bytes.Buffer
+		run([]string{"app", "--fix", "--dry-run", "--format", "json", "--offline"}, &out, &errout)
+		return out.String(), errout.String()
+	}
+	if out, errout := plan(); strings.Contains(out, "replacement") || !strings.Contains(errout, "causes an error in") {
+		t.Errorf("a repair that breaks a caller: %s, %s", out, errout)
+	}
+	if out, errout := plan("live"); !strings.Contains(out, `"replacement":"name"`) {
+		t.Errorf("a repair that suits the caller: %s, %s", out, errout)
+	}
+}
+
 func TestFixRevealedNameChain(t *testing.T) {
 	for _, tc := range []struct {
 		name, source, child string

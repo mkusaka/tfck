@@ -225,7 +225,13 @@ func (r *request) fix(ctx context.Context, w *lsp.Workspace, where *area) (exit 
 			}
 			return where.covers(path) && !planned[path]
 		}}
+		callers, done := r.callers(ctx, where, root)
+		limit.Callers = callers
+		for i := range limit.Callers {
+			limit.Callers[i].Disk = nil // Earlier modules may be written already.
+		}
 		plan, err := fix.Plan(ctx, opt, r.unsafe, limit, r.errOut)
+		done()
 		release()
 		if err != nil {
 			return fail(errors.New("Fix analysis unavailable. Check input files."))
@@ -442,6 +448,25 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	return reportExit(err != nil, merged.Errors > 0, warnings, strict, merged.Deferred > 0, r.requireComplete)
 }
 
+// callers prepares the roots that call a module.
+func (r *request) callers(ctx context.Context, where *area, module string) (out []analysis.Options, release func()) {
+	var releases []func()
+	for _, root := range where.roots([]string{module}) {
+		if root == module {
+			continue
+		}
+		if opt, done, err := r.options(ctx, root, io.Discard); err == nil {
+			opt.Disk = where.disk
+			out, releases = append(out, opt), append(releases, done)
+		}
+	}
+	return out, func() {
+		for _, done := range releases {
+			done()
+		}
+	}
+}
+
 // findingPlace identifies a finding in every analysis that reports it.
 type findingPlace struct {
 	path, code   string
@@ -498,6 +523,9 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 		}
 		return same != nil
 	}}
+	callers, done := r.callers(ctx, where, dir)
+	defer done()
+	limit.Callers = callers
 	plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
 	if err != nil {
 		return // A variable file of the root cannot be read here, for example.

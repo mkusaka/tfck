@@ -35,6 +35,7 @@ type assumption struct {
 	// general analysis has already checked them.
 	unaffected map[string]bool
 	test       *testRun
+	joint      bool // Two inputs at once.
 }
 
 const maxAssumptions = 512
@@ -69,7 +70,7 @@ func (m *module) assumptions() []assumption {
 			}
 		}
 	}
-	out = m.limited(out, "values of inputs")
+	out = append(m.limited(out, "values of inputs"), m.jointAssumptions(out)...)
 	files := m.variableFileAssumptions(defaults)
 	out = append(append(out, files...), m.limited(m.testCases, "test runs")...)
 	if len(files) > 0 {
@@ -79,6 +80,71 @@ func (m *module) assumptions() []assumption {
 	// is a contract to review rather than a failing plan.
 	if len(defaults) > 0 {
 		out = append(out, assumption{label: "every input with a default is omitted", values: defaults})
+	}
+	return out
+}
+
+// maxJoint bounds the cases of two inputs, which cost as much as any other.
+const maxJoint = 32
+
+// jointAssumptions fixes two inputs that decide one condition together, since
+// fixing either of them leaves it open.
+func (m *module) jointAssumptions(singles []assumption) []assumption {
+	values := map[string][]assumption{}
+	for _, c := range singles {
+		for name := range c.values {
+			values[name] = append(values[name], c)
+		}
+	}
+	var out []assumption
+	seen := map[[2]string]bool{}
+	together := func(e hcl.Expression) {
+		var names []string
+		for _, tr := range e.Variables() {
+			if tr.RootName() == "var" && len(tr) == 2 {
+				if name := traversalName(tr[1]); values[name] != nil && !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+		}
+		slices.Sort(names)
+		for i, a := range names {
+			for _, b := range names[i+1:] {
+				pair := [2]string{a, b}
+				if seen[pair] || len(out)+len(values[a])*len(values[b]) > maxJoint {
+					continue
+				}
+				seen[pair] = true
+				for _, x := range values[a] {
+					for _, y := range values[b] {
+						both := maps.Clone(x.values)
+						maps.Copy(both, y.values)
+						out = append(out, assumption{label: x.label + " and " + y.label, values: both, joint: true})
+					}
+				}
+			}
+		}
+	}
+	for _, key := range sorted(m.items) {
+		d := m.items[key]
+		visit := func(n hclsyntax.Node) hcl.Diagnostics {
+			switch x := n.(type) {
+			case *hclsyntax.ConditionalExpr:
+				together(x.Condition)
+			case *hclsyntax.BinaryOpExpr:
+				if x.Op == hclsyntax.OpLogicalAnd || x.Op == hclsyntax.OpLogicalOr {
+					together(x)
+				}
+			}
+			return nil
+		}
+		if d.block == nil {
+			if x, ok := d.expr.(hclsyntax.Expression); ok {
+				_ = hclsyntax.VisitAll(x, visit)
+			}
+		} else if body, ok := d.block.Body.(*hclsyntax.Body); ok && d.block.Type != "variable" {
+			_ = hclsyntax.VisitAll(body, visit)
+		}
 	}
 	return out
 }
@@ -321,6 +387,12 @@ func (m *module) checkAssumptions() {
 	}
 	for i, c := range cases {
 		c.unaffected = unaffectedBy(c.values, index, edges)
+		if c.joint {
+			// What depends on one of the inputs only is covered by its own cases.
+			for name, v := range c.values {
+				maps.Copy(c.unaffected, unaffectedBy(map[string]input{name: v}, index, edges))
+			}
+		}
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
@@ -375,10 +447,15 @@ func (m *module) checkAssumptions() {
 	}
 	labels := map[site][]string{}
 	first := map[site]Diagnostic{}
+	joint := map[site]bool{}
 	var order []site
 	for i, found := range results {
 		for _, d := range found {
 			k := site{d.Code, d.Message, d.Range}
+			if cases[i].joint && labels[k] != nil && !joint[k] {
+				continue // One of the inputs is enough.
+			}
+			joint[k] = cases[i].joint
 			if labels[k] == nil {
 				order, first[k] = append(order, k), d
 			}

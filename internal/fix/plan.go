@@ -58,6 +58,8 @@ type Limit struct {
 	Name func(string) string // How to display a file.
 	// Once stops after one round, for a Keep that depends on positions.
 	Once bool
+	// Callers are roots that call the module. A repair must not break them.
+	Callers []analysis.Options
 }
 
 // Plan only returns edits in the original snapshot, never in intermediate overlays.
@@ -156,6 +158,17 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 			sortChanges(edits)
 		}
 		opt.Files, baseline = overlays, after
+	}
+	accepted, err = keepsCallers(ctx, opt.Root, limit.Callers, accepted, result.original, notes)
+	if err != nil {
+		return result, err
+	}
+	clear(result.changes)
+	for _, r := range accepted {
+		result.changes[r.file] = append(result.changes[r.file], r.changes...)
+	}
+	for _, edits := range result.changes {
+		sortChanges(edits)
 	}
 	indexes := map[string]lineIndex{}
 	for _, r := range accepted {
