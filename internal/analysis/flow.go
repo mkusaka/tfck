@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"slices"
@@ -291,16 +292,19 @@ func (m *module) compareChoices(x *hclsyntax.BinaryOpExpr, input, constant hclsy
 		return false
 	}
 	// The validation of the input itself is not a use of the input.
-	if within(x.Range(), m.items[domain.path].block) {
+	if m.within(x.Range(), m.items[domain.path].block) {
 		return false
 	}
 	m.comparison(x, choiceDetails(name, domain), "The validation of "+domain.path+" does not permit this value")
 	return true
 }
 
-func within(r hcl.Range, b *hcl.Block) bool {
+func (m *module) within(r hcl.Range, b *hcl.Block) bool {
 	body, ok := b.Body.(*hclsyntax.Body)
-	return ok && r.Filename == body.SrcRange.Filename && body.SrcRange.Start.Byte <= r.Start.Byte && r.End.Byte <= body.SrcRange.End.Byte
+	if !ok { // JSON blocks have no range of their own.
+		return m.current != nil && m.current.block == b
+	}
+	return r.Filename == body.SrcRange.Filename && body.SrcRange.Start.Byte <= r.Start.Byte && r.End.Byte <= body.SrcRange.End.Byte
 }
 
 func choiceDetails(name string, domain scalarDomain) provider.Details {
@@ -544,8 +548,16 @@ func (m *module) names(e hcl.Expression, name string) bool {
 
 // conditionalInstance is conditionalBlock for expressions with each.value.
 func (m *module) conditionalInstance(r hcl.Range) bool {
-	body, ok := m.current.block.Body.(*hclsyntax.Body)
-	return !ok || inDynamic(body, r)
+	return m.inDynamic(r)
+}
+
+// inDynamic reports whether an expression of the current block belongs to
+// dynamic content. In JSON the word alone counts, for lack of ranges.
+func (m *module) inDynamic(r hcl.Range) bool {
+	if body, ok := m.current.block.Body.(*hclsyntax.Body); ok {
+		return inDynamic(body, r)
+	}
+	return bytes.Contains(m.sources[r.Filename], []byte(`"dynamic"`))
 }
 
 // nonNullArguments returns arguments for which null is an error.
@@ -623,11 +635,8 @@ func (m *module) conditionalBlock(r hcl.Range) bool {
 	if m.current == nil || m.current.block == nil {
 		return false
 	}
-	body, ok := m.current.block.Body.(*hclsyntax.Body)
-	if !ok || body.Attributes["count"] != nil || body.Attributes["for_each"] != nil {
-		return true
-	}
-	return inDynamic(body, r)
+	attrs := m.attributesOf(m.current.block.Body)
+	return attrs["count"] != nil || attrs["for_each"] != nil || m.inDynamic(r)
 }
 
 func inDynamic(body *hclsyntax.Body, r hcl.Range) bool {

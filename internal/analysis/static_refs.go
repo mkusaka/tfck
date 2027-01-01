@@ -165,11 +165,20 @@ type syntaxSimplifier struct{ hidden int }
 
 func bareOperand(e *hclsyntax.Expression) {
 	for {
-		p, ok := (*e).(*hclsyntax.ParenthesesExpr)
-		if !ok {
-			return
+		switch x := (*e).(type) {
+		case *hclsyntax.ParenthesesExpr:
+			*e = x.Expression
+			continue
+		case *hclsyntax.TupleConsExpr:
+			for i := range x.Exprs {
+				bareOperand(&x.Exprs[i])
+			}
+		case *hclsyntax.ObjectConsExpr:
+			for i := range x.Items {
+				bareOperand(&x.Items[i].ValueExpr)
+			}
 		}
-		*e = p.Expression
+		return
 	}
 }
 
