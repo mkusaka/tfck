@@ -41,6 +41,8 @@ Symbolic analysis keeps inputs unknown, so it misses errors that need one partic
 
 A new error becomes a warning with its usual code and the case at the end of the message, for example `Invalid index, when var.create is false` for `aws_x.this[0]` where `count` depends on `create`, or `Failed validation, when using prod.tfvars`. Values pass through locals, module arguments and provider checks like any other input. Only expressions that Terraform always evaluates are reported, since an instance that might not exist can depend on the same input. A boolean or string that the input's own validation rejects is skipped, and so are failed preconditions, except with variable files. The editor adds the findings of cases in the background, after the general ones. `--fix` chooses its repairs without cases and shows what they find afterwards, and concrete mode has only one. At most 512 values, 512 files and 512 test runs are tried, and **TFCK_LIMIT** tells if there are more.
 
+JSON diagnostics list the cases named in the message, in the same order, under `cases`: each entry gives `inputs`, `files`, or `defaults_omitted: true` with the input names in `omitted`. `more_cases` counts cases not named in the message, and sensitive or ephemeral input values are never included.
+
 ## Test files
 
 Symbolic mode also reads `*.tftest.hcl` and `*.tftest.json` files, in the root, in `tests` and in directories up to two levels below the root that have no configuration of their own. Nothing is executed. Each `run` is a [case](#cases): the module that it selects is analyzed with the variables of the file and the run, and its assertions are evaluated in that module.
