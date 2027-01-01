@@ -16,6 +16,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
 - Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
+- Include structured `cases` and `more_cases` in JSON diagnostics without changing messages or diagnostic IDs.
 - Accept the long form `resource.TYPE.NAME`, and evaluate `lookup` on objects as Terraform does: a default can have any type, and only the selected value passes on its sensitive mark.
 - Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
 - Compare with a base revision (`--base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.

@@ -67,9 +67,19 @@ type Diagnostic struct {
 	ID              string     `json:"id"`
 	Repair          *Repair    `json:"fix,omitempty"`
 	provider.Details
-	IdentityConversion bool `json:"-"`
+	Cases              []Case `json:"cases,omitempty"`
+	MoreCases          int    `json:"more_cases,omitempty"`
+	IdentityConversion bool   `json:"-"`
 	syntaxError        bool
 	ModuleCall         Location `json:"-"`
+}
+
+// Case describes one of the conditions named in a diagnostic message.
+type Case struct {
+	Inputs          map[string]json.RawMessage `json:"inputs,omitempty"`
+	Files           []string                   `json:"files,omitempty"`
+	DefaultsOmitted bool                       `json:"defaults_omitted,omitempty"`
+	Omitted         []string                   `json:"omitted,omitempty"`
 }
 
 // Repair is a change that --fix would make, verified by a second analysis.
