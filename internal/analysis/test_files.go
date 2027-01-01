@@ -133,6 +133,7 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 			continue
 		}
 		run := &testRun{name: b.Labels[0], file: name, block: b, names: maps.Clone(names), replaced: replaced, content: m.languageBody(b.Body, testRunBody), extra: bindings{}}
+		delete(run.names, run.name)
 		if a := run.content.Attributes["command"]; a != nil {
 			if word := hcl.ExprAsKeyword(a.Expr); word != "plan" && word != "apply" {
 				m.addDetails(provider.Details{Expected: "plan or apply"}, "TFCK_TEST", "error", "Invalid run command", a.Expr.Range())

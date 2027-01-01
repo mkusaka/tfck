@@ -51,6 +51,18 @@ func TestChoicesThatDifferInCase(t *testing.T) {
 	}
 }
 
+func TestRunReadsItself(t *testing.T) {
+	for _, parallel := range []string{"", "parallel = true\n"} {
+		root := languageTree(t, map[string]string{
+			"main.tf":      "variable \"n\" { default = \"x\" }\noutput \"o\" { value = var.n }\n",
+			"a.tftest.hcl": "run \"a\" {\n" + parallel + "variables {\nn = run.a.o\n}\n}\n",
+		})
+		if r := check(t, Options{Root: root, Cases: true}); r.Errors != 1 {
+			t.Errorf("%q: got %v, want an error", parallel, r.Diagnostics)
+		}
+	}
+}
+
 func TestProjectedFieldOfNestedValue(t *testing.T) {
 	m := rest2Module(t, Options{})
 	for expr, want := range map[string]string{
