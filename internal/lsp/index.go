@@ -35,6 +35,7 @@ type index struct {
 	input        bool
 	override     bool
 	declarations map[string]*symbol
+	escaped      []extentRange // JSON strings with escapes, without quotes.
 }
 type snapshot = query.Snapshot[string, any]
 
@@ -99,7 +100,7 @@ func (idx *index) references(e hcl.Expression) {
 			}
 			name += "." + attr.Name
 			if j == n {
-				end := attr.SrcRange.End.Byte
+				end := idx.rawOffset(attr.SrcRange.End.Byte)
 				start := end - len(attr.Name)
 				if start >= 0 && end <= len(idx.text) && idx.text[start:end] == attr.Name {
 					idx.symbols = append(idx.symbols, symbol{name: name, start: start, end: end})
@@ -110,6 +111,8 @@ func (idx *index) references(e hcl.Expression) {
 }
 func (idx *index) finish() *index {
 	slices.SortFunc(idx.symbols, func(a, b symbol) int { return a.start - b.start })
+	// Blocks in JSON can share a label.
+	idx.symbols = slices.CompactFunc(idx.symbols, func(a, b symbol) bool { return a.name == b.name && a.start == b.start && a.decl && b.decl })
 	idx.declarations = make(map[string]*symbol)
 	for i := range idx.symbols {
 		decl := &idx.symbols[i]

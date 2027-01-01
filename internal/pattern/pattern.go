@@ -8,6 +8,7 @@ package pattern
 
 import (
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -338,7 +339,7 @@ func (p *Pattern) Find(body *hclsyntax.Body, src string) []Match {
 		b := bindings{src: src, exact: p.Exact, single: map[string]Span{}, multi: map[string][]Span{}}
 		if b.match(p.root, t) {
 			m := Match{Span: t.span, Node: n, Single: b.single, Multi: b.multi, Partial: b.partial}
-			if k := len(out); k == 0 || out[k-1].Span != m.Span {
+			if k := len(out); m.valid() && (k == 0 || out[k-1].Span != m.Span) {
 				out = append(out, m)
 			}
 		}
@@ -346,6 +347,17 @@ func (p *Pattern) Find(body *hclsyntax.Body, src string) []Match {
 	})
 	sortMatches(out)
 	return out
+}
+
+// valid rejects matches in unfinished code, whose nodes can end before they
+// start.
+func (m Match) valid() bool {
+	spans := []Span{m.Span}
+	spans = slices.AppendSeq(spans, maps.Values(m.Single))
+	for _, s := range m.Multi {
+		spans = append(spans, s...)
+	}
+	return !slices.ContainsFunc(spans, func(s Span) bool { return s.Start < 0 || s.End < s.Start })
 }
 
 // Expand fills a rewrite with the captured text. Lines after the first take

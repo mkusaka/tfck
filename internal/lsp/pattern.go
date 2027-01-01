@@ -431,6 +431,7 @@ func (w *Workspace) Delete(query Query) (Changes, error) {
 	out := Changes{Edits: []Edit{}, root: root}
 	out.skip(root, skipped)
 	texts := map[string]string{}
+	hits = p.withOverrides(root, hits)
 	for _, h := range hits {
 		if isExpression(h.Node) || strings.HasSuffix(h.file, ".json") {
 			return Changes{}, fmt.Errorf("%s is not a block or an argument in HCL syntax", place(root, h.path, h.idx.text, h.Start))
@@ -478,6 +479,25 @@ func (w *Workspace) Delete(query Query) (Changes, error) {
 		return Changes{}, errors.New("still in use:\n  " + strings.Join(slices.Compact(uses), "\n  "))
 	}
 	return out, errors.Join(out.valid(texts), p.ctx.Err())
+}
+
+// withOverrides adds the blocks of override files that change the blocks found,
+// and which Terraform rejects without them.
+func (p *project) withOverrides(root string, hits []hit) []hit {
+	all := slices.Clone(hits)
+	for _, h := range hits {
+		if h.node == nil || h.node.key == "" {
+			continue
+		}
+		for _, n := range p.nodes(root, h.node.dir) {
+			path := filepath.Join(n.dir, n.file)
+			if n.key == h.node.key && n.idx.override && !slices.ContainsFunc(all, func(x hit) bool { return x.path == path && x.Start == n.start() }) {
+				all = append(all, hit{Match: pattern.Match{Start: n.start(), End: n.end}, path: path, file: n.file, idx: n.idx, node: n})
+			}
+		}
+	}
+	all, _ = outermost(all, true)
+	return all
 }
 
 // removal widens a span to whole lines, with the comment that belongs to it

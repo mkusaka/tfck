@@ -517,7 +517,10 @@ func (p *project) at(root string, q Query) *blockNode {
 			end := offset + len(line)
 			for range q.Column - 1 {
 				_, size := utf8.DecodeRuneInString(idx.text[offset:end])
-				offset += size // Nothing behind the end of the line.
+				if size == 0 {
+					break // The end of the line.
+				}
+				offset += size
 			}
 		}
 		offset = min(offset, len(idx.text))

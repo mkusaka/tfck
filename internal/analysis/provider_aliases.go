@@ -84,8 +84,11 @@ func configurationRef(b *hcl.Block) string {
 		return b.Labels[0]
 	}
 	v, ds := a.Expr.Value(nil)
+	if ds.HasErrors() || v.Type() == cty.Number {
+		return "" // No name starts with a digit.
+	}
 	v, err := convert.Convert(v, cty.String)
-	if ds.HasErrors() || err != nil || !v.IsKnown() || v.IsNull() || !identifier(v.AsString()) {
+	if err != nil || !v.IsKnown() || v.IsNull() || !identifier(v.AsString()) {
 		return ""
 	}
 	return b.Labels[0] + "." + v.AsString()

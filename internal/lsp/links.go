@@ -93,7 +93,7 @@ func (idx *index) output(call string, step hcl.Traverser) {
 	if !ok || call == "" {
 		return
 	}
-	end := a.SrcRange.End.Byte
+	end := idx.rawOffset(a.SrcRange.End.Byte)
 	start := end - len(a.Name)
 	if start >= 0 && end <= len(idx.text) && idx.text[start:end] == a.Name {
 		idx.outputs = append(idx.outputs, outputRef{call, a.Name, extentRange{start, end}})
@@ -122,33 +122,33 @@ func (idx *index) provider(b *hcl.Block, attrs hcl.Attributes) {
 
 // providerReference handles provider = TYPE.ALIAS and the values of
 // providers = {...}, which look like resource addresses.
-func (idx *index) providerReference(a *hclsyntax.Attribute) bool {
-	reference := func(e hclsyntax.Expression) bool {
-		x, ok := e.(*hclsyntax.ScopeTraversalExpr)
-		if !ok || len(x.Traversal) > 2 {
+func (idx *index) providerReference(argument string, e hcl.Expression) bool {
+	reference := func(e hcl.Expression) bool {
+		tr, ds := hcl.AbsTraversalForExpr(e)
+		if ds.HasErrors() || len(tr) > 2 {
 			return false
 		}
-		last := x.Traversal[len(x.Traversal)-1].SourceRange()
-		name, prefix := x.Traversal.RootName(), "provider."
-		if len(x.Traversal) == 2 {
+		last := tr[len(tr)-1].SourceRange()
+		name, prefix := tr.RootName(), "provider."
+		if len(tr) == 2 {
 			prefix += name + "."
-			if name = traversalName(x.Traversal[1]); name == "" {
+			if name = traversalName(tr[1]); name == "" {
 				return false
 			}
 			last.Start.Byte = last.End.Byte - len(name)
 		}
 		return idx.named(prefix, name, last, false, nil) != nil
 	}
-	switch a.Name {
+	switch argument {
 	case "provider":
-		return reference(a.Expr)
+		return reference(e)
 	case "providers":
-		obj, ok := a.Expr.(*hclsyntax.ObjectConsExpr)
-		if !ok {
+		pairs, ds := hcl.ExprMap(e)
+		if ds.HasErrors() {
 			return false
 		}
-		for _, item := range obj.Items {
-			reference(item.ValueExpr)
+		for _, pair := range pairs {
+			reference(pair.Value)
 		}
 		return true
 	}
