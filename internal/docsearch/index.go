@@ -79,6 +79,41 @@ func (index *Index) Lookup(id string) (Section, bool) {
 	return index.Sections[n], true
 }
 
+// Mention is the part of a section that names a word.
+type Mention struct{ ID, Text string }
+
+// Mentions returns the paragraphs, list items and table rows with a word, which
+// must not continue on either side.
+func (index *Index) Mentions(word string) []Mention {
+	pattern := regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(word) + `($|[^A-Za-z0-9_-])`)
+	var out []Mention
+	for n, section := range index.Sections {
+		body := section.Markdown
+		if n+1 < len(index.Sections) && index.Sections[n+1].Depth > section.Depth {
+			body, _, _ = strings.Cut(body, index.Sections[n+1].Markdown)
+		}
+		var found []string
+		for block := range strings.SplitSeq(body, "\n\n") {
+			if !pattern.MatchString(block) || strings.HasPrefix(block, "#") {
+				continue
+			}
+			if !strings.HasPrefix(block, "|") && !strings.HasPrefix(block, "- ") {
+				found = append(found, strings.TrimSpace(block))
+				continue
+			}
+			for line := range strings.SplitSeq(block, "\n") {
+				if pattern.MatchString(line) {
+					found = append(found, strings.TrimSpace(line))
+				}
+			}
+		}
+		if len(found) > 0 {
+			out = append(out, Mention{section.ID, strings.Join(found, "\n")})
+		}
+	}
+	return out
+}
+
 // All preserves each file's bytes, adding a line boundary between files if needed.
 func (index *Index) All() string { return index.all }
 

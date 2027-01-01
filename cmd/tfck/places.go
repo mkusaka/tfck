@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/mkusaka/tfck/internal/provider"
 )
 
 // area is the part of a repository that the arguments name.
@@ -145,7 +147,7 @@ func newArea(args []string, position string) (*area, error) {
 			}
 			include(path)
 		default:
-			return nil, fmt.Errorf("no such file or directory: %s\nSee tfck --help", text)
+			return nil, fmt.Errorf("no such file or directory: %s%s\nSee tfck --help", text, commandFor(text))
 		}
 	}
 	if position != "" {
@@ -266,4 +268,23 @@ func (a *area) display(path string) string {
 		path = rel
 	}
 	return filepath.ToSlash(path)
+}
+
+// commandFor explains a word that was meant as a command.
+func commandFor(word string) string {
+	switch word {
+	case "check", "lint", "validate", "diagnose", "scan", "analyze":
+		return ". tfck checks without a command: tfck [PLACE]"
+	case "search", "find", "query":
+		return ". Use -p PATTERN or -k SELECTOR"
+	case "rule", "rules":
+		return ". Use tfck docs CODE"
+	}
+	if slices.Contains(actions, word) {
+		return ". Did you mean --" + word + "?"
+	}
+	if best, _ := provider.ClosestMatch(word, commands); best != "" {
+		return ". Did you mean tfck " + best + "?"
+	}
+	return ""
 }

@@ -8,16 +8,14 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/rule"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
 
 func unsafeCode(code string) bool {
-	switch code {
-	case "TFCK_COMPARE", "TFCK_TRY", "TFCK_LOOKUP", "TFCK_NULL_BRANCH", "TFCK_CONVERSION", "TFCK_DUPLICATE_KEY", "TFCK_COERCE":
-		return true
-	}
-	return false
+	r, _ := rule.Lookup(code)
+	return r.Fix == "unsafe"
 }
 
 // constant accepts only expressions without evaluation side effects, marks, or

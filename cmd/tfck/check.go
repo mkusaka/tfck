@@ -156,12 +156,32 @@ func parseRequest(args []string) (*request, error) {
 	return r, nil
 }
 
+// correction names the option that a wrong one was probably meant to be.
+func correction(err error) string {
+	wrong, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -")
+	if !ok {
+		return ""
+	}
+	var names []string
+	for name := range strings.FieldsSeq(usage) {
+		if name, ok := strings.CutPrefix(strings.Trim(name, "[],."), "--"); ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	best, _ := provider.ClosestMatch(strings.TrimPrefix(wrong, "-"), slices.Compact(names))
+	if best == "" {
+		return ""
+	}
+	return ". Did you mean --" + best + "?"
+}
+
 // check looks at the selected code or changes it.
 func check(args []string, out, errOut io.Writer) int {
 	fail := func(err error) int { fmt.Fprintln(errOut, err); return 2 }
 	r, err := parseRequest(args)
 	if err != nil {
-		return fail(fmt.Errorf("%w\nSee tfck --help", err))
+		return fail(fmt.Errorf("%w%s\nSee tfck --help", err, correction(err)))
 	}
 	r.out, r.errOut = out, errOut
 	if r.reasons, err = readWaivers(r.get("suppress")); err != nil {
@@ -534,6 +554,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	}
 	merged := analysis.Report{Version: "1.0", Diagnostics: []analysis.Diagnostic{}}
 	seen, hidden := map[string]bool{}, map[string]bool{}
+	origin := map[string]int{} // The root of each finding.
 	for i, report := range reports {
 		root := roots[i]
 		relevant := func(d analysis.Diagnostic) bool {
@@ -561,6 +582,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				key := fmt.Sprint(d.Range, d.Code, d.Severity, d.Message)
 				found[key] = true
 				if !seen[key] {
+					origin[d.ID] = i
 					to = append(to, d)
 				}
 			}
@@ -593,6 +615,11 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	merged.Diagnostics = slices.DeleteFunc(merged.Diagnostics, func(d analysis.Diagnostic) bool {
 		return !showFinding(d.Severity, level)
 	})
+	if r.get("format") == "json" {
+		if err := r.addRepairs(ctx, where, roots, merged.Diagnostics, origin); err != nil {
+			return fail(err)
+		}
+	}
 	full := jsonReport{Report: merged, Fixed: r.fixed, full: level == "info"}
 	if level == "info" {
 		full.Matches = selection.Hits
@@ -600,6 +627,48 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	err = printReport(r.out, r.get("format"), full)
 	strict := r.get("fail-on") == "warn"
 	return reportExit(err != nil, merged.Errors > 0, warnings, strict, merged.Deferred > 0, *r.flag["require-complete"])
+}
+
+// addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
+// each finding.
+func (r *request) addRepairs(ctx context.Context, where *area, roots []string, ds []analysis.Diagnostic, origin map[string]int) error {
+	wanted := map[int]map[string]*analysis.Diagnostic{}
+	for i := range ds {
+		if d := &ds[i]; fix.Repairable(*d, true) {
+			root := origin[d.ID]
+			if wanted[root] == nil {
+				wanted[root] = map[string]*analysis.Diagnostic{}
+			}
+			wanted[root][d.ID] = d
+		}
+	}
+	for i, found := range wanted {
+		root := roots[i]
+		opt, release, err := r.options(ctx, root)
+		if err != nil {
+			return err
+		}
+		limit := fix.Limit{Once: true, Keep: func(d analysis.Diagnostic) bool {
+			return !strings.HasPrefix(d.Range.File, "../") && found[findingID(where, root, d.ID)] != nil
+		}}
+		plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
+		release()
+		if err != nil {
+			return errors.New("Fix analysis unavailable. Check input files.")
+		}
+		for _, e := range plan.Edits {
+			d := found[findingID(where, root, e.ID)]
+			if d == nil {
+				continue
+			}
+			if d.Repair == nil {
+				d.Repair = &analysis.Repair{Safety: e.Safety}
+			}
+			at := analysis.Location{File: where.display(filepath.Join(root, filepath.FromSlash(e.File))), Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
+			d.Repair.Edits = append(d.Repair.Edits, analysis.Edit{Range: at, Replacement: e.Replacement})
+		}
+	}
+	return nil
 }
 
 func relocate(where *area, root string, d *analysis.Diagnostic) {
