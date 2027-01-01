@@ -51,6 +51,46 @@ func TestChoicesThatDifferInCase(t *testing.T) {
 	}
 }
 
+func TestFindingsThatTerraformConfirms(t *testing.T) {
+	const input = "variable \"k\" {\ntype = string\nvalidation {\ncondition = contains([\"a\"], var.k)\nerror_message = \"m\"\n}\n}\n"
+	for _, tc := range []struct {
+		code, source string
+		want         int
+	}{
+		{"TFCK_KEY_COVERAGE", input + `output "o" { value = lookup({ a = { label = 1 } }, var.k, {}).label }`, 0},
+		{"TFCK_KEY_COVERAGE", input + `output "o" { value = lookup({ b = { label = 1 } }, var.k, {}).label }`, 1},
+		{"TFCK_DEFAULT_INVALID", "variable \"v\" {\ntype = object({ ok = optional(bool) })\ndefault = {}\nvalidation {\ncondition = var.v.ok\nerror_message = \"m\"\n}\n}", 1},
+		{"TFCK_DEFAULT_INVALID", "variable \"v\" {\ntype = number\ndefault = 1\nvalidation {\ncondition = tostring(var.v == 1)\nerror_message = \"m\"\n}\n}", 0},
+		{"TFCK_HIDDEN_ATTRIBUTE", `variable "o" { type = object({ name = string }) }
+output "r" { value = can((var.o)[("naem")]) }`, 1},
+	} {
+		got := 0
+		for _, d := range check(t, snapshot(t, tc.source)).Diagnostics {
+			if d.Code == tc.code {
+				got++
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%s: %d findings, want %d\n%s", tc.code, got, tc.want, tc.source)
+		}
+	}
+}
+
+func TestCheckNeedsAnAnswer(t *testing.T) {
+	for value, want := range map[string]string{"local.f": "warning", "local.n": "error", "local.l": "error", "local.t": ""} {
+		r := check(t, snapshot(t, "locals {\nn = null\nl = [1]\nf = false\nt = \"true\"\n}\ncheck \"a\" {\nassert {\ncondition = "+value+"\nerror_message = \"m\"\n}\n}"))
+		got := ""
+		for _, d := range r.Diagnostics {
+			if d.Code == "TFCK_CONDITION" {
+				got = d.Severity
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", value, got, want)
+		}
+	}
+}
+
 func TestUnfinishedFiles(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"override":          {"main.tf": "variable \"v0\" ", "z_override.tf": "variable \"v0\" {\n type = "},

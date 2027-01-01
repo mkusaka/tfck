@@ -16,9 +16,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hjson "github.com/hashicorp/hcl/v2/json"
 	"github.com/mkusaka/tfck/internal/pattern"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/mkusaka/tfck/internal/selector"
-	"github.com/zclconf/go-cty/cty"
-	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // The command line answers the same questions as the editor, for a selector
@@ -301,7 +300,7 @@ func (n *blockNode) Field(path string) (string, bool) {
 func (n *blockNode) text(e hcl.Expression) string {
 	if len(e.Variables()) == 0 {
 		if v, ds := e.Value(nil); !ds.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type().IsPrimitiveType() {
-			if s, err := convert.Convert(v, cty.String); err == nil {
+			if s, err := provider.Text(v); err == nil {
 				return s.AsString()
 			}
 		}
