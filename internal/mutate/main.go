@@ -36,8 +36,10 @@ const support = `package %s
 
 import (
 	"os"
+	"runtime/metrics"
 	"strconv"
 	"sync/atomic"
+	"time"
 )
 
 var (
@@ -45,6 +47,24 @@ var (
 	mutateHits      = os.Getenv("TFCK_MUTANT_HITS")
 	mutateSeen      [%d]atomic.Bool
 )
+
+// A mutation can loop forever and allocate without end. The test then ends
+// itself, also if nobody is left to stop it.
+func init() {
+	if mutateActive == 0 {
+		return
+	}
+	parent := os.Getppid()
+	go func() {
+		heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		for range time.Tick(50 * time.Millisecond) {
+			metrics.Read(heap)
+			if os.Getppid() != parent || heap[0].Value.Uint64() > 1<<30 {
+				os.Exit(3)
+			}
+		}
+	}()
+}
 
 func mutateOn(id int) bool {
 	if mutateHits != "" && !mutateSeen[id].Swap(true) {
@@ -233,7 +253,7 @@ func runKills(suites []suite, id int, tests []testRun) bool {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
-		c := s.command(ctx, "-test.failfast", "-test.run", "^("+strings.Join(names, "|")+")$")
+		c := s.command(ctx, "-test.failfast", "-test.timeout", limit.String(), "-test.run", "^("+strings.Join(names, "|")+")$")
 		c.Env = append(os.Environ(), "TFCK_MUTANT="+strconv.Itoa(id))
 		out, err := c.CombinedOutput()
 		cancel()

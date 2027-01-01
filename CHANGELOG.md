@@ -44,7 +44,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check a module together with the roots that call it.
 - Find failures that an unknown input hides from `terraform validate`: `format` with too few values, invalid patterns in `replace`, validations that are no bool, optional attributes used where null fails, and settings that only some environments have.
 - Check instance keys, attributes and function calls in branches that Terraform does not evaluate, references of destroy-time provisioners, `self`, missing module directories, and variable files with syntax errors or misspelled names.
-- Analyze repositories with hundreds of root modules in seconds: roots and cases share files, syntax and decoded schemas.
+- Analyze repositories with hundreds of root modules in seconds: roots share files and decoded schemas, and cases share syntax.
 - Print each finding and each reason for a deferred check once. Show conversions and defaults that work as written only with `--level info`.
 - Check the arguments of `cloud` blocks, and references and calls in nested blocks of providers without a schema.
 - Check modules without a lockfile against the newest cached provider version that their constraints permit.

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -28,34 +29,24 @@ const (
 	rangeSize  = 256 << 10
 )
 
-// ProxyPackage reads single files from the archive that the Go module proxy
-// has, without downloading the rest.
-func ProxyPackage(ctx context.Context, mod module.Version, dir string) (map[string][]byte, error) {
-	escaped, err := module.EscapePath(mod.Path)
+// Proxy reads single packages from the archives that the Go module proxy has,
+// without downloading the rest. The list of files in the archive of an SDK takes
+// megabytes, so each archive is opened once. The zero value is ready to use.
+type Proxy struct{ archives sync.Map } // module.Version: func() (proxyArchive, error)
+
+// proxyArchive holds the Go files of a module by directory.
+type proxyArchive map[string][]*zip.File
+
+func (p *Proxy) Package(ctx context.Context, mod module.Version, dir string) (map[string][]byte, error) {
+	open, _ := p.archives.LoadOrStore(mod, sync.OnceValues(func() (proxyArchive, error) { return openArchive(ctx, mod) }))
+	archive, err := open.(func() (proxyArchive, error))()
 	if err != nil {
 		return nil, err
 	}
-	version, err := module.EscapeVersion(mod.Version)
-	if err != nil {
-		return nil, err
-	}
-	r := &rangeReader{ctx: ctx, url: "https://proxy.golang.org/" + escaped + "/@v/" + version + ".zip", chunks: map[int64][]byte{}}
-	if _, err := r.chunk(0); err != nil {
-		return nil, err
-	}
-	z, err := zip.NewReader(r, r.size)
-	if err != nil {
-		return nil, errors.New("unexpected module archive")
-	}
-	out := map[string][]byte{}
-	prefix, total := path.Join(mod.String(), dir)+"/", int64(0)
-	for _, f := range z.File {
-		name, inside := strings.CutPrefix(f.Name, prefix)
-		if !inside || strings.Contains(name, "/") || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
+	out, total := map[string][]byte{}, int64(0)
+	for _, f := range archive[path.Join(mod.String(), dir)] {
 		if total += int64(f.UncompressedSize64); f.UncompressedSize64 > maxFile || total > maxPackage {
-			return nil, errors.New("package too large")
+			return nil, nil // Trying again would not help.
 		}
 		body, err := f.Open()
 		if err != nil {
@@ -66,23 +57,59 @@ func ProxyPackage(ctx context.Context, mod module.Version, dir string) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		out[name] = text
+		out[path.Base(f.Name)] = text
 	}
 	return out, nil
 }
 
-// rangeReader is a file on a server, read in chunks.
+func openArchive(ctx context.Context, mod module.Version) (proxyArchive, error) {
+	escaped, err := module.EscapePath(mod.Path)
+	if err != nil {
+		return nil, err
+	}
+	version, err := module.EscapeVersion(mod.Version)
+	if err != nil {
+		return nil, err
+	}
+	r := &rangeReader{ctx: ctx, url: "https://proxy.golang.org/" + escaped + "/@v/" + version + ".zip"}
+	if _, err := r.chunk(0); err != nil {
+		return nil, err
+	}
+	z, err := zip.NewReader(r, r.size.Load())
+	if err != nil {
+		return nil, errors.New("unexpected module archive")
+	}
+	archive := proxyArchive{}
+	for _, f := range z.File {
+		if dir, name := path.Split(f.Name); strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			dir = strings.TrimSuffix(dir, "/")
+			archive[dir] = append(archive[dir], f)
+		}
+	}
+	return archive, nil
+}
+
+// rangeReader is a file on a server, read in chunks. Each chunk is downloaded
+// once, also if several readers ask for it at the same time.
 type rangeReader struct {
 	ctx    context.Context
 	url    string
-	size   int64
-	chunks map[int64][]byte
+	size   atomic.Int64 // Known after the first chunk.
+	chunks sync.Map     // int64: func() ([]byte, error)
 }
 
 func (r *rangeReader) chunk(n int64) ([]byte, error) {
-	if b, ok := r.chunks[n]; ok {
-		return b, nil
-	}
+	read, _ := r.chunks.LoadOrStore(n, sync.OnceValues(func() ([]byte, error) {
+		b, err := r.download(n)
+		for try := 0; err != nil && r.ctx.Err() == nil && try < 2; try++ {
+			b, err = r.download(n)
+		}
+		return b, err
+	}))
+	return read.(func() ([]byte, error))()
+}
+
+func (r *rangeReader) download(n int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, r.url, nil)
 	if err != nil {
 		return nil, errors.New("invalid address")
@@ -96,20 +123,19 @@ func (r *rangeReader) chunk(n int64) ([]byte, error) {
 	defer res.Body.Close()
 	_, total, _ := strings.Cut(res.Header.Get("Content-Range"), "/")
 	size, err := strconv.ParseInt(total, 10, 64)
-	if res.StatusCode != http.StatusPartialContent || err != nil || r.size != 0 && size != r.size {
+	if res.StatusCode != http.StatusPartialContent || err != nil || !r.size.CompareAndSwap(0, size) && size != r.size.Load() {
 		return nil, fmt.Errorf("download failed with status %d", res.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, rangeSize))
 	if err != nil || int64(len(b)) != min(rangeSize, size-n*rangeSize) {
 		return nil, errors.New("download failed")
 	}
-	r.size, r.chunks[n] = size, b
 	return b, nil
 }
 
 func (r *rangeReader) ReadAt(p []byte, at int64) (n int, err error) {
 	for n < len(p) {
-		if at >= r.size {
+		if at >= r.size.Load() {
 			return n, io.EOF
 		}
 		b, err := r.chunk(at / rangeSize)
@@ -179,7 +205,7 @@ func (s *reader) loadValues(ctx context.Context, files []*goFile, required []mod
 		err    error
 	}
 	results := make([]result, len(wanted))
-	slots := make(chan struct{}, 16)
+	slots := make(chan struct{}, 64)
 	var wg sync.WaitGroup
 	for i, target := range slices.Sorted(maps.Keys(wanted)) {
 		wg.Go(func() {

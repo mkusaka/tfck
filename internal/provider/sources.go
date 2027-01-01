@@ -213,7 +213,7 @@ func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (
 		return nil, false, err
 	}
 	defer archive.Close()
-	return source.Read(ctx, archive, arguments, source.ProxyPackage)
+	return source.Read(ctx, archive, arguments, new(source.Proxy).Package)
 }
 
 func download(ctx context.Context, url string) (io.ReadCloser, error) {

@@ -112,7 +112,7 @@ func TestIgnoreAccounting(t *testing.T) {
 func TestSourceViews(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.tf")
-	m := &module{session: &session{rootDir: dir, Options: Options{disk: &diskFiles{}, Files: map[string][]byte{"open.tf": []byte("o"), "gone.tf": nil}}}}
+	m := &module{session: &session{rootDir: dir, Options: Options{Disk: new(Disk), Files: map[string][]byte{"open.tf": []byte("o"), "gone.tf": nil}}}}
 	read := func(name string) string {
 		b, err := m.source(name)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -120,27 +120,27 @@ func TestSourceViews(t *testing.T) {
 		}
 		return string(b)
 	}
-	if got := read("a.tf") + read("open.tf") + read("gone.tf"); got != "-o-" {
+	if got := read("later.tf") + read("open.tf") + read("gone.tf"); got != "-o-" {
 		t.Fatal(got)
 	}
 	if err := os.WriteFile(path, []byte("1"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if got := read("a.tf"); got != "1" {
-		t.Fatal("an error was kept:", got)
+		t.Fatal(got)
 	}
-	entries, err := m.disk.readDir(dir)
+	entries, err := m.Disk.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
 		t.Fatal(entries, err)
 	}
 	if err := os.WriteFile(path, []byte("2"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path+".b", nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "later.tf"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	again, err := m.disk.readDir(dir)
-	if err != nil || len(again) != 1 || read("a.tf") != "1" {
+	again, err := m.Disk.ReadDir(dir)
+	if err != nil || len(again) != 1 || read("a.tf") != "1" || read("later.tf") != "-" {
 		t.Fatal("the view changed", again, err)
 	}
 }

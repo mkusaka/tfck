@@ -36,7 +36,7 @@ func TestLanguageRepository(t *testing.T) {
 		{"unknown producer", map[string]string{"a/main.tf": backend("s3", producer), "b/main.tf": state("a", "bucket = \"other\"\nkey = \"k\"") + "locals { x = data.terraform_remote_state.a.outputs.id }\n" + state("v", "bucket = var.b\nkey = \"k\"") + "variable \"b\" { type = string }\nlocals { y = data.terraform_remote_state.v.outputs.id }\ndata \"terraform_remote_state\" \"n\" {\n  backend = null\n  config = {}\n}\ndata \"terraform_remote_state\" \"s\" {\n  backend = \"s3\"\n  config = \"x\"\n}\ndata \"terraform_remote_state\" \"e\" { backend = \"s3\" }\n"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := CheckRepository(t.Context(), languageTree(t, tc.files), []string{"a", "b"})
+			r, err := CheckRepository(t.Context(), languageTree(t, tc.files), []string{"a", "b"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

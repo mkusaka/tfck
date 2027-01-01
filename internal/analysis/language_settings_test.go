@@ -70,8 +70,8 @@ func TestLanguageSettingsRules(t *testing.T) {
 			".terraform/tfck/modules/own/main.tf":  "variable \"mine\" { type = string }\n",
 		}, []string{
 			".terraform/modules/gh/sub/main.tf TFCK_REQUIRED 1 Missing required input",
-			".terraform/modules/reg/main.tf TFCK_REFERENCE 1 Undeclared reference missing.a. try and can cannot catch an undeclared name.",
-			".terraform/modules/reg/main.tf TFCK_REFERENCE 3 Undeclared reference var.nope. try and can cannot catch an undeclared name.",
+			".terraform/modules/reg/main.tf TFCK_REFERENCE 1 Undeclared reference missing.a",
+			".terraform/modules/reg/main.tf TFCK_REFERENCE 3 Undeclared reference var.nope",
 			".terraform/modules/reg/main.tf TFCK_REQUIRED 2 Missing required input",
 			".terraform/tfck/modules/own/main.tf TFCK_REQUIRED 1 Missing required input",
 			"TFCK_META 15 Invalid version constraint",

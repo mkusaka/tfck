@@ -11,7 +11,7 @@ func TestLanguageTestFiles(t *testing.T) {
 		}, []string{
 			"a.tftest.hcl TFCK_META 24 Condition must refer to an object in the configuration",
 			"a.tftest.hcl TFCK_META 32 Condition must refer to an object in the configuration",
-			"a.tftest.hcl TFCK_REFERENCE 28 Undeclared reference output.missing. try and can cannot catch an undeclared name.",
+			"a.tftest.hcl TFCK_REFERENCE 28 Undeclared reference output.missing",
 			"a.tftest.hcl TFCK_TEST 12 This assertion fails for the variables of the run",
 			"a.tftest.hcl TFCK_TEST 8 This assertion fails for the variables of the run",
 		}},
@@ -29,7 +29,7 @@ func TestLanguageTestFiles(t *testing.T) {
 		}, []string{
 			"a.tftest.hcl TFCK_DUPLICATE 17 Duplicate run block",
 			"a.tftest.hcl TFCK_REFERENCE 13 No earlier run block has this name -> first",
-			"a.tftest.hcl TFCK_REFERENCE 14 Undeclared reference output.nme. try and can cannot catch an undeclared name.",
+			"a.tftest.hcl TFCK_REFERENCE 14 Undeclared reference output.nme",
 			"a.tftest.hcl TFCK_REFERENCE 7 No earlier run block has this name",
 		}},
 		{"expect failures", map[string]string{
@@ -38,7 +38,7 @@ func TestLanguageTestFiles(t *testing.T) {
 			"child/main.tf": "output \"o\" { value = 1 }\n",
 		}, []string{
 			"a.tftest.hcl TFCK_REFERENCE 11 Undeclared check block",
-			"a.tftest.hcl TFCK_REFERENCE 11 Undeclared reference var.none. try and can cannot catch an undeclared name. -> name",
+			"a.tftest.hcl TFCK_REFERENCE 11 Undeclared reference var.none -> name",
 			"a.tftest.hcl TFCK_TEST 11 expect_failures requires an object with custom conditions [a variable, output, check, resource or data source]",
 			"a.tftest.hcl TFCK_TEST 11 expect_failures requires an object with custom conditions [a variable, output, check, resource or data source]",
 			"a.tftest.hcl TFCK_TEST 11 expect_failures requires an object with custom conditions [a variable, output, check, resource or data source]",
@@ -82,8 +82,8 @@ func TestLanguageTestFiles(t *testing.T) {
 			"a.tftest.hcl":  "variables {\n  req = var.nope\n}\nrun \"a\" {\n  command = plan\n  variables {\n    extra = \"e\"\n    name = var.extra\n  }\n  assert {\n    condition     = var.extra == \"e\"\n    error_message = \"m\"\n  }\n  assert {\n    condition     = var.name == \"x\"\n    error_message = \"m\"\n  }\n}\n",
 			"child/main.tf": "output \"o\" { value = 1 }\n",
 		}, []string{
-			"a.tftest.hcl TFCK_REFERENCE 2 Undeclared reference var.nope. try and can cannot catch an undeclared name. -> name",
-			"a.tftest.hcl TFCK_REFERENCE 8 Undeclared reference var.extra. try and can cannot catch an undeclared name.",
+			"a.tftest.hcl TFCK_REFERENCE 2 Undeclared reference var.nope -> name",
+			"a.tftest.hcl TFCK_REFERENCE 8 Undeclared reference var.extra",
 			"a.tftest.hcl TFCK_TEST 7 The module under test does not declare the variable extra",
 		}},
 		{"missing required", map[string]string{
@@ -107,7 +107,7 @@ func TestLanguageTestFiles(t *testing.T) {
 			"a.tftest.hcl":  "variables {\n  req = \"r\"\n}\nrun \"a\" {\n  command = plan\n}\nrun \"b\" {\n  command = plan\n  variables {\n    name = run.a.nam\n    req = run.a.name\n  }\n}\nrun \"c\" {\n  command = plan\n  assert {\n    condition     = run.a.name == \"x\" && run.nope.x == 1\n    error_message = \"m\"\n  }\n}\n",
 			"child/main.tf": "output \"o\" { value = 1 }\n",
 		}, []string{
-			"a.tftest.hcl TFCK_REFERENCE 10 Undeclared reference output.nam. try and can cannot catch an undeclared name.",
+			"a.tftest.hcl TFCK_REFERENCE 10 Undeclared reference output.nam",
 			"a.tftest.hcl TFCK_REFERENCE 17 No earlier run block has this name",
 		}},
 		{"layout", map[string]string{
