@@ -79,7 +79,7 @@ The verifier image is pinned by its manifest digest from [the upstream build](ht
 
 | Function | Verified contract | Assumptions |
 | --- | --- | --- |
-| `ownLines`, `pastBlankLine` | A deletion takes only blanks, one comment on the last line and line breaks besides the selected code, and nothing if other code shares a line | The caller decides about comments above |
+| `ownLines`, `pastBlankLine`, `commentsAbove` | A deletion takes only blanks, one comment on the last line and line breaks besides the selected code, and nothing if other code shares a line. Comments above count from the start of a line, and never down from the top of a file. | That only comment lines are passed is tested, not proven |
 | `useDefault` | Omission selects a declared default. Explicit null selects it only on a non-nullable input. A supplied non-null value always wins. | The caller distinguishes a supplied null from an unknown value |
 | `inRange` | Both endpoints are included | Signed 64-bit arguments |
 | `cardinality` | Classifies exactly-one and at-least-one counts as definite error, deferred or valid | Non-negative ordered count interval |
@@ -93,7 +93,6 @@ The verifier image is pinned by its manifest digest from [the upstream build](ht
 | `cacheEntryMatches` | Requires the exact locked address, version and package hash, and the current cache format | The caller supplies a canonical `h1:` hash from the lockfile; the proof does not cover archive parsing or I/O |
 | `countExpansionDecision` | Warns iff unambiguously apply-dependent; independently defers iff ambiguous or validity is unproven; silence iff classified as plan-known and proven valid | The caller classifies dependencies and proves count validity |
 | `keysExpansionDecision` | Same classification for keys; silence requires plan-known keys and a proven map, object or string-set type | The caller classifies dependencies and types, and handles known or invalid keys separately |
-
 | `rpcCountFinding`, `findingCertainty`, `expansionSlot` | Unknown-count collection errors defer; element findings keep their severity with possible certainty. Other deferred findings have unknown certainty. Each allowed expansion spends one slot and exhaustion stays at zero. | Callers identify paths, conditional findings and the shared budget |
 | `addLengths`, `eitherBounds`, `distinctLower`, `meetBounds` | Length sums saturate instead of overflowing. The union of two ranges contains both, removing duplicates never empties a collection, and combining two ranges keeps every length that satisfies both | Each input range is a correct bound |
 | `Spread` | The marks are closed under dependencies: whoever calls a changed module, or refers to an assumed input, is affected. A declaration counts as used if anything that its value flows into is. Marks are never removed | Edges refer to numbered nodes and list every dependency. Minimality is property-tested |
@@ -103,7 +102,11 @@ The verifier image is pinned by its manifest digest from [the upstream build](ht
 | `reportExit` | Output failure takes precedence over blocking diagnostics, then over required completeness | The caller counts unsuppressed findings and detects output errors |
 | `showFinding` | `--level` never hides an error, and hides exactly the information at `warn` | The caller passes a known severity and level |
 | `formatVerbs` | Each counted value has a percent sign and a letter of its own, and a format that is not understood counts none | The meaning of the verbs is tested, not proven |
-| `overlaps`, `changesConflict`, `keepGap` | Edits at the same start conflict even for insertions. The terminating scan finds a conflict exactly when a pair conflicts. Copying a gap preserves the output prefix and each untouched byte in that gap. | Each scan input is sorted by start with valid spans. The copy has valid bounds and separate read/write permissions. Sorting, whole-patch composition and rebasing are not proved. |
+| `overlaps`, `changesConflict`, `keepGap` | Edits at the same start conflict even for insertions. The terminating scan finds a conflict exactly when a pair conflicts. Copying a gap preserves the output prefix and each untouched byte in that gap. | Each scan input is sorted by start with valid spans. The copy has valid bounds and separate read/write permissions. Sorting and whole-patch composition are not proved. |
+| `gapStep`, `projectGap` | A position in the patched text maps back only if it lies between two edits. It then keeps its length and lies between the same edits in the text before them. | The edits are sorted, do not overlap and have valid spans below 1 GiB |
+| `nextHunk` | Hunks of a diff show each edit with at most three lines of context, stay within the file and never overlap | The changes are sorted and do not overlap |
+| `blockCounts` | Sums of block counts saturate instead of overflowing and say so. Blocks that can be equal raise the lower bound to one at most. | The caller knows the bounds of the real and additional blocks |
+| `asciiIdentifier` | A name that passes has only ASCII letters, digits, `_` and `-`. Any other byte leaves the decision to the HCL parser. | The parser decides about Unicode |
 | `clampByteRange`, `consumeColumn` | Ordered byte ranges stay in bounds. A full code point consumes its width and a split surrogate position is rejected. | The caller supplies UTF-8 decoding and the code point's UTF-16 width |
 
 | Other evidence | Scope |

@@ -8,11 +8,6 @@ import (
 	"strings"
 )
 
-type lineChange struct {
-	first, end int // zero-based half-open old line range
-	new        []string
-}
-
 func splitLines(text string) []string {
 	lines := strings.SplitAfter(text, "\n")
 	if lines[len(lines)-1] == "" {
@@ -67,7 +62,6 @@ func lineChanges(src []byte, edits []change) ([]string, []lineChange) {
 
 // Diff writes source text verbatim, including CRLF and missing final newlines.
 func (r Result) Diff(w io.Writer, display func(string) string) error {
-	const contextLines = 3
 	for _, name := range slices.Sorted(maps.Keys(r.changes)) {
 		lines, edits := lineChanges(r.original[name], r.changes[name])
 		if len(edits) == 0 {
@@ -90,13 +84,10 @@ func (r Result) Diff(w io.Writer, display func(string) string) error {
 		}
 		delta := 0
 		for len(edits) != 0 {
-			first, end := max(0, edits[0].first-contextLines), min(len(lines), edits[0].end+contextLines)
-			last, gain := 0, 0
-			for last < len(edits) && edits[last].first-contextLines <= end {
-				e := edits[last]
-				end = min(len(lines), e.end+contextLines)
-				gain += len(e.new) - (e.end - e.first)
-				last++
+			first, end, last := nextHunk(edits, len(lines))
+			gain := 0
+			for _, e := range edits[:last] {
+				gain += len(e.text) - (e.end - e.first)
 			}
 			oldCount, newCount := end-first, end-first+gain
 			oldStart, newStart := first, first+delta
@@ -111,7 +102,7 @@ func (r Result) Diff(w io.Writer, display func(string) string) error {
 			for _, e := range edits[:last] {
 				write(' ', lines[pos:e.first])
 				write('-', lines[e.first:e.end])
-				write('+', e.new)
+				write('+', e.text)
 				pos = e.end
 			}
 			write(' ', lines[pos:end])

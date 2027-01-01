@@ -145,18 +145,8 @@ type session struct {
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
 // to the parser so that declaration and report validation agree.
 func identifier(name string) bool {
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case c > 127:
-			return hclsyntax.ValidIdentifier(name)
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '_':
-		case i > 0 && (c == '-' || c >= '0' && c <= '9'):
-		default:
-			return false
-		}
-	}
-	return name != ""
+	valid, ascii := asciiIdentifier(name)
+	return valid || !ascii && hclsyntax.ValidIdentifier(name)
 }
 
 func safeAddress(name string) string {

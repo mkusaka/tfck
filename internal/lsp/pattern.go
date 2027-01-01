@@ -488,16 +488,7 @@ func removal(text string, start, end int) (int, int) {
 	if !whole {
 		return start, end
 	}
-	start, end = first, min(last+1, len(src))
-	above := start
-	for above > 0 {
-		previous := lineStart(src, above-1)
-		if !startsComment(src, skipBlanks(src, previous, above-1), above-1) {
-			start = above
-			break
-		}
-		above = previous // At the top of a file it may be a license, and stays.
-	}
+	start, end = commentsAbove(src, first), min(last+1, len(src))
 	before := strings.TrimSuffix(strings.ReplaceAll(text[:start], "\r\n", "\n"), "\n")
 	if start == 0 || before == "" || strings.HasSuffix(before, "\n") || strings.HasSuffix(strings.TrimRight(before, " \t"), "{") {
 		end = pastBlankLine(src, end)

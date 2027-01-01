@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"os"
 	"reflect"
 	"slices"
@@ -808,14 +807,10 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 	}
 	unbounded := group.UnknownCount && group.AdditionalMax == 0
 	if group.UnknownCount {
-		if f.mode == "set" || f.mode == "map" {
-			// Additional blocks may duplicate one another or a real block.
-			lower = max(lower, min(group.AdditionalMin, 1))
-		} else {
-			lower += min(group.AdditionalMin, math.MaxUint64-lower)
-		}
-		unbounded = unbounded || group.AdditionalMax > math.MaxUint64-upper
-		upper += min(group.AdditionalMax, math.MaxUint64-upper)
+		// Additional blocks may duplicate one another or a real block.
+		var over bool
+		lower, upper, over = blockCounts(lower, upper, group.AdditionalMin, group.AdditionalMax, f.mode == "set" || f.mode == "map")
+		unbounded = unbounded || over
 	}
 	switch fail, deferCheck := blockCardinality(lower, upper, minItems, maxItems, unbounded); {
 	case fail:

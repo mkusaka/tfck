@@ -299,7 +299,7 @@ func (n *skipNotes) add(r *repair, reason string) {
 	}
 	d := r.findings[0].diagnostic
 	c := r.changes[0]
-	if s, ok := project(c.Span, n.applied[r.file], false); ok {
+	if s, ok := project(c.Span, n.applied[r.file]); ok {
 		c.Span = s
 	}
 	key := skippedEdit{r.file, d.Code, c}
@@ -364,7 +364,7 @@ func rebaseChanges(changes, prior []change) ([]change, bool) {
 	}
 	rebased := slices.Clone(changes)
 	for i := range rebased {
-		s, ok := project(rebased[i].Span, prior, true)
+		s, ok := projectGap(rebased[i].Span, prior)
 		if !ok {
 			return nil, false
 		}
@@ -374,13 +374,14 @@ func rebaseChanges(changes, prior []change) ([]change, bool) {
 }
 
 // project maps a span from the patched snapshot back into its predecessor.
-// Replacements have no byte-by-byte correspondence across snapshots.
-func project(s Span, edits []change, unchanged bool) (Span, bool) {
+// Replacements have no byte-by-byte correspondence across snapshots, but the
+// span may contain whole ones. See projectGap for a span without any.
+func project(s Span, edits []change) (Span, bool) {
 	var delta, a, b int
 	for _, e := range edits {
 		start := e.Start + delta
 		end := start + len(e.text)
-		if unchanged && overlaps(s, Span{start, end}) || s.Start > start && s.Start < end || s.End > start && s.End < end {
+		if s.Start > start && s.Start < end || s.End > start && s.End < end {
 			return Span{}, false
 		}
 		step := end - start - (e.End - e.Start)

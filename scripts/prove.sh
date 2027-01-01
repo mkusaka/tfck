@@ -54,17 +54,23 @@ extract ../marks/status_policy.go 3 joinStatus
 extract ../analysis/compare_policy.go 1 expansionLosesInstances
 extract ../fix/edit_policy.go 10 overlaps changesConflict keepGap
 extract ../lsp/text_policy.go 10 clampByteRange consumeColumn
-extract ../lsp/removal_policy.go 27 isBlank lineStart lineEnd skipBlanks startsComment ownLines pastBlankLine
+extract ../lsp/removal_policy.go 31 isBlank lineStart lineEnd skipBlanks startsComment ownLines pastBlankLine commentsAbove
+extract ../fix/gap_policy.go 10 gapStep projectGap
+extract ../fix/hunk_policy.go 6 nextHunk
+extract count_policy.go 6 blockCounts
+extract ../analysis/name_policy.go 3 asciiIdentifier
 extract ../../cmd/tfck/exit_policy.go 4 reportExit
 extract ../../cmd/tfck/level_policy.go 4 showFinding
 extract ../analysis/format_policy.go 5 formatVerbs formatFlag
-verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra cache_policy.gobra details_policy.gobra rpc_count_policy.gobra
+verify range.gobra probe_policy.gobra block_policy.gobra package_policy.gobra cache_policy.gobra details_policy.gobra rpc_count_policy.gobra count_policy.gobra
 verify default_policy.gobra refine_policy.gobra expansion_policy.gobra finding_policy.gobra case_policy.gobra rules_policy.gobra
 verify bounds_policy.gobra
 verify spread_policy.gobra
 verify status_policy.gobra
 verify compare_policy.gobra
-verify edit_policy.gobra
+verify edit_policy.gobra gap_policy.gobra
+verify hunk_policy.gobra
+verify name_policy.gobra
 verify text_policy.gobra
 verify removal_policy.gobra
 verify exit_policy.gobra level_policy.gobra
