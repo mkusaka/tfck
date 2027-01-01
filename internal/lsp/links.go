@@ -124,8 +124,8 @@ func (idx *index) provider(b *hcl.Block, attrs hcl.Attributes) {
 // providers = {...}, which look like resource addresses.
 func (idx *index) providerReference(argument string, e hcl.Expression) bool {
 	reference := func(e hcl.Expression) bool {
-		tr, ds := hcl.AbsTraversalForExpr(e)
-		if ds.HasErrors() || len(tr) > 2 {
+		tr, ok := absTraversal(e)
+		if !ok || len(tr) > 2 {
 			return false
 		}
 		last := tr[len(tr)-1].SourceRange()

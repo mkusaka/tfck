@@ -51,6 +51,26 @@ func TestChoicesThatDifferInCase(t *testing.T) {
 	}
 }
 
+func TestUnfinishedFiles(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"override":          {"main.tf": "variable \"v0\" ", "z_override.tf": "variable \"v0\" {\n type = "},
+		"end before start":  {"main.tf": "variable \"v\" {\n sensitive = false(}"},
+		"huge alias":        {"main.tf": "provider \"a\" {\n alias = 1e9999999\n}\n"},
+		"heredoc in a JSON": {"main.tf.json": `{"locals":{"l":"${<<-EOT\n ${x}%{endfor}\n })}"}}`},
+	} {
+		r := check(t, Options{Root: languageTree(t, files)})
+		if len(r.Diagnostics) == 0 {
+			t.Errorf("%s: no finding", name)
+		}
+		for _, d := range r.Diagnostics {
+			at := d.Range
+			if d.Code == "TFCK_EVAL" || at.EndLine < at.Line || at.EndLine == at.Line && at.EndColumn < at.Column || strings.HasSuffix(at.File, ".json") && at.EndLine > 1 {
+				t.Errorf("%s: %+v", name, d)
+			}
+		}
+	}
+}
+
 func TestRunReadsItself(t *testing.T) {
 	for _, parallel := range []string{"", "parallel = true\n"} {
 		root := languageTree(t, map[string]string{

@@ -81,6 +81,9 @@ func parse(name string, d *document) *index {
 					if b.Type == "locals" || !idx.providerReference(a.Name, a.Expr) {
 						idx.references(a.Expr)
 					}
+					if b.Type != "locals" {
+						idx.staticReferences(a.Name, a.Expr)
+					}
 				}
 			}
 			var prefix string
