@@ -18,9 +18,10 @@ func (m *module) validateBody(key string, b *hcl.Block, meta hcl.Attributes, con
 		return // No finding here depends on an assumed input.
 	}
 	d := m.current
+	validating := m.validating
 	budget, trace, virtual, each := m.budget, m.Trace, d.virtual, d.eachType
 	defer func() {
-		m.validating, m.budget, m.Trace, d.virtual, d.eachType = false, budget, trace, virtual, each
+		m.validating, m.budget, m.Trace, d.virtual, d.eachType = validating, budget, trace, virtual, each
 	}()
 	m.validating, m.Trace, d.virtual, d.eachType = true, false, true, cty.NilType
 	if b.Type == "action" {
@@ -28,6 +29,27 @@ func (m *module) validateBody(key string, b *hcl.Block, meta hcl.Attributes, con
 	} else {
 		m.resource(key, b, meta, config, scope, 0)
 	}
+}
+
+// validateModule does the same for a module call without instances: Terraform
+// validates its body once, with unknown inputs.
+func (m *module) validateModule(b *hcl.Block, meta hcl.Attributes, scope bindings) {
+	if m.assume != nil {
+		return
+	}
+	child := m.child(b, meta, scope)
+	if child == nil {
+		return
+	}
+	child.dormant = true
+	for _, key := range sorted(child.items) {
+		if d := child.items[key]; d.block != nil {
+			m.incompleteIgnoreBody(d.block.Body)
+		} else if d.expr != nil {
+			m.incompleteIgnoreRange(d.expr.Range())
+		}
+	}
+	m.children = append(m.children, child)
 }
 
 // validationValue evaluates an expression as the validation walk does.

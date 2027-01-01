@@ -36,7 +36,7 @@ In [the example](../examples/nulls/main.tf), the parent object always exists. Th
 
 Avoid rewriting every try to coalesce. The former handles dynamic evaluation errors. The latter evaluates its arguments and also skips empty strings. A conditional with an explicit null test preserves empty strings. Use a guard when accessing an attribute of a potentially null object.
 
-The compatibility job runs `python3 scripts/nullability.py` against Terraform 1.15.0 console and validate. See the [variable reference](https://developer.hashicorp.com/terraform/language/block/variable), [optional attributes](https://developer.hashicorp.com/terraform/language/expressions/type-constraints) and [try semantics](https://developer.hashicorp.com/terraform/language/functions/try).
+The compatibility job runs `python3 scripts/nullability.py` against the console and `validate` of Terraform 1.17.3. See the [variable reference](https://developer.hashicorp.com/terraform/language/block/variable), [optional attributes](https://developer.hashicorp.com/terraform/language/expressions/type-constraints) and [try semantics](https://developer.hashicorp.com/terraform/language/functions/try).
 
 ## Additional edge cases
 

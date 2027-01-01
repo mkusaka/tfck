@@ -18,6 +18,7 @@ import (
 	"github.com/mkusaka/tfck/internal/pattern"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/mkusaka/tfck/internal/selector"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // The command line answers the same questions as the editor, for a selector
@@ -300,6 +301,9 @@ func (n *blockNode) Field(path string) (string, bool) {
 func (n *blockNode) text(e hcl.Expression) string {
 	if len(e.Variables()) == 0 {
 		if v, ds := e.Value(nil); !ds.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type().IsPrimitiveType() {
+			if v.Type() == cty.Number && v.IsKnown() && !v.IsNull() && v.AsBigFloat().Sign() == 0 {
+				v = cty.Zero // Not -0.
+			}
 			if s, err := provider.Text(v); err == nil {
 				return s.AsString()
 			}

@@ -2,7 +2,7 @@
 
 Inspect Terraform before planning. tfck reads configuration and optional input files. Normal analysis needs no state, backend, cloud credentials, network, Terraform executable or installed providers.
 
-**Status**: pre-release; flags and diagnostic codes can still change. The compatibility target is Terraform 1.15.0. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
+**Status**: pre-release; flags and diagnostic codes can still change. It follows Terraform 1.17, and 1.15 is the oldest version that it is tested against. Use this alongside Terraform validation and planning. A clean report only covers checks tfck could perform.
 
 ## Start
 

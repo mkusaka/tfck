@@ -28,6 +28,9 @@ func TestTerraformTestdata(t *testing.T) {
 			if entry.IsDir() != strings.HasSuffix(group, "-modules") || !entry.IsDir() && !configName(entry.Name()) {
 				continue
 			}
+			if entry.Name() == "cloud.tf" {
+				continue // Only init rejects its unknown arguments, and that needs the service.
+			}
 			t.Run(group+"/"+entry.Name(), func(t *testing.T) {
 				t.Parallel()
 				root := t.TempDir()

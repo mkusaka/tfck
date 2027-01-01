@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-Not released yet. The compatibility target is Terraform 1.15.0.
+Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that it is tested against.
 
 - Analyze modules installed by `terraform init` and local modules outside the root, such as `../../modules/name`.
 - Report language-level errors: sensitive or ephemeral values in outputs and arguments, unsupported or missing arguments in language blocks, unknown `ignore_changes` paths and references where a constant is required.
@@ -67,4 +67,6 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Apply verified Terraform repairs with `--fix`. Preview as a source diff or JSON with `--dry-run`, and opt in to value-preserving rewrites with `--unsafe`.
 - Build candidate archives with dependency notices and checksums. See [release verification](docs/release.md) for tested platforms and open gates.
 - Give configurations in JSON, operands in parentheses and unsaved files the same checks as the plain form on disk.
+- Check the body of a called module without instances, as Terraform does, and do not warn about a value in an arm that the validations rule out.
+- Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.

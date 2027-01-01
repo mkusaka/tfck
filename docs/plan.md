@@ -19,6 +19,7 @@ Two principles decide most trade-offs:
 | Instance keys or counts that are only known after apply | Done | [Rules](rules.md) |
 | Language-level errors: sensitive and ephemeral values, arguments of language blocks, constant-only arguments, `ignore_changes` paths | Done; the remaining gaps are listed below | [Rules](rules.md) |
 | Installation of modules and providers without reading state (`tfck init`) | Done | [README](../README.md#start) |
+| The body of resources and modules without instances | Done | [Rules](rules.md#resources-and-modules-without-instances) |
 | Local modules outside the root and installed modules | Done | [Rules](rules.md#installed-modules) |
 | Provider upgrades: a changed lockfile makes its root affected, and the new schema shows removed and deprecated arguments | Done | [README](../README.md#pull-requests) |
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
@@ -42,14 +43,18 @@ Two principles decide most trade-offs:
 | Inline suppression of a finding, with a warning for stale comments | Done | [Rules](rules.md#inline-suppressions) |
 | Variable files, and `TF_VAR_` inputs that are never displayed | Done, concrete mode | [Rules](rules.md#input-recovery-and-provider-selection) |
 | Automatic fixes, verified by analyzing the result again | Done for names, opt-in for rewrites; range mismatches, null and default combinations and removed resources stay manual | [Rules](rules.md#automatic-fixes) |
-| 119 built-in functions compared with Terraform 1.15.0 | Done, six are runtime-dependent | [Function notes](../internal/builtin/README.md) |
+| 119 built-in functions compared with Terraform 1.15 and 1.17 | Done, six are runtime-dependent | [Function notes](../internal/builtin/README.md) |
 | Reproducible archives for six targets | Done | [Release process](release.md) |
 
 ## Next
 
 In order. An item is done when its row is in the acceptance table.
 
-1. **Modules without instances.** Terraform validates the body of a module with `count = 0`. tfck checks only the references in such a call.
+1. **Limits after arithmetic.** An input that may be 0 to 900 exceeds a limit of 900 in `var.delay + 10`. Carry ranges through the operators and functions that keep them exact.
+2. **Two inputs at once.** `[0, 1][var.a && var.b ? 2 : 0]` fails for one of four combinations. Cases fix one input at a time.
+3. **Repairs checked like a normal run**, with cases and with every root that calls the module.
+
+Measure on public modules how often each occurs before building it.
 
 Provisioners other than the built-in ones stay deferred: whether their plugin is installed depends on the machine, not on the configuration.
 
@@ -63,7 +68,7 @@ Forced replacement cannot be read from a schema, only from a plan or the provide
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 
-Open questions: whether the compatibility target should move beyond Terraform 1.15.0.
+**Terraform versions.** CI compares with 1.17.3 and with 1.15.0, the oldest supported version. Their own test configurations and the generated ones showed no difference that tfck has to know, apart from newer syntax and `import` blocks in modules, which do nothing before 1.16. Move the newer version with each minor release, and the older one when it leaves support.
 
 ## Decisions
 
@@ -92,7 +97,7 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 | --- | --- |
 | [Gobra proofs](../internal/provider/README.md#proof-reproducibility) | Default and constraint decisions, length bounds, expansion and budget decisions, the spread of a change to calling modules, diagnostic certainty and exit precedence, provider package and RPC policies, edit conflicts and preserved byte gaps, editor byte ranges and UTF-16 column steps, and what a deletion may take besides the selected code. |
 | [Mutation tests](../scripts/mutate.sh) | `internal/mutate` changes one condition or statement at a time and runs the tests that reach it. CI requires that the tests notice every change of the proven functions and of the small packages, apart from a counted number without an effect. For other packages it lists what no test notices. |
-| [Crosschecks](../internal/crosscheck) | Generated configurations are compared with an equivalent form (parentheses, JSON, other files, unsaved text, renamed inputs, applied repairs) and with Terraform 1.15.0, and broken ones are given to every command and editor request, which must not crash, hang, give another result the second time or lose a reference or an object by an edit. Failures are reduced to a minimal configuration. CI runs a short search, and a weekly workflow a long one from a new seed. |
+| [Crosschecks](../internal/crosscheck) | Generated configurations are compared with an equivalent form (parentheses, JSON, other files, unsaved text, renamed inputs, applied repairs) and with Terraform, and broken ones are given to every command and editor request, which must not crash, hang, give another result the second time or lose a reference or an object by an edit. Failures are reduced to a minimal configuration. CI runs a short search, and a weekly workflow a long one from a new seed. |
 | Generated properties | Findings for one input value hold for random other inputs, a variable file gives the same errors as a concrete run, and override files equal a module merged by hand. A definite finding is checked at the same site with partial and complete sampled inputs; symbolic and concrete runs are compared with cached runs. Generated cases check redaction in diagnostic and trace formats and editor diagnostics, and compare whole-file splices with right-to-left edits. |
 | Example tests and external checks | HCL parsing, refinement and instance selection, input precedence, cty conversions, root and symlink handling, token targeting and edit rebasing, editor rename and transport, provider path selection and live RPC. Unicode round trips are also fuzzed. These checks do not prove all paths or inputs. |
 

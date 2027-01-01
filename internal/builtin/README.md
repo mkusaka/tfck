@@ -1,6 +1,6 @@
 # Static function evaluation
 
-The canonical function inventory tracks Terraform 1.15.0. Registration covers 119 names. A registered name does not imply exact value parity. The analyzer uses cty values to retain the difference between an unknown string, an unknown set of strings, and a value whose type is unknown. This lets a set conversion constrain both `each.key` and `each.value` even when the elements cannot be evaluated.
+The canonical function inventory is that of Terraform 1.15 to 1.17. Registration covers 119 names. A registered name does not imply exact value parity. The analyzer uses cty values to retain the difference between an unknown string, an unknown set of strings, and a value whose type is unknown. This lets a set conversion constrain both `each.key` and `each.value` even when the elements cannot be evaluated.
 
 ## Design
 
@@ -19,7 +19,7 @@ Use `go test -run '^$' -bench . -benchmem ./internal/builtin` to measure environ
 
 ## Results
 
-Terraform 1.15.0 gives the same result for all deterministic fixtures, including malformed arguments and exact `base64gzip` strings. Those need the [DEFLATE writer of an older Go](flate125/README.md), because the compressor of Go 1.27 produces other bytes. The fixtures exercise selected cases only.
+Terraform 1.15.0 and 1.17.3 give the same results for all deterministic fixtures, including malformed arguments and exact `base64gzip` strings. Those need the [DEFLATE writer of an older Go](flate125/README.md), because the compressor of Go 1.27 produces other bytes. The fixtures exercise selected cases only.
 
 ### Runtime-dependent functions
 

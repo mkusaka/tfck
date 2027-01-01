@@ -122,7 +122,7 @@ var base = sync.OnceValue(func() map[string]fn {
 		"setproduct":      s.SetProductFunc,
 		"setsubtract":     s.SetSubtractFunc,
 		"setunion":        s.SetUnionFunc,
-		"signum":          s.SignumFunc,
+		"signum":          signum,
 		"slice":           s.SliceFunc,
 		"sort":            s.SortFunc,
 		"split":           s.SplitFunc,

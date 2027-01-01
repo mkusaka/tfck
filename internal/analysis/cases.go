@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
@@ -68,9 +69,9 @@ func (m *module) assumptions() []assumption {
 			}
 		}
 	}
-	out = out[:min(len(out), maxAssumptions)]
+	out = m.limited(out, "values of inputs")
 	files := m.variableFileAssumptions(defaults)
-	out = append(append(out, files...), m.testCases[:min(len(m.testCases), maxAssumptions)]...)
+	out = append(append(out, files...), m.limited(m.testCases, "test runs")...)
 	if len(files) > 0 {
 		return out
 	}
@@ -80,6 +81,23 @@ func (m *module) assumptions() []assumption {
 		out = append(out, assumption{label: "every input with a default is omitted", values: defaults})
 	}
 	return out
+}
+
+// limited drops the cases above the limit, and says so.
+func (m *module) limited(cases []assumption, kind string) []assumption {
+	if len(cases) <= maxAssumptions {
+		return cases
+	}
+	dropped := cases[maxAssumptions]
+	var at hcl.Range
+	for _, name := range sorted(dropped.values) {
+		at = dropped.values[name].r
+	}
+	for _, name := range sorted(dropped.sources) {
+		at = hcl.Range{Filename: name, Start: hcl.InitialPos, End: hcl.InitialPos}
+	}
+	m.add("TFCK_LIMIT", "deferred", fmt.Sprintf("Only %d of %d %s were analyzed as cases", maxAssumptions, len(cases), kind), at)
+	return cases[:maxAssumptions]
 }
 
 // variableFileAssumptions combines the defaults with the variable files that
@@ -120,7 +138,7 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 		automatic = base.values
 	}
 	m.testCases = m.testAssumptions(automatic)
-	return out[:min(len(out), maxAssumptions)]
+	return m.limited(out, "variable files")
 }
 
 // checkVariableFiles reports files that Terraform cannot read, and names that
@@ -294,6 +312,7 @@ func (m *module) checkAssumptions() {
 	opt.Base = ""
 	results := make([][]Diagnostic, len(cases))
 	var wg sync.WaitGroup
+	var failed atomic.Int64
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var index map[string]int
 	var edges []graph.Edge
@@ -314,6 +333,7 @@ func (m *module) checkAssumptions() {
 			}
 			r, err := Analyze(m.ctx, opt)
 			if err != nil {
+				failed.Add(1)
 				return
 			}
 			var found []Diagnostic
@@ -350,6 +370,9 @@ func (m *module) checkAssumptions() {
 		})
 	}
 	wg.Wait()
+	if n := failed.Load(); n > 0 && m.ctx.Err() == nil {
+		m.add("TFCK_LIMIT", "deferred", fmt.Sprintf("%d of %d cases could not be analyzed", n, len(cases)), hcl.Range{Filename: sorted(m.sources)[0], Start: hcl.InitialPos, End: hcl.InitialPos})
+	}
 	labels := map[site][]string{}
 	first := map[site]Diagnostic{}
 	var order []site

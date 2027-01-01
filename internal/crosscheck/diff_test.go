@@ -73,6 +73,7 @@ func diffShrink(files diffFiles, stays func(diffFiles) bool) diffFiles {
 // diffLimits are errors that only Terraform can find, by its summary.
 var diffLimits = map[string]string{
 	"Failed to write plan file": "Terraform cannot store an infinite number",
+	"Zero assert blocks":        "it follows from another error in the only assert block, which tfck reports",
 	"Test assertion failed":     "it can depend on outputs of an earlier run, which exist after apply",
 }
 

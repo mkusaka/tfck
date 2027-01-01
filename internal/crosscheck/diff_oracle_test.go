@@ -49,7 +49,7 @@ type diffOracle struct {
 func diffNewOracle(t *testing.T) diffOracle {
 	bin := os.Getenv("TFCK_TERRAFORM")
 	if bin == "" {
-		t.Skip("set TFCK_TERRAFORM to the Terraform 1.15.0 executable")
+		t.Skip("set TFCK_TERRAFORM to a Terraform executable")
 	}
 	bin, err := exec.LookPath(bin)
 	if err != nil {
@@ -74,9 +74,10 @@ func diffNewOracle(t *testing.T) diffOracle {
 		Version string `json:"terraform_version"`
 	}
 	b, ok := o.exec(tmp, "version", "-json")
-	if !ok || json.Unmarshal(b, &version) != nil || version.Version != "1.15.0" {
-		t.Fatalf("TFCK_TERRAFORM must be Terraform 1.15.0, got %q", version.Version)
+	if !ok || json.Unmarshal(b, &version) != nil || version.Version == "" {
+		t.Fatal("TFCK_TERRAFORM is no Terraform")
 	}
+	t.Log("Terraform", version.Version)
 	return o
 }
 
@@ -211,9 +212,6 @@ func diffSameBlock(files diffFiles, td diffTFDiagnostic, r analysis.Location) bo
 
 func diffFindings(r analysis.Report, p diffPlan, files diffFiles) []diffIssue {
 	var issues []diffIssue
-	at := func(d analysis.Diagnostic, td diffTFDiagnostic) bool {
-		return diffSameBlock(files, td, d.Range) || slices.ContainsFunc(d.Related, func(r analysis.Location) bool { return diffSameBlock(files, td, r) })
-	}
 	for _, d := range r.Diagnostics {
 		// Terraform stops at the first phase with an error, so only a plan
 		// that succeeds refutes a finding.
@@ -221,20 +219,42 @@ func diffFindings(r analysis.Report, p diffPlan, files diffFiles) []diffIssue {
 			issues = append(issues, diffIssue{"error/" + d.Code + "/" + d.Message, d.Range.File, fmt.Sprintf("tfck: %s (%s:%d); Terraform: accepted", d.Message, d.Range.File, d.Range.Line), false})
 		}
 	}
+	// One finding accounts for one error of Terraform: first the findings at
+	// the same place, then others in the same block.
+	claimed := map[int]bool{}
+	claim := func(near func(analysis.Location) bool) bool {
+		for i, d := range r.Diagnostics {
+			if !claimed[i] && (d.Severity == "error" || d.Severity == "warning") && (near(d.Range) || slices.ContainsFunc(d.Related, near)) {
+				claimed[i] = true
+				return true
+			}
+		}
+		return false
+	}
+	var elsewhere []diffTFDiagnostic
+	seen := map[string]bool{}
+	for _, td := range p.diags {
+		if td.Severity != "error" || td.Range == nil {
+			continue
+		}
+		key := fmt.Sprint(td.Summary, *td.Range)
+		if !seen[key] && !claim(func(r analysis.Location) bool { return diffAt(td, r) }) {
+			elsewhere = append(elsewhere, td)
+		}
+		seen[key] = true
+	}
 	for _, td := range p.diags {
 		if td.Severity == "error" && td.Range == nil { // Such as a cycle.
 			if !slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.Severity == "error" }) {
 				summary, _, _ := strings.Cut(td.Summary, ":")
 				issues = append(issues, diffIssue{"miss/" + summary, slices.Min(slices.Collect(maps.Keys(files))), "Terraform: " + td.Summary + "; tfck: no error", true})
 			}
-			continue
 		}
-		if td.Severity != "error" || slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool {
-			return (d.Severity == "error" || d.Severity == "warning") && at(d, td)
-		}) {
-			continue
+	}
+	for _, td := range elsewhere {
+		if !claim(func(r analysis.Location) bool { return diffSameBlock(files, td, r) }) {
+			issues = append(issues, diffIssue{"miss/" + td.Summary, td.Range.Filename, "Terraform: " + td.Summary + "; tfck: no error or warning of its own", true})
 		}
-		issues = append(issues, diffIssue{"miss/" + td.Summary, td.Range.Filename, "Terraform: " + td.Summary + "; tfck: no error or warning in the block", true})
 	}
 	return issues
 }

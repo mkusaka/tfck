@@ -105,7 +105,9 @@ func (m *module) collectMoves(moves *[]moveStatement) {
 		*moves = append(*moves, moveStatement{append(slices.Clone(m.instancePath), from...), append(slices.Clone(m.instancePath), to...), f, t, whole, len(m.instancePath), m.virtual})
 	}
 	for _, child := range m.children {
-		child.collectMoves(moves)
+		if !child.dormant {
+			child.collectMoves(moves)
+		}
 	}
 }
 

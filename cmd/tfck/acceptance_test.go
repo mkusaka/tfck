@@ -41,6 +41,12 @@ resource "fixture_probe" "this" {
 }
 output "token" { value = var.token }
 `, exit: 1, want: []acceptanceFinding{{"TFCK_SENSITIVE", "error", 5}}},
+		{name: "module without instances", source: `module "child" {
+  source = "./child"
+  count  = 0
+  enabled = "maybe"
+}
+`, child: "variable \"enabled\" { type = bool }\n", exit: 1, want: []acceptanceFinding{{"TFCK_TYPE", "error", 4}}},
 		{name: "lifecycle typo", source: `resource "terraform_data" "a" {
   lifecycle { prevent_destory = true }
 }

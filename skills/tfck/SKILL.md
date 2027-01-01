@@ -16,7 +16,7 @@ tfck modules/app              # a directory with all below it, and the root modu
 tfck main.tf:12:9             # one declaration: docs, type, references and findings
 ```
 
-Exit status 0 is clean, 1 means findings, 2 that the command failed or nothing matched. An `error` fails for certain or as soon as the code is used. A `warning` can fail for some inputs or has no effect. `deferred` is a check that could not be performed, not a problem in the code.
+Exit status 0 means no errors, but there can be warnings and deferred checks: read them. 1 means errors, 2 that the command failed or nothing matched, and 3, only with `--require-complete`, that some check is missing. An `error` fails for certain or as soon as the code is used. A `warning` can fail for some inputs or has no effect. `deferred` is a check that could not be performed, not a problem in the code. Before you call the work done, run with `--require-complete`, and name what stays unchecked.
 
 If it reports `TFCK_SCHEMA`, the schemas are missing. `tfck init DIR` downloads modules and providers into `.terraform/tfck`, reads no state, and fills the cache. It needs the network and runs the providers, so ask first if the repository is not trusted. `tfck init DIR --provider-source` also downloads the source of the providers once, and from then on tfck knows limits such as "at most 900" and which changes replace a resource. Without it, check such limits yourself.
 
@@ -29,7 +29,7 @@ tfck --fix                    # apply them
 tfck --format json            # exact ranges, and the edits of a repair in "fix"
 ```
 
-Use the repair of tfck if there is one: it was checked by a second analysis. `"safety": "unsafe"` marks a change that needs `--unsafe` and your judgement. Repair what is left by hand, and run `tfck` again: a repair can reveal the next problem. Do not hide a finding to get a clean result. If it is wrong or intended, put `# tfck:ignore CODE reason` above the line and tell the user.
+Use the repair of tfck if there is one: a second analysis of its module found no new error. That analysis keeps inputs unknown and does not try [cases](https://github.com/mkusaka/tfck/blob/main/docs/rules.md#cases), so run `tfck` again after it. `"safety": "unsafe"` marks a change that needs `--unsafe` and your judgement. Repair what is left by hand, and run `tfck` again: a repair can reveal the next problem. Do not hide a finding to get a clean result. If it is wrong or intended, put `# tfck:ignore CODE reason` above the line and tell the user.
 
 ## Find code
 

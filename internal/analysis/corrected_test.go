@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +75,77 @@ output "r" { value = can((var.o)[("naem")]) }`, 1},
 		if got != tc.want {
 			t.Errorf("%s: %d findings, want %d\n%s", tc.code, got, tc.want, tc.source)
 		}
+	}
+}
+
+// Terraform reports the same four errors for a module without instances.
+func TestModuleWithoutInstances(t *testing.T) {
+	files := map[string]string{
+		"main.tf": `variable "names" { type = list(string) }
+module "off" {
+  source = "./c"
+  count  = 0
+  n      = "x"
+  names  = var.names
+}
+module "none" {
+  source   = "./c"
+  for_each = {}
+  n        = 1
+  names    = []
+}
+output "o" { value = module.off[*].size }
+`,
+		"c/main.tf": `variable "n" { type = number }
+variable "names" { type = list(string) }
+locals {
+  bad  = length(1)
+  fine = var.names[3]
+  one  = var.n + 1
+}
+resource "terraform_data" "a" {
+  count = length(var.names)
+  inpt  = 1
+}
+resource "terraform_data" "b" { input = terraform_data.a[0].id }
+module "deep" { source = "./d" }
+output "size" { value = local.one }
+`,
+		"c/d/main.tf": "resource \"terraform_data\" \"deep\" {\n  nope = true\n}\n",
+	}
+	got := map[string]bool{}
+	for _, d := range check(t, Options{Root: languageTree(t, files)}).Diagnostics {
+		if d.Severity == "error" {
+			got[fmt.Sprintf("%s:%d %s", d.Range.File, d.Range.Line, d.Code)] = true
+		}
+	}
+	want := map[string]bool{"c/d/main.tf:2 TFCK-V001": true, "c/main.tf:4 TFCK_EXPRESSION": true, "c/main.tf:10 TFCK-V001": true, "main.tf:5 TFCK_TYPE": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestPlacesBehindEscapesInJSON(t *testing.T) {
+	const line = `{"output":{"o":{"value":"\u00e9\ud83d\ude00 \"q\" ${var.\u006eope} é ${var.other}"}}}`
+	r := check(t, Options{Root: languageTree(t, map[string]string{"main.tf.json": line})})
+	got := map[string]bool{}
+	for _, d := range r.Diagnostics {
+		runes := []rune(line)
+		got[string(runes[d.Range.Column-1:d.Range.EndColumn-1])] = true
+	}
+	if want := map[string]bool{`var.\u006eope`: true, "var.other": true}; !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestTooManyCases(t *testing.T) {
+	files := map[string]string{"main.tf": "variable \"v\" {\n  type = string\n}\n"}
+	for i := range maxAssumptions + 3 {
+		files[fmt.Sprintf("env%d.tfvars", i)] = "v = \"a\"\n"
+	}
+	r := check(t, Options{Root: languageTree(t, files), Cases: true})
+	if len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_LIMIT" || !strings.Contains(r.Diagnostics[0].Message, "512 of 515 variable files") || r.Deferred != 1 {
+		t.Errorf("got %v with %d deferred, want a note about the files left out", r.Diagnostics, r.Deferred)
 	}
 }
 

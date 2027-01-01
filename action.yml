@@ -16,6 +16,9 @@ inputs:
   fail-on:
     description: error or warn
     default: error
+  require-complete:
+    description: Also fail if a check could not be performed, for example because a schema is missing
+    default: "false"
 runs:
   using: composite
   steps:
@@ -33,3 +36,4 @@ runs:
         TFCK_INIT: ${{ inputs.init }}
         TFCK_PROVIDER_VALIDATION: ${{ inputs.provider-validation }}
         TFCK_FAIL_ON: ${{ inputs.fail-on }}
+        TFCK_REQUIRE_COMPLETE: ${{ inputs.require-complete }}

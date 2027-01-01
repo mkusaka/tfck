@@ -2,7 +2,7 @@
 
 Valid Terraform must not report an error, and a warning must not claim what cannot happen. This is the record of each time tfck did either: what it said, why, and what keeps it from coming back.
 
-A row belongs here only after both sides were run: Terraform 1.15.0 accepts the configuration, or evaluates the expression to the value that tfck denied, and the version before the fix reports it. Use the smallest configuration that shows it, and no names from private code.
+A row belongs here only after both sides were run: Terraform accepts the configuration, or evaluates the expression to the value that tfck denied, and the version before the fix reports it. Use the smallest configuration that shows it, and no names from private code.
 
 Most came from a second form of the same code that one check did not know. So first look for the place where all checks read the code, and only then for the check that complained.
 
@@ -15,6 +15,7 @@ Most came from a second form of the same code that one check did not know. So fi
 | `resource.terraform_data.a` instead of `terraform_data.a` | Error: unsupported attribute `terraform_data` | The long form was unknown | Survey of public modules | `TestPublishedModulePatterns` |
 | `lookup` in an object, with a default of another type or next to a sensitive attribute | Errors: error in function call, sensitive output | `lookup` was treated as a function on maps, whose elements have one type and share their marks | Survey of public modules | `TestPublishedModulePatterns` |
 | `tolist(fileset(path.module, "/*.tf"))[0]` | Error: invalid index | The pattern with a slash matched no file | Survey of public modules | `TestTerraformDifferential` |
+| `delay_seconds = var.on ? 70000 : 80` where a validation rules out `on = true` | Warning: 70000 can reach the argument | Both arms were followed without asking whether the validations of the inputs permit the condition | A review of the source | `TestReachableValues` |
 | `delay_seconds = try(var.m["b"], 80, 70000)` | Warning: 70000 can reach the argument | Only the first argument of `try` was asked whether it can fail, but 80 always wins | Unnoticed mutations, later `TestTerraformCrosscheck` by itself | `TestReachableValues` |
 | `local.all["*"].port` behind a condition | Warning: the value of another entry can reach the argument | `*` was also the internal mark for any key | Unnoticed mutations | `TestReachableValues` |
 | `lookup(local.sizes, var.env, {}).label` where the validation of `env` permits only existing keys | Warning: this fails whenever the key is missing. True, but the key is never missing | The validation was not considered | Unnoticed mutations | `TestFindingsThatTerraformConfirms` |

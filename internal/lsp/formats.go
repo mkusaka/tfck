@@ -1,12 +1,7 @@
 package lsp
 
 import (
-	"encoding/json"
-	"regexp"
-	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -60,7 +55,7 @@ func parse(name string, d *document) *index {
 	var f *hcl.File
 	if json {
 		f, _ = hjson.Parse([]byte(d.text), name)
-		idx.escaped = escapedStrings(d.text)
+		idx.escapes = analysis.NewJSONEscapes(d.text)
 	} else {
 		f, _ = hclsyntax.ParseConfig([]byte(d.text), name, hcl.InitialPos)
 	}
@@ -167,56 +162,6 @@ func parse(name string, d *document) *index {
 	return idx.finish()
 }
 
-var jsonString = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
-
-func escapedStrings(text string) (out []extentRange) {
-	if !strings.Contains(text, `\`) {
-		return nil
-	}
-	for _, at := range jsonString.FindAllStringIndex(text, -1) {
-		if strings.Contains(text[at[0]:at[1]], `\`) {
-			out = append(out, extentRange{at[0] + 1, at[1] - 1})
-		}
-	}
-	return out
-}
-
-// rawOffset finds the source of a byte in a template inside a JSON string. The
-// parser counts from the start of the string as if it had no escapes.
-func (idx *index) rawOffset(pos int) int {
-	i, _ := slices.BinarySearchFunc(idx.escaped, pos, func(r extentRange, pos int) int { return r.end - pos })
-	if i == len(idx.escaped) || pos <= idx.escaped[i].start {
-		return pos
-	}
-	at := idx.escaped[i]
-	for decoded := at.start; decoded < pos && at.start < at.end; {
-		size := 1
-		if idx.text[at.start] == '\\' {
-			size = 2
-			if idx.text[at.start+1] == 'u' {
-				size = 6
-				if at.start+12 <= at.end && utf16.IsSurrogate(hexRune(idx.text[at.start+2:at.start+6])) {
-					size = 12
-				}
-			}
-			var s string
-			if at.start+size > at.end || json.Unmarshal([]byte(`"`+idx.text[at.start:at.start+size]+`"`), &s) != nil {
-				return pos
-			}
-			decoded += len(s)
-		} else {
-			decoded++
-		}
-		at.start += size
-	}
-	return at.start
-}
-
-func hexRune(digits string) rune {
-	n, _ := strconv.ParseUint(digits, 16, 16)
-	return rune(n)
-}
-
 // Never issue an edit against a decoded JSON offset that does not match
 // the raw source, for example after an escape in an interpolated string.
 func (idx *index) named(prefix, name string, r hcl.Range, decl bool, e hcl.Expression) *symbol {
@@ -230,7 +175,7 @@ func (idx *index) named(prefix, name string, r hcl.Range, decl bool, e hcl.Expre
 
 // raw finds the source span of a decoded name or string, without quotes.
 func (idx *index) raw(text string, r hcl.Range) (start, end int, ok bool) {
-	a, z := idx.rawOffset(r.Start.Byte), idx.rawOffset(r.End.Byte)
+	a, z := idx.escapes.Raw(r.Start.Byte), idx.escapes.Raw(r.End.Byte)
 	if a < 0 || z <= a || z > len(idx.text) {
 		return 0, 0, false
 	}

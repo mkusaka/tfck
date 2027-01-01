@@ -40,7 +40,7 @@ tar -xzf dist/tfck-linux-amd64.tar.gz -C "$smoke"
 python3 scripts/lsp_queue.py "$smoke/tfck"
 ```
 
-With Terraform 1.15.0 on your path, `python3 scripts/nullability.py "$smoke/tfck"` compares the packaged analyzer against Terraform console and validate using local, provider-free fixtures. The comparison includes an intentionally incorrect observation to verify that the test detects unequal values.
+With Terraform on your path, `python3 scripts/nullability.py "$smoke/tfck"` compares the packaged analyzer against Terraform console and validate using local, provider-free fixtures. The comparison includes an intentionally incorrect observation to verify that the test detects unequal values.
 
 To check both JSON contracts on a candidate, run `python3 scripts/schema.py "$smoke/tfck"` with Python packages `jsonschema` 4.18 or newer and `referencing`. The script validates the [debug and explain trace](debug.schema.json) and [diagnostics](diagnostics.schema.json) against local schemas. It compares normal and traced reports, uses symbolic and concrete examples, and verifies rejection of unexpected values and invalid source ranges.
 
@@ -56,7 +56,7 @@ To retrieve an exact dependency source, use `go mod download module@version` wit
 
 ## Dependency maintenance
 
-Dependabot proposes weekly grouped updates for Go modules and GitHub Actions. Review Go updates with `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` before and after, and rerun the Terraform 1.15.0 differential and provider integration. Workflow actions use full commit SHAs with version comments; `pinact run -u` refreshes those pins without changing the Terraform oracle version.
+Dependabot proposes weekly grouped updates for Go modules and GitHub Actions. Review Go updates with `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` before and after, and rerun the differential with both Terraform versions of CI and provider integration. Workflow actions use full commit SHAs with version comments; `pinact run -u` refreshes those pins without changing the Terraform oracle version.
 
 ## Compatibility and evidence
 
@@ -65,7 +65,7 @@ Dependabot proposes weekly grouped updates for Go modules and GitHub Actions. Re
 | Linux amd64 | Two package builds, checksum verification and an LSP subprocess smoke test | Run against representative modules on the intended runner |
 | macOS arm64 and Windows amd64 | Workflow includes native stdio smoke tests on downloaded candidates | Verify both native jobs for the candidate revision |
 | Linux arm64, macOS amd64 and Windows arm64 | Workflow builds archives and checksums | Native execution and platform-specific editor behavior |
-| Terraform compatibility | CI uses Terraform 1.15.0 for builtins and provider-free nullability checks | Other Terraform versions require separate evidence |
+| Terraform compatibility | CI compares builtins, generated configurations and nullability with Terraform 1.17.3, and all but nullability with 1.15.0 | Other Terraform versions require separate evidence |
 | Provider support | See [provider validation notes](../internal/provider/README.md) for fixtures, protocol versions and limitations | Provider binaries and installed schemas vary by project |
 
 The candidate job runs independently of the main CI, compatibility and proof checks. An uploaded candidate is not a release approval. Review all jobs for the same commit before distributing it. Report reproducible issues in the repository with a minimized synthetic fixture and the affected platform.

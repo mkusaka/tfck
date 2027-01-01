@@ -260,6 +260,14 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 		r.walk(m, arm, field, chain)
 		return
 	}
+	if answer, settled := m.settled(x.Condition); settled {
+		arm := x.FalseResult
+		if answer {
+			arm = x.TrueResult
+		}
+		r.walk(m, arm, field, chain)
+		return
+	}
 	deciding := m.inputsOf(x.Condition)
 	if r.gated(deciding) {
 		return

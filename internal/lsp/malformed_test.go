@@ -59,6 +59,15 @@ func TestRenameFindsEveryFormInJSON(t *testing.T) {
 	}
 }
 
+func TestValueOfNegativeZero(t *testing.T) {
+	root, _ := workspaceFixture(t, map[string]string{"main.tf": "output \"o\" {\n  value = -(0)\n}\n"})
+	w := OpenWorkspace(t.Context(), root, []string{root}, []string{root}, func(string) bool { return true })
+	got, err := w.Select(Query{All: true}, true)
+	if err != nil || len(got.Hits) != 1 || got.Hits[0].Symbols[0].Value != "0" {
+		t.Errorf("got %+v, %v, want the value 0", got.Hits, err)
+	}
+}
+
 func TestDeleteTakesOverrides(t *testing.T) {
 	root, _ := workspaceFixture(t, map[string]string{"main.tf": "data \"ex_db\" \"d\" {}\n", "z_override.tf": "data \"ex_db\" \"d\" {\n  id = 1\n}\n"})
 	w := OpenWorkspace(t.Context(), root, []string{root}, []string{root}, func(string) bool { return true })
