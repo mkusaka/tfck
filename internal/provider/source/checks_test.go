@@ -31,6 +31,11 @@ func TestWrittenOutValidators(t *testing.T) {
 		{"and", `value := v.(string); if strict && !name.MatchString(value) { ` + fail + ` }`, nil},
 		{"match is wrong", `value := v.(string); if name.MatchString(value) { ` + fail + ` }`, nil},
 		{"unknown pattern", `value := v.(string); if !build(k).MatchString(value) { ` + fail + ` }`, nil},
+		{"parser", `value := v.(string); if value == "" { return }; _, err := arn.Parse(value); if err != nil { ` + fail + `; return }`, []Limit{{Kind: "format", Pattern: "ARN", Optional: true}}},
+		{"parser in a condition", `if _, _, err := net.ParseCIDR(v.(string)); err != nil { ` + fail + ` }`, []Limit{{Kind: "format", Pattern: "CIDR block"}}},
+		{"another error", `value := v.(string); _, err := net.ParseCIDR(value); err = other(); if err != nil { ` + fail + ` }`, nil},
+		{"parser must fail", `value := v.(string); _, _, err := net.ParseCIDR(value); if err == nil { ` + fail + ` }`, nil},
+		{"predicate", `value := v.(string); if !isName(value) { ` + fail + ` }`, []Limit{pattern("^n")}},
 		{"passed on", `return validation.StringLenBetween(1, 3)(v, k)`, []Limit{length(1, 3)}},
 		{"passed on by name", `return validation.IsUUID(v, k)`, []Limit{pattern("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")}},
 		{"with other arguments", `return validation.StringLenBetween(1, 3)(k, k)`, nil},
@@ -39,7 +44,7 @@ func TestWrittenOutValidators(t *testing.T) {
 			signature := "(v interface{}, k string) (ws []string, errors []error) { " + tc.body + "; return }\n"
 			got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
 				"go.mod": "module example.com/provider\n",
-				"s/thing.go": "package s\nimport (\"regexp\"; \"" + validationPackage + "\")\nvar _ = \"x_thing\"\nvar name = regexp.MustCompile(\"^n\")\nfunc check" + signature +
+				"s/thing.go": "package s\nimport (\"net\"; \"github.com/aws/aws-sdk-go-v2/aws/arn\"; \"regexp\"; \"" + validationPackage + "\")\nvar _ = \"x_thing\"\nvar name = regexp.MustCompile(\"^n\")\nconst nameText = \"^n\"\nfunc isName(s string) bool { return regexp.MustCompile(nameText).MatchString(s) }\nfunc check" + signature +
 					"func made() schema.SchemaValidateFunc { return func" + signature + "}\nvar _ = map[string]*schema.Schema{\"name\": {Type: schema.TypeString, Optional: true, ValidateFunc: " + form + "}}\n",
 			}), map[string][]string{"x_thing": {"name"}}, nil)
 			if err != nil || !reflect.DeepEqual(got["x_thing"].Limits["name"], tc.want) {

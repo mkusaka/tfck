@@ -331,6 +331,9 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		f.deprecated = n.Block.Deprecated
 		types[name], b.fields[name] = f.ty, f
 	}
+	if t, ok := b.fields["timeouts"]; ok {
+		t.nested.limitTimeouts()
+	}
 	for name, f := range b.fields {
 		if f.sensitive || f.nested != nil && f.nested.sensitive {
 			b.sensitive = true
@@ -341,6 +344,23 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 	}
 	b.ty = cty.Object(types)
 	return b, nil
+}
+
+// limitTimeouts applies what both SDKs demand of their timeouts block, and no
+// schema states. The older one notices only when it plans.
+func (b *block) limitTimeouts() {
+	if b == nil {
+		return
+	}
+	for name, f := range b.fields {
+		if f.ty != cty.String || !slices.Contains([]string{"create", "read", "update", "delete", "default", "invoke", "open", "renew", "close"}, name) {
+			return
+		}
+	}
+	for name, f := range b.fields {
+		f.limits = []Constraint{{Kind: "format", Pattern: "duration"}}
+		b.fields[name] = f
+	}
 }
 
 func (f *field) nest(s *tfjson.SchemaBlock, mode tfjson.SchemaNestingMode, min, max uint64) error {

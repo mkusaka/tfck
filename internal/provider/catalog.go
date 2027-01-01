@@ -25,9 +25,10 @@ type Constraint struct {
 	Fields  []string `json:"fields,omitempty"`
 	Values  []string `json:"values,omitempty"`
 	// IgnoreCase applies to Values.
-	IgnoreCase bool `json:"ignore_case,omitempty"`
-	pattern    *regexp.Regexp
-	object     bool
+	IgnoreCase  bool `json:"ignore_case,omitempty"`
+	pattern     *regexp.Regexp
+	object      bool
+	emptyPasses bool // An empty string has the right format.
 }
 
 // Interval endpoints both matter to machine consumers, including zero.

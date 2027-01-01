@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	replacementFormat   = 19
+	replacementFormat   = 20
 	maxReplacementsFile = 16 << 20
 	publicRegistry      = "registry.terraform.io"
 )

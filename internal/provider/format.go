@@ -13,7 +13,15 @@ import (
 // formatted decides the formats that validators of the plugin SDK check, in the
 // same way. Pattern is the name of the format.
 func (c Constraint) formatted(text string) bool {
+	if text == "" && c.emptyPasses {
+		return true
+	}
 	switch c.Pattern {
+	case "duration":
+		_, err := time.ParseDuration(text)
+		return err == nil
+	case "ARN":
+		return strings.HasPrefix(text, "arn:") && strings.Count(text, ":") >= 5
 	case "JSON":
 		var v any
 		return text == "" || json.Unmarshal([]byte(text), &v) == nil
@@ -40,6 +48,9 @@ func (c Constraint) formatted(text string) bool {
 func (c Constraint) formatName() string {
 	if c.Pattern == "URL" {
 		return "URL with " + strings.Join(c.Values, " or ")
+	}
+	if c.Pattern == "duration" {
+		return "duration such as 30m or 1h"
 	}
 	return c.Pattern
 }

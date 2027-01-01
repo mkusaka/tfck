@@ -437,6 +437,9 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return s.checks(sc, lit.Type, lit.Body, depth+1)
 	}
 	if _, ok := e.(*ast.CallExpr); !ok {
+		if v, ok := s.variable(sc, e); ok && helperName(sc, e) == "" { // var ValidName = validName()
+			return s.limits(v.in, v.expr, depth+1)
+		}
 		if callee := s.callee(sc.file, &ast.CallExpr{Fun: e}); callee != nil {
 			if x, ok := e.(*ast.Ident); !ok || sc.params[x.Name].expr == nil {
 				return s.checks(scope{callee.file, map[string]literalValue{}}, callee.decl.Type, callee.decl.Body, depth+1)
@@ -579,7 +582,10 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	i := 0
 	for _, field := range callee.decl.Type.Params.List {
 		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
-			return nil
+			if i < len(args) {
+				return nil
+			}
+			continue
 		}
 		for _, name := range field.Names {
 			if i < len(args) {
