@@ -259,3 +259,30 @@ func TestCallsWithUnknownArguments(t *testing.T) {
 		}
 	}
 }
+
+// What coalesce returns depends on the first argument that can win.
+func TestCoalesceUnknown(t *testing.T) {
+	a, list := cty.StringVal("a"), cty.ListVal([]value{cty.StringVal("a")})
+	null, maybe, some := cty.NullVal(str), cty.UnknownVal(str), cty.UnknownVal(str).RefineNotNull()
+	lists := cty.UnknownVal(cty.List(str))
+	for _, tc := range []struct {
+		name string
+		args []value
+		want value
+	}{
+		{"known", []value{a, maybe}, a},
+		{"text before an unknown type", []value{a, cty.DynamicVal}, a},
+		{"null and empty are skipped", []value{null, cty.StringVal(""), a}, a},
+		{"maybe null", []value{maybe, a}, some},
+		{"maybe empty", []value{some, a}, some},
+		{"list that is not null", []value{lists.RefineNotNull(), list}, lists.RefineNotNull()},
+		{"list that can be null", []value{lists, list}, lists.RefineNotNull()},
+		{"type of a later argument", []value{cty.TupleVal([]value{a}), cty.DynamicVal}, cty.DynamicVal},
+		{"unknown type", []value{cty.DynamicVal, cty.DynamicVal}, cty.DynamicVal},
+	} {
+		got, err := Functions("")["coalesce"].Call(tc.args)
+		if err != nil || !got.RawEquals(tc.want) {
+			t.Errorf("%s: got %#v, %v, want %#v", tc.name, got, err, tc.want)
+		}
+	}
+}
