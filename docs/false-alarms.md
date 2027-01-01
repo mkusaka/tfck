@@ -1,21 +1,23 @@
 # False alarms
 
-Valid Terraform must not report an error. This is the record of each time it did: what was reported wrongly, why, and what keeps it from coming back. Add a row when you fix another one, with the smallest configuration that shows it and no names from private code.
+Valid Terraform must not report an error, and a warning must not claim what cannot happen. This is the record of each time tfck did either: what it said, why, and what keeps it from coming back.
+
+A row belongs here only after both sides were run: Terraform 1.15.0 accepts the configuration, or evaluates the expression to the value that tfck denied, and the version before the fix reports it. Use the smallest configuration that shows it, and no names from private code.
 
 Most came from a second form of the same code that one check did not know. So first look for the place where all checks read the code, and only then for the check that complained.
 
 | Valid configuration | Reported | Cause | Found by | Guard |
 | --- | --- | --- | --- | --- |
-| A `dynamic` block in a JSON file | Unsupported argument `dynamic`, undeclared iterator | Nested blocks in JSON were read as arguments. They now become native blocks by the provider's schema | Trying what the documentation claimed | `TestMeta`, `TestJSONBlocks` |
-| `condition = tostring(var.n >= 0)`, with a known `n` | Failed validation | Terraform converts the text "true" to a boolean | Unnoticed mutations, then `TestTerraformCrosscheck` by itself | `TestConditionFromText` |
-| `port = try(var.m["b"], 80, 70000)` | 70000 is out of range | Only the first argument of `try` was asked whether it can fail | Unnoticed mutations, then `TestTerraformCrosscheck` by itself | `TestReachableValues` |
-| `[for resource in [resource.terraform_data.a] : resource.id]` | Unsupported attribute `terraform_data` | The iterator hid the long form in its own collection too | Unnoticed mutations | `TestIteratorNamedResource` |
-| An ephemeral value for a write-only argument inside a map | Ephemeral value needs a write-only argument | The key of the map was taken for an argument name | A test for another bug | `TestWriteOnlyInMap` |
-| `local.all["*"].port` | The value of another entry is out of range | `*` was also the internal mark for any key | Unnoticed mutations | `TestReachableValues` |
-| `lookup(local.sizes, var.env, {}).label` where the validation of `env` permits only existing keys | The default has no attribute `label` | The validation was not considered | Unnoticed mutations | `TestFindingsThatTerraformConfirms` |
-| `resource.terraform_data.a` instead of `terraform_data.a` | Undeclared reference | The long form was unknown | Survey of public modules | `TestPublishedModulePatterns` |
-| `lookup` in an object with a default of another type, or next to a sensitive attribute | Type error, sensitive output | `lookup` was treated as a function on maps, whose elements have one type and share their marks | Survey of public modules | `TestPublishedModulePatterns` |
-| `fileset(path.module, "/*.tf")` | No files, so later findings were wrong | The slash made the pattern absolute, but Terraform joins it to the directory | Survey of public modules | `TestTerraformDifferential` |
+| A `dynamic` block in a JSON file | Errors: unsupported argument `dynamic`, undeclared iterator | Nested blocks in JSON were read as arguments. They now become native blocks by the provider's schema | Trying what the documentation claimed | `TestMeta`, `TestJSONBlocks` |
+| `condition = tostring(var.n >= 0)` with a known `n` | Error: failed validation | Terraform converts the text "true" to a boolean | Unnoticed mutations, later `TestTerraformCrosscheck` by itself | `TestConditionFromText` |
+| `[for resource in [resource.terraform_data.a] : resource.id]` | Error: unsupported attribute `terraform_data` | The iterator hid the long form in its own collection too | Unnoticed mutations | `TestIteratorNamedResource` |
+| An ephemeral value for a write-only argument inside a map | Error: ephemeral values require a write-only argument | The key of the map was taken for an argument name | A test for another bug | `TestWriteOnlyInMap` |
+| `resource.terraform_data.a` instead of `terraform_data.a` | Error: unsupported attribute `terraform_data` | The long form was unknown | Survey of public modules | `TestPublishedModulePatterns` |
+| `lookup` in an object, with a default of another type or next to a sensitive attribute | Errors: error in function call, sensitive output | `lookup` was treated as a function on maps, whose elements have one type and share their marks | Survey of public modules | `TestPublishedModulePatterns` |
+| `tolist(fileset(path.module, "/*.tf"))[0]` | Error: invalid index | The pattern with a slash matched no file | Survey of public modules | `TestTerraformDifferential` |
+| `delay_seconds = try(var.m["b"], 80, 70000)` | Warning: 70000 can reach the argument | Only the first argument of `try` was asked whether it can fail, but 80 always wins | Unnoticed mutations, later `TestTerraformCrosscheck` by itself | `TestReachableValues` |
+| `local.all["*"].port` behind a condition | Warning: the value of another entry can reach the argument | `*` was also the internal mark for any key | Unnoticed mutations | `TestReachableValues` |
+| `lookup(local.sizes, var.env, {}).label` where the validation of `env` permits only existing keys | Warning: this fails whenever the key is missing. True, but the key is never missing | The validation was not considered | Unnoticed mutations | `TestFindingsThatTerraformConfirms` |
 
 ## How to look for more
 
