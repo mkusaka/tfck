@@ -14,6 +14,7 @@ import (
 func githubAnnotations(out io.Writer, r analysis.Report) error {
 	data := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
 	property := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
+	printed := map[string]bool{} // Instances of a module share their findings.
 	for _, d := range r.Diagnostics {
 		if d.Severity == "deferred" {
 			continue
@@ -32,8 +33,13 @@ func githubAnnotations(out io.Writer, r analysis.Report) error {
 		if d.Range.Line == d.Range.EndLine {
 			columns = fmt.Sprintf(",col=%d,endColumn=%d", d.Range.Column, d.Range.EndColumn)
 		}
-		if _, err := fmt.Fprintf(out, "::%s file=%s,line=%d,endLine=%d%s,title=%s::%s\n", level, property.Replace(d.Range.File),
-			d.Range.Line, d.Range.EndLine, columns, property.Replace(d.Code), data.Replace(text.String())); err != nil {
+		line := fmt.Sprintf("::%s file=%s,line=%d,endLine=%d%s,title=%s::%s\n", level, property.Replace(d.Range.File),
+			d.Range.Line, d.Range.EndLine, columns, property.Replace(d.Code), data.Replace(text.String()))
+		if printed[line] {
+			continue
+		}
+		printed[line] = true
+		if _, err := fmt.Fprint(out, line); err != nil {
 			return err
 		}
 	}

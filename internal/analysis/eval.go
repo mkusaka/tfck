@@ -368,7 +368,7 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 		m.diags(ds)
 		fallback = coerce(input{val, def.Expr.Range(), def.Expr}, "")
 		if !nullable && !val.IsNull() && !ds.HasErrors() && fallback.IsKnown() {
-			m.add("TFCK_DEFAULT_NON_NULL", "warning", "This non-nullable input has a default. Omission and explicit null both select it. Remove the default if callers must supply a value.", def.Expr.Range(), attrs["nullable"].Range)
+			m.add("TFCK_DEFAULT_NON_NULL", m.styleSeverity(), "This non-nullable input has a default. Omission and explicit null both select it. Remove the default if callers must supply a value.", def.Expr.Range(), attrs["nullable"].Range)
 		}
 	}
 	name := b.Labels[0]
@@ -389,9 +389,9 @@ func (m *module) variable(b *hcl.Block, d *decl) cty.Value {
 	}
 	if ok && in.v.IsNull() && def != nil && !fallback.IsNull() && fallback.IsKnown() {
 		if nullable {
-			m.add("TFCK_OVERRIDE_DEFAULT", "warning", "Explicit null overrides the declared default", in.r, def.Expr.Range())
+			m.add("TFCK_OVERRIDE_DEFAULT", m.styleSeverity(), "Explicit null overrides the declared default", in.r, def.Expr.Range())
 		} else {
-			m.add("TFCK_NULL_DEFAULT", "warning", "Explicit null selects the declared default", in.r, def.Expr.Range())
+			m.add("TFCK_NULL_DEFAULT", m.styleSeverity(), "Explicit null selects the declared default", in.r, def.Expr.Range())
 		}
 	}
 	d.origin = "symbolic_input"

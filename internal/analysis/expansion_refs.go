@@ -440,7 +440,7 @@ func (w *expansionWalk) ref(m *module, tr, path hcl.Traversal, keys bool, scope 
 			return max(dep, w.expr(m, a.Expr, tail[1:], keys, w.iteration(m, attrs)))
 		}
 		resource := provider.ResourceKey(m.resourceProvider(root, attrs["provider"]), root)
-		if m.Provider.Computed(resource, field) {
+		if m.Provider.Computed(resource, field) && !m.Provider.KnownInPlan(resource, field) {
 			if keys && len(tail) == 1 {
 				t := m.Provider.Type(resource).AttributeType(field)
 				if t.IsObjectType() || t.IsTupleType() {

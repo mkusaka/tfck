@@ -404,7 +404,27 @@ func (a *ArgumentFacts) addLimits(path string, f sourceField) {
 // WithSource adds what the source of the locked providers says about values.
 // A live provider or a reviewed catalog takes precedence.
 func (r *Registry) WithSource(facts SourceFacts) {
-	r.source, r.sourced = facts.Types, new(sync.Map)
+	r.source, r.sourced, r.sourceVersions = facts.Types, new(sync.Map), facts.Versions
+}
+
+// KnownInPlan reports whether a provider can compute a result during planning.
+// Only its source tells. Without it, this is assumed of collections of objects:
+// aws_acm_certificate.domain_validation_options is the usual for_each argument.
+func (r *Registry) KnownInPlan(resource, attribute string) bool {
+	key := qualifiedResource(resource)
+	address, _ := resourceParts(key)
+	if slices.Contains(r.facts(key).Planned, attribute) {
+		return true
+	}
+	if r.sourceVersions[address] != "" {
+		return false
+	}
+	t := r.Type(resource)
+	if !t.IsObjectType() || !t.HasAttribute(attribute) {
+		return false
+	}
+	t = t.AttributeType(attribute)
+	return t.IsCollectionType() && t.ElementType().IsObjectType()
 }
 
 // limited copies a block with the limits of its fields. Groups stay behind if

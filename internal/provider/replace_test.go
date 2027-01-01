@@ -94,6 +94,7 @@ func derived() map[string]*schema.Schema {
 }`,
 		"service/queue_data_source.go": "package service\nvar d = map[string]*schema.Schema{\"name\": {Type: 1, Required: true}}\nvar _ = \"x_queue\"\n",
 		"service/broken.go":            "package service\nfunc {",
+		"service/queue_diff.go":        "package service\nvar _ = \"x_queue\"\nconst attrRule = \"computed_rule\"\nfunc diff(d *schema.ResourceDiff) {\n\td.SetNew(\"options\", 1)\n\td.SetNew(attrRule, 1)\n\td.SetNewComputed(\"arn\")\n}\n",
 	}
 	got, _, err := sourceArguments(t.Context(), sourceArchive(t, files), map[string][]string{
 		"x_queue":        {"name", "location", "tags", "delay", "kind", "rule"},
@@ -106,7 +107,7 @@ func derived() map[string]*schema.Schema {
 		t.Fatal(err)
 	}
 	want := map[string]ArgumentFacts{
-		"x_queue":        {Replace: []string{"location", "name", "rule.delay", "rule.target.arn"}, Defaults: map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": "", "rule.limit": "3"}},
+		"x_queue":        {Replace: []string{"location", "name", "rule.delay", "rule.target.arn"}, Defaults: map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": "", "rule.limit": "3"}, Planned: []string{"computed_rule", "options"}},
 		"x_queue_policy": {Defaults: map[string]string{"name": "", "policy": ""}},
 		"x_derived":      {Replace: []string{"name"}, Defaults: map[string]string{}},
 		"x_topic":        {Replace: []string{"name"}, Defaults: map[string]string{"name": "", "mode": "", "size": "-5"}},

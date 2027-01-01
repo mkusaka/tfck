@@ -39,6 +39,8 @@ type Registry struct {
 	clients    []*connection
 	source     map[string]ArgumentFacts
 	sourced    *sync.Map // Blocks with limits from source, by resource key.
+
+	sourceVersions map[string]string // Locked providers whose source was read.
 }
 
 type Diagnostic struct {
@@ -793,11 +795,66 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 	} else {
 		raw = cty.TupleVal(list)
 	}
-	result, err := convert.Convert(raw, f.ty)
+	result, err := convertValue(raw, f.ty)
 	if err != nil {
 		return mismatch(path, f.ty, raw, ds)
 	}
 	return result
+}
+
+// convertValue is convert.Convert for the large types of nested blocks. That
+// unifies the types of all elements at every level, although each element
+// already has the element type.
+func convertValue(v cty.Value, t cty.Type) (cty.Value, error) {
+	if out, ok := convertElements(v, t); ok {
+		return out, nil
+	}
+	return convert.Convert(v, t)
+}
+
+func convertElements(v cty.Value, t cty.Type) (cty.Value, bool) {
+	if v == cty.NilVal || v.IsMarked() || !v.IsKnown() || v.IsNull() {
+		return v, false
+	}
+	from := v.Type()
+	element := func(v cty.Value, t cty.Type) (cty.Value, bool) {
+		if out, ok := convertElements(v, t); ok {
+			return out, true
+		}
+		out, err := convert.Convert(v, t)
+		return out, err == nil && out.Type().Equals(t)
+	}
+	switch {
+	case from.IsTupleType() && (t.IsListType() || t.IsSetType()) && from.Length() > 0 && !t.HasDynamicTypes():
+		items := v.AsValueSlice()
+		for i, item := range items {
+			var ok bool
+			if items[i], ok = element(item, t.ElementType()); !ok {
+				return v, false
+			}
+		}
+		if t.IsSetType() {
+			return cty.SetVal(items), true
+		}
+		return cty.ListVal(items), true
+	case from.IsObjectType() && t.IsObjectType():
+		want := t.AttributeTypes()
+		if len(t.OptionalAttributes()) > 0 || len(want) != len(from.AttributeTypes()) {
+			return v, false
+		}
+		attrs := v.AsValueMap()
+		for name, t := range want {
+			item, ok := attrs[name]
+			if !ok {
+				return v, false
+			}
+			if attrs[name], ok = element(item, t); !ok {
+				return v, false
+			}
+		}
+		return cty.ObjectVal(attrs), true
+	}
+	return v, from.Equals(t)
 }
 
 func (f field) empty() cty.Value {

@@ -433,6 +433,7 @@ type jsonReport struct {
 	analysis.Report
 	Matches []lsp.Hit  `json:"matches,omitempty"`
 	Fixed   []fix.Edit `json:"fixed,omitempty"`
+	full    bool       // List every place of a check that was not performed.
 }
 
 func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int {
@@ -592,7 +593,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	merged.Diagnostics = slices.DeleteFunc(merged.Diagnostics, func(d analysis.Diagnostic) bool {
 		return !showFinding(d.Severity, level)
 	})
-	full := jsonReport{Report: merged, Fixed: r.fixed}
+	full := jsonReport{Report: merged, Fixed: r.fixed, full: level == "info"}
 	if level == "info" {
 		full.Matches = selection.Hits
 	}

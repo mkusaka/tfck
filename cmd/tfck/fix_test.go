@@ -427,7 +427,7 @@ resource "terraform_data" "example" { input = var.duration }
 	})
 	catalog := filepath.Join(root, "catalog.json")
 	var diagnostics, messages bytes.Buffer
-	runIn([]string{root, "--catalog", catalog}, &diagnostics, &messages)
+	runIn([]string{root, "--catalog", catalog, "--level", "info"}, &diagnostics, &messages)
 	for _, code := range []string{"TFCK_DEFAULT_NON_NULL", "TFCK_RANGE"} {
 		if !strings.Contains(diagnostics.String(), code) {
 			t.Fatalf("fixture must exercise %s: %s", code, diagnostics.String())

@@ -32,7 +32,7 @@ Each line starts with `file:line:column` and a level. Lines and columns start at
 | Level | Shows |
 | --- | --- |
 | `info` | The selected code, the symbols that it declares or refers to, [unused code](rules.md#unused-code), and everything below. Without a selection, all declarations |
-| `warn` | Warnings and deferred checks |
+| `warn` | Warnings, and each reason for deferred checks with its first place. `info` and JSON list every place |
 | `error` | Errors |
 
 The default is `info` with `-p`, `-k` or a position, and `warn` otherwise. The exit status does not depend on it. With a selection, tfck reports only findings about that code. For a declaration this includes the places that refer to it, such as an argument in a call whose value does not fit the variable.
