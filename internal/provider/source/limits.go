@@ -221,8 +221,8 @@ func (s *reader) blockCount(sc scope, validators []ast.Expr) []Limit {
 			c.Max = upper
 		}
 	}
-	if required {
-		c.Min = least
+	if required || least > 1 {
+		c.Min, c.Optional = least, !required
 	}
 	if c.Min == 0 && c.Max == 0 || c.Max != 0 && c.Min > c.Max {
 		return nil
