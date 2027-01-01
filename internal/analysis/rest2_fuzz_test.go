@@ -207,7 +207,7 @@ func FuzzRest2ProviderCallJSON(f *testing.F) {
 		}
 		file, ds := hclparse.NewParser().ParseJSON(data, filename)
 		if ds.HasErrors() {
-			t.Fatal(ds)
+			return // HCL reads less than encoding/json writes.
 		}
 		e := attributes(file.Body)["value"].Expr
 		var got, want []string

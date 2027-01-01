@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -356,7 +357,7 @@ func (p *project) navigate(method, dir, name string, q params) (any, int) {
 		return idx.extent(t.at.start, t.at.end), 0
 	}
 	next := t.name[:strings.LastIndexByte(t.name, '.')+1] + q.NewName
-	if _, exists := owner.lookup(next); !hclsyntax.ValidIdentifier(q.NewName) || exists && next != t.name {
+	if _, exists := owner.lookup(next); !utf8.ValidString(q.NewName) || !hclsyntax.ValidIdentifier(q.NewName) || exists && next != t.name {
 		return nil, -32602
 	}
 	edits := map[string][]object{}

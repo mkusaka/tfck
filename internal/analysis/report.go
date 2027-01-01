@@ -147,7 +147,8 @@ type session struct {
 // to the parser so that declaration and report validation agree.
 func identifier(name string) bool {
 	valid, ascii := asciiIdentifier(name)
-	return valid || !ascii && hclsyntax.ValidIdentifier(name)
+	// The parser takes any byte after the start of a broken encoding.
+	return valid || !ascii && utf8.ValidString(name) && hclsyntax.ValidIdentifier(name)
 }
 
 func safeAddress(name string) string {
