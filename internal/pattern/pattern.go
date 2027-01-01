@@ -291,6 +291,9 @@ func expression(src string, tokens hclsyntax.Tokens) (*tree, error) {
 	}
 	b.WriteString(src[last:tokens[len(tokens)-1].Range.End.Byte])
 	text := strings.TrimSpace(b.String())
+	if strings.Contains(text, "<<") {
+		text += "\n" // A heredoc ends with its line.
+	}
 	e, ds := hclsyntax.ParseExpression([]byte(text), "pattern", hcl.InitialPos)
 	if ds.HasErrors() {
 		return nil, errors.New("invalid expression")
@@ -306,13 +309,13 @@ func (p *Pattern) Header() bool { return p.root.kind == "block" && p.root.prefix
 func (p *Pattern) Find(body *hclsyntax.Body, src string) []Match {
 	var out []Match
 	_ = hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
-		switch n.(type) {
+		switch x := n.(type) {
 		case *hclsyntax.Attribute, *hclsyntax.Block:
 			if p.expression {
 				return nil
 			}
 		case hclsyntax.Expression:
-			if !p.expression {
+			if !p.expression || fragment(x) {
 				return nil
 			}
 		default:
@@ -362,11 +365,12 @@ func (m Match) Expand(rewrite, src string) string {
 			} else if s, ok := m.Single[v[2]]; ok && v[1] == "" {
 				text, known = src[s.Start:s.End], true
 			}
-			if known {
-				out.WriteString(text)
-				i += len(v[0])
-				continue
+			if !known {
+				text = v[0]
 			}
+			out.WriteString(text)
+			i += len(v[0])
+			continue
 		}
 		out.WriteByte(rewrite[i])
 		if rewrite[i] == '\n' {

@@ -58,6 +58,10 @@ func (b builder) steps(steps hcl.Traversal) (out []*tree) {
 		text := strings.TrimSpace(s.text)
 		name := strings.TrimSpace(strings.TrimPrefix(text, "."))
 		if a, ok := step.(hcl.TraverseAttr); ok && strings.HasSuffix(name, a.Name) {
+			if strings.HasPrefix(a.Name, mark+mark+mark) {
+				out = append(out, leaf(a.Name)) // Any number of steps.
+				continue
+			}
 			at := Span{s.span.End - len(a.Name), s.span.End}
 			out = append(out, &tree{kind: "get", span: s.span, children: []*tree{{kind: "leaf", text: a.Name, span: at}}})
 			continue
@@ -67,6 +71,25 @@ func (b builder) steps(steps hcl.Traversal) (out []*tree) {
 		out = append(out, &tree{kind: "index", span: s.span, children: []*tree{{kind: "leaf", text: inner, span: Span{at, at + len(inner)}}}})
 	}
 	return out
+}
+
+// fragment reports whether an expression is the part behind a splat, which
+// cannot stand alone.
+func fragment(e hclsyntax.Expression) bool {
+	for {
+		switch x := e.(type) {
+		case *hclsyntax.AnonSymbolExpr:
+			return true
+		case *hclsyntax.RelativeTraversalExpr:
+			e = x.Source
+		case *hclsyntax.IndexExpr:
+			e = x.Collection
+		case *hclsyntax.SplatExpr:
+			e = x.Source
+		default:
+			return false
+		}
+	}
 }
 
 // chain lists a root and the steps after it. HCL has separate nodes for a[0]
@@ -278,6 +301,9 @@ func (b *bindings) sequence(ps, ts []*tree, prefix bool) bool {
 	if len(ps) == 1 && ps[0].multi() {
 		return b.bindMulti(ps[0], ts)
 	}
+	if args := ps[0]; len(ts) == 0 && args.kind == "arguments" && len(args.children) == 1 && args.children[0].multi() {
+		return b.bindMulti(args.children[0], nil) // f($$$A) finds f().
+	}
 	if !ps[0].multi() {
 		return len(ts) > 0 && b.match(ps[0], ts[0]) && b.sequence(ps[1:], ts[1:], prefix)
 	}
@@ -296,7 +322,11 @@ func (b *bindings) bindMulti(p *tree, ts []*tree) bool {
 	if name != "" && !strings.HasPrefix(name, "_") {
 		spans := []Span{}
 		for _, t := range ts {
-			spans = append(spans, t.span)
+			s := t.span
+			if t.kind == "get" {
+				s = t.children[0].span // The pattern has the dot already.
+			}
+			spans = append(spans, s)
 		}
 		b.multi[name] = spans
 	}

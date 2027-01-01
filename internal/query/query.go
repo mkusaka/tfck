@@ -91,6 +91,7 @@ func (s *Snapshot[K, V]) ensure(ctx context.Context, k K, busy map[K]bool) (entr
 			return d.value, err
 		})
 		if err != nil {
+			delete(s.entries, k) // A reader may have used the failure, so the next value is new.
 			return zero, err
 		}
 		if err := ctx.Err(); err != nil {
