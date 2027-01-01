@@ -481,7 +481,7 @@ resource "terraform_data" "web" {
 		{"three edits on one line", `locals { config = { nested = { port = 1 } } }
 output "result" { value = local.confg.nsted.prot }
 `, "", 3},
-		{"newly loaded child", `locals { config = { replicas = 1 } }
+		{"child without instances", `locals { config = { replicas = 1 } }
 module "worker" {
   source = "./child"
   count = try(local.config.replicaz, 0)
@@ -500,8 +500,8 @@ output "result" { value = local.item.prot }
 			opt := analysis.Options{Root: root, FixSources: true}
 			before, err := analysis.Analyze(t.Context(), opt)
 			if err != nil || tc.child == "" && before.Errors != 1 ||
-				tc.child != "" && (len(before.Diagnostics) != 1 || before.Diagnostics[0].Code != "TFCK_HIDDEN_ATTRIBUTE" || before.Sources["child/main.tf"] != nil) {
-				t.Fatalf("only the first typo should be visible: %+v, %v", before.Diagnostics, err)
+				tc.child != "" && len(before.Diagnostics) != 2 {
+				t.Fatalf("unexpected findings before the repair: %+v, %v", before.Diagnostics, err)
 			}
 			code, out, stderr := fixOutput(root, "--write", "--format", "json")
 			if code != 0 || stderr != "" || strings.Count(out, `"safety":"safe"`) != tc.want {

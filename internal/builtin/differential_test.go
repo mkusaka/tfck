@@ -26,7 +26,7 @@ var samples = []string{
 	`lookup({x=1},"x",{})`, `lookup(tomap({x=1}),"x",null)`, `can(lookup(tomap({x=1}),"x","oops"))`,
 	`sum(["1",2])`, `can(sum([1,null]))`, `one(toset([1,1]))`, `toset([{id=1},{id="1"}])`,
 	`can(fileexists("."))`, `can(file("."))`, `fileexists("absent")`, `can(file("raw.bin"))`, `filebase64("raw.bin")`,
-	`fileset("absent","*")`, `fileset(".","/*.txt")`, `lookup({a=sensitive("x"),b=1},"b",2)`, `issensitive(lookup({a=sensitive("x"),b=1},"b",2))`, `issensitive(lookup({a=sensitive("x"),b=1},"a",2))`, `fileset("input.txt","*")`, `fileset("","*.txt")`, `can(fileset(".","["))`,
+	`signum(-3)`, `can(signum(2.5))`, `fileset("absent","*")`, `fileset(".","/*.txt")`, `lookup({a=sensitive("x"),b=1},"b",2)`, `issensitive(lookup({a=sensitive("x"),b=1},"b",2))`, `issensitive(lookup({a=sensitive("x"),b=1},"a",2))`, `fileset("input.txt","*")`, `fileset("","*.txt")`, `can(fileset(".","["))`,
 	`templatefile("only.tftpl",{name={a=1}})`, `templatefile("only.tftpl",{name=true})`,
 	`can(templatefile("only.tftpl",{name=null}))`, `can(templatefile("only.tftpl",{"1bad"=2,name=1}))`,
 	`templatestring(local.only,{name=true})`, `can(templatestring(local.only,{name={a=1}}))`,

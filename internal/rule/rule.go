@@ -63,7 +63,7 @@ var All = []Rule{
 	{"TFCK_KEY_COVERAGE", "warning", "A map lacks an entry for a value that a validation permits.", ""},
 	{"TFCK_LEGACY", "off", "Syntax that Terraform keeps for old configurations.", ""},
 	{"TFCK_LIFECYCLE_PATH", "error", "ignore_changes or replace_triggered_by names something that does not exist.", ""},
-	{"TFCK_LIMIT", "deferred", "An expansion is larger than the analysis budget.", ""},
+	{"TFCK_LIMIT", "deferred", "An expansion or the number of cases is larger than the analysis budget.", ""},
 	{"TFCK_LOCK", "warning", "The lockfile covers a single platform.", ""},
 	{"TFCK_LOOKUP", "warning", "The default of lookup is never used.", "unsafe"},
 	{"TFCK_META", "error", "A reference or value is not permitted in this argument of the language.", ""},

@@ -23,5 +23,7 @@ while IFS= read -r root; do
   fi
   echo '::endgroup::'
 done <<< "$roots"
-"$tfck" "${places[@]}" --format github --provider-validation "$TFCK_PROVIDER_VALIDATION" ${TFCK_BASE:+--base "$TFCK_BASE"} --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
+complete=
+if [[ "${TFCK_REQUIRE_COMPLETE:-false}" == true ]]; then complete=yes; fi
+"$tfck" "${places[@]}" ${complete:+--require-complete} --format github --provider-validation "$TFCK_PROVIDER_VALIDATION" ${TFCK_BASE:+--base "$TFCK_BASE"} --fail-on "$TFCK_FAIL_ON" < /dev/null || status=1
 exit "$status"

@@ -369,7 +369,9 @@ func crashJSON(src string) (string, bool) {
 	return string(b) + "\n", err == nil
 }
 
-var crashJunk = []string{"null", "var.nope", "1e9999999", "123456789012345678901234567890", "-1", "\"\"", "\"\xff\xfe\"", "{}", "[]", "true", "unknown", "self", "each.value", "count.index",
+// Larger exponents than 1e99999 take Terraform and its language library seconds
+// to write out as text.
+var crashJunk = []string{"null", "var.nope", "1e99999", "123456789012345678901234567890", "-1", "\"\"", "\"\xff\xfe\"", "{}", "[]", "true", "unknown", "self", "each.value", "count.index",
 	"timestamp()", "file(\"/dev/null\")", "module.m", "terraform_data.r0", "var", "local", "sensitive(1)", "[for x in var.nope : x...]", "{ (null) = 1 }", "\"${", "<<E\nx",
 	"range(1000000000)", "toset([null])", "one([1, 2])", "*", "?", ".", "[*]", "...", "}", "{", "\"", "é", "\r", "#", "/*", "=", ",", "nonsensitive(var.v0)", "provider::ex::join()", "\x00"}
 

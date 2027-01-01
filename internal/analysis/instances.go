@@ -50,7 +50,9 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if b.Type == "resource" || b.Type == "data" {
 			m.emptyEphemeral(b, a, m.attributesOf(config), scope)
 		}
-		if b.Type != "module" {
+		if b.Type == "module" {
+			m.validateModule(b, a, scope)
+		} else {
 			m.validateBody(key, b, a, config, scope)
 		}
 	}

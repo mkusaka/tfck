@@ -55,6 +55,7 @@ type module struct {
 	virtual             int
 	checking            bool
 	checked             bool
+	dormant             bool // The call has no instances, so its body is only validated.
 	installed           bool
 	children            []*module
 	calls               map[string]*moduleCall
@@ -456,6 +457,11 @@ func (m *module) run() {
 		return
 	}
 	m.checking = true
+	if m.dormant {
+		validating, trace, budget := m.validating, m.Trace, m.budget
+		m.validating, m.Trace = true, false
+		defer func() { m.validating, m.Trace, m.budget = validating, trace, budget }()
+	}
 	prior, address := m.possible, m.address
 	m.possible = m.virtual
 	if !filepath.IsLocal(m.dir) {
@@ -548,7 +554,7 @@ func (m *module) resolve(k string) cty.Value {
 	m.possible = m.virtual
 	d.active = true
 	validating, expanding := m.validating, m.expanding
-	m.validating, m.expanding = false, false
+	m.validating, m.expanding = m.dormant, false
 	before := m.report.Errors
 	v := cty.DynamicVal
 	if d.expr != nil {
@@ -707,6 +713,7 @@ func (m *module) child(b *hcl.Block, attrs hcl.Attributes, scope bindings) *modu
 	child := m.loadChild(b, attrs, args)
 	if child != nil {
 		child.caller, child.callScope, child.virtual = m.current, scope, m.possible
+		child.dormant = m.dormant
 	}
 	return child
 }

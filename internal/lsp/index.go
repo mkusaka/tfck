@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/query"
 	"github.com/zclconf/go-cty/cty"
@@ -35,8 +36,8 @@ type index struct {
 	input        bool
 	override     bool
 	declarations map[string]*symbol
-	escaped      []extentRange // JSON strings with escapes, without quotes.
-	unlocated    bool          // Some reference has no place in the source.
+	escapes      analysis.JSONEscapes
+	unlocated    bool // Some reference has no place in the source.
 }
 type snapshot = query.Snapshot[string, any]
 
@@ -154,7 +155,7 @@ func (idx *index) reference(t hcl.Traversal) {
 		}
 		name += "." + attr.Name
 		if j == n {
-			end := idx.rawOffset(attr.SrcRange.End.Byte)
+			end := idx.escapes.Raw(attr.SrcRange.End.Byte)
 			start := end - len(attr.Name)
 			if start >= 0 && end <= len(idx.text) && idx.text[start:end] == attr.Name {
 				idx.symbols = append(idx.symbols, symbol{name: name, start: start, end: end})

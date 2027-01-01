@@ -141,6 +141,7 @@ type session struct {
 	ignoreProvider *providerCoverage
 	static         []staticFinding
 	misused        map[string]bool // Lines with a wrong call.
+	escapes        map[string]JSONEscapes
 }
 
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
@@ -194,6 +195,15 @@ func (s *session) loc(r hcl.Range) Location {
 		r.End = r.Start
 	}
 	if strings.HasSuffix(r.Filename, ".json") { // Line breaks in a string are escapes.
+		escapes, ok := s.escapes[r.Filename]
+		if !ok {
+			if s.escapes == nil {
+				s.escapes = map[string]JSONEscapes{}
+			}
+			escapes = NewJSONEscapes(string(src))
+			s.escapes[r.Filename] = escapes
+		}
+		r.Start.Byte, r.End.Byte = escapes.Raw(r.Start.Byte), escapes.Raw(r.End.Byte)
 		line := func(p hcl.Pos) int { return 1 + bytes.Count(src[:min(len(src), max(0, p.Byte))], []byte("\n")) }
 		r.Start.Line, r.End.Line = line(r.Start), line(r.End)
 	}
