@@ -506,6 +506,9 @@ func (m *module) checkConditions(body hcl.Body, name string, vars bindings, vari
 				v = finiteBoolCondition(a.Expr, variable, d.nonNull)
 			}
 		}
+		if b, err := convert.Convert(v, cty.Bool); err == nil {
+			v = b // Terraform accepts "true".
+		}
 		if t := v.Type(); !v.IsKnown() && t != cty.DynamicPseudoType && t != cty.Bool && convert.GetConversionUnsafe(t, cty.Bool) == nil {
 			m.addDetails(provider.Details{Expected: "bool", Actual: provider.TypeName(t)}, "TFCK_CONDITION", "error", "Condition requires a bool", a.Expr.Range())
 			continue

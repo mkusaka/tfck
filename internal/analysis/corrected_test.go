@@ -1,0 +1,118 @@
+package analysis
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/mkusaka/tfck/internal/provider/source"
+)
+
+// Each case was compared with Terraform 1.15.0.
+func TestConditionFromText(t *testing.T) {
+	for value, want := range map[string]string{`tostring(local.b)`: "", `local.b ? "false" : "true"`: "Failed precondition", `local.b ? "1" : "false"`: "", "local.b ? 1 : 0": "Failed precondition"} {
+		r := check(t, snapshot(t, "locals { b = true }\nresource \"terraform_data\" \"a\" {\nlifecycle {\nprecondition {\ncondition = "+value+"\nerror_message = \"m\"\n}\n}\n}"))
+		got := ""
+		for _, d := range r.Diagnostics {
+			if d.Code == "TFCK_CONDITION" {
+				got = d.Message
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", value, got, want)
+		}
+	}
+}
+
+func TestStrictNullInParentheses(t *testing.T) {
+	opt := snapshot(t, "variable \"l\" { type = list(string) }\noutput \"o\" { value = length((var.l)) }\noutput \"i\" { value = (var.l)[0] }")
+	opt.Strict = true
+	var at []string
+	for _, d := range check(t, opt).Diagnostics {
+		if d.Code == "TFCK_NULL_USE" {
+			at = append(at, d.Message)
+		}
+	}
+	if len(at) != 2 {
+		t.Errorf("got %d findings, want 2: %s", len(at), strings.Join(at, "\n"))
+	}
+}
+
+func TestChoicesThatDifferInCase(t *testing.T) {
+	d := scalarDomain{choices: map[string]hcl.Range{"fast": {}}}
+	for _, fold := range []bool{false, true} {
+		rule := provider.Constraint{Kind: "enum", Values: []string{"FAST"}, IgnoreCase: fold}
+		if got := d.catalogMismatch([]provider.Constraint{rule}).value.IsNull(); fold != (d.catalogMismatch([]provider.Constraint{rule}).value == validationWitness{}.value) {
+			t.Error(fold, got)
+		}
+	}
+}
+
+func TestIteratorNamedResource(t *testing.T) {
+	const a = "resource \"terraform_data\" \"a\" {}\n"
+	for value, want := range map[string]int{
+		"[for resource in [resource.terraform_data.a.id] : resource]":       0,
+		"[for resource in [resource.terraform_data.missing.id] : resource]": 1,
+		"[for resource in [{ x = { y = 1 } }] : resource.x.y]":              0,
+	} {
+		if r := check(t, snapshot(t, a+"output \"o\" { value = "+value+" }")); r.Errors != want {
+			t.Errorf("%s: got %v, want %d errors", value, r.Diagnostics, want)
+		}
+	}
+}
+
+func TestSequentialRuns(t *testing.T) {
+	for value, want := range map[string]int{"true": 0, "false": 1} {
+		root := languageTree(t, map[string]string{
+			"main.tf":      "variable \"n\" { default = \"x\" }\noutput \"o\" { value = var.n }\n",
+			"a.tftest.hcl": "run \"a\" {\n parallel = " + value + "\n variables {\n n = run.b.o\n }\n}\nrun \"b\" {\n parallel = " + value + "\n}\n",
+		})
+		if r := check(t, Options{Root: root, Cases: true}); r.Errors != want {
+			t.Errorf("parallel = %s: got %v, want %d errors", value, r.Diagnostics, want)
+		}
+	}
+}
+
+func TestRemoteStateInJSON(t *testing.T) {
+	const settings = "\"bucket\": \"b\", \"key\": \"k\""
+	root := languageTree(t, map[string]string{
+		"a/main.tf.json": `{"terraform": {"backend": {"s3": {` + settings + `}}}, "output": {"id": {"value": 1}}}`,
+		"b/main.tf.json": `{"data": {"terraform_remote_state": {"a": {"backend": "s3", "config": {` + settings + `}}}},
+			"output": {"good": {"value": "${data.terraform_remote_state.a.outputs.id}"}, "bad": {"value": "${data.terraform_remote_state.a.outputs.idd}"}}}`,
+	})
+	r, err := CheckRepository(t.Context(), root, []string{"a", "b"}, nil)
+	if err != nil || len(r.Diagnostics) != 1 || r.Diagnostics[0].Suggestion != "id" {
+		t.Errorf("got %v, %v, want one missing output", r.Diagnostics, err)
+	}
+}
+
+func TestBaseOfRemovedModule(t *testing.T) {
+	base := languageTree(t, map[string]string{"main.tf": "variable \"n\" {}\n"})
+	if _, err := Analyze(t.Context(), Options{Root: t.TempDir(), Base: base}); err != nil && strings.Contains(err.Error(), "panic") {
+		t.Error(err)
+	}
+}
+
+func TestReplacementInUnsavedText(t *testing.T) {
+	schema := filepath.Join(t.TempDir(), "schema.json")
+	if err := os.WriteFile(schema, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"provider":{"block":{}},"resource_schemas":{"example_db":{"block":{"attributes":{"name":{"type":"string","optional":true}}}}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := provider.Load(schema, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"main.tf": "resource \"example_db\" \"a\" { name = \"a\" }\n"}
+	facts := provider.SourceFacts{Types: map[string]source.Facts{"registry.terraform.io/hashicorp/example/example_db": {Replace: []string{"name"}}}}
+	opt := Options{Root: languageTree(t, files), Base: languageTree(t, files), Provider: reg, Source: facts}
+	if r := check(t, opt); len(r.Diagnostics) != 0 {
+		t.Error("unchanged:", r.Diagnostics)
+	}
+	opt.Files = map[string][]byte{"main.tf": []byte(strings.Replace(files["main.tf"], `"a" }`, `"b" }`, 1))}
+	if r := check(t, opt); len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "TFCK_REPLACE" {
+		t.Error("changed in the editor:", r.Diagnostics)
+	}
+}

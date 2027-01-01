@@ -221,7 +221,7 @@ func similarity(a, b *objectEntry) float64 {
 // compareInterface applies to reusable modules. Callers outside the repository
 // cannot be checked, so report what would break them.
 func (m *module) compareInterface(base *module) {
-	if len(m.providerConfigs) > 0 || len(base.providerConfigs) > 0 || m.hasBackend || base.hasBackend {
+	if len(m.sources) == 0 || len(m.providerConfigs) > 0 || len(base.providerConfigs) > 0 || m.hasBackend || base.hasBackend {
 		return
 	}
 	at := func(d *decl) hcl.Range {

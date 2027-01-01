@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/mkusaka/tfck/internal/provider"
 )
 
@@ -75,6 +76,32 @@ resource "aws_sqs_queue" "sample" { delay_seconds = 999 }`),
 			}
 		}
 	})
+	t.Run("default root uses the working directory", func(t *testing.T) {
+		t.Chdir(root)
+		if _, ok := LockedConstraints(Options{Provider: r}, "aws_sqs_queue", "delay_seconds"); ok {
+			t.Fatal("ignored the lockfile in the working directory")
+		}
+	})
+	t.Run("absent versus unreadable", func(t *testing.T) {
+		dir := t.TempDir()
+		opt := Options{Root: dir, Provider: r}
+		if _, ok := LockedConstraints(opt, "aws_sqs_queue", "delay_seconds"); !ok {
+			t.Fatal("absence of a lockfile must not invalidate a catalog")
+		}
+		if err := os.Symlink(filepath.Join(root, catalogLockName), filepath.Join(dir, catalogLockName)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := LockedConstraints(opt, "aws_sqs_queue", "delay_seconds"); ok {
+			t.Fatal("a symlink is not an authoritative lockfile")
+		}
+	})
+	t.Run("only provider codes carry provenance", func(t *testing.T) {
+		s := &session{Options: Options{Provider: r}, seen: map[string]bool{}, ruleSource: "aws_sqs_queue"}
+		s.add("TFCK_SCOPE", "deferred", "not checked", hcl.Range{})
+		if d := s.report.Diagnostics[0]; d.Provider != "" || d.ProviderVersion != "" {
+			t.Fatal("unrelated finding inherited catalog provenance")
+		}
+	})
 	cache := new(SyntaxCache)
 	for _, tc := range []struct {
 		name    string
@@ -86,7 +113,13 @@ resource "aws_sqs_queue" "sample" { delay_seconds = 999 }`),
 		{"removed", nil, false},
 		{"different provider", []byte(`provider "registry.terraform.io/example/aws" { version = "5.0.0" }`), false},
 		{"malformed", []byte("private-sentinel = ["), true},
-		{"duplicate", []byte(match + "\n" + drift), true},
+		{"duplicate", []byte(match + "\n" + match), true},
+		{"noncanonical address", []byte(`provider "hashicorp/aws" { version = "4.67.0" }`), true},
+		{"empty address", []byte(`provider "" { version = "4.67.0" }`), true},
+		{"numeric version", []byte(`provider "registry.terraform.io/hashicorp/aws" { version = 4 }`), true},
+		{"typed null version", []byte(`provider "registry.terraform.io/hashicorp/aws" { version = true ? null : "4.67.0" }`), true},
+		{"empty version", []byte(`provider "registry.terraform.io/hashicorp/aws" { version = "" }`), true},
+		{"expression version", []byte(`provider "registry.terraform.io/hashicorp/aws" { version = var.private }`), true},
 		{"missing version", []byte(`provider "registry.terraform.io/hashicorp/aws" {}`), true},
 		{"null version", []byte(`provider "registry.terraform.io/hashicorp/aws" { version = null }`), true},
 		{"changed", []byte(drift), true},

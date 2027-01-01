@@ -163,8 +163,9 @@ type resourceShortener struct{ hidden int }
 
 func (w *resourceShortener) hides(n hclsyntax.Node) bool {
 	switch x := n.(type) {
-	case *hclsyntax.ForExpr:
-		return x.KeyVar == "resource" || x.ValVar == "resource"
+	case hclsyntax.ChildScope: // Of a for expression, without its collection.
+		_, hidden := x.LocalNames["resource"]
+		return hidden
 	case *hclsyntax.Block:
 		return x.Type == "dynamic" && len(x.Labels) == 1 && dynamicIterator(x.Labels[0], attributes(x.Body)) == "resource"
 	}

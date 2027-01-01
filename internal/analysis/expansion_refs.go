@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -185,7 +186,7 @@ func (w *expansionWalk) expr(m *module, e hcl.Expression, path hcl.Traversal, ke
 			return walk(x, path[1:], keys)
 		}
 		dep := expansionPlan
-		for _, item := range x.Items {
+		for _, item := range slices.Backward(x.Items) { // The last of equal keys wins.
 			if len(path) > 0 {
 				want := traversalName(path[0])
 				if want != "" {
@@ -214,12 +215,12 @@ func (w *expansionWalk) expr(m *module, e hcl.Expression, path hcl.Traversal, ke
 		dep := walk(x.CollExpr, nil, true)
 		inner := make(expansionScope, len(scope)+2)
 		maps.Copy(inner, scope)
-		inner[x.ValVar] = func(tail hcl.Traversal, keys bool) expansionDependency {
-			return walk(x.CollExpr, elementPath(tail), keys)
-		}
 		if x.KeyVar != "" {
 			collKeys := dep
 			inner[x.KeyVar] = func(hcl.Traversal, bool) expansionDependency { return collKeys }
+		}
+		inner[x.ValVar] = func(tail hcl.Traversal, keys bool) expansionDependency {
+			return walk(x.CollExpr, elementPath(tail), keys)
 		}
 		if v := constantBool(m, x.CondExpr, inner); v != cty.NilVal && v.False() {
 			return expansionPlan

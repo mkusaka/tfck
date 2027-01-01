@@ -171,6 +171,12 @@ func (m *module) checkRemoteStates(s *session, owners map[string]stateOwner) {
 				}
 				return nil
 			})
+		} else {
+			for _, a := range attributes(d.block.Body) { // JSON
+				for _, tr := range a.Expr.Variables() {
+					check(tr)
+				}
+			}
 		}
 	}
 }

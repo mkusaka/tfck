@@ -105,7 +105,7 @@ func (d scalarDomain) catalogMismatch(rules []provider.Constraint) validationWit
 			}
 		case "enum":
 			for _, choice := range sorted(d.choices) {
-				if !slices.Contains(rule.Values, choice) {
+				if !slices.ContainsFunc(rule.Values, func(v string) bool { return v == choice || rule.IgnoreCase && strings.EqualFold(v, choice) }) {
 					return validationWitness{cty.StringVal(choice), d.choicesAt}
 				}
 			}
