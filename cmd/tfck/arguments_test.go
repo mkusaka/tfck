@@ -14,22 +14,22 @@ func TestUsageErrors(t *testing.T) {
 	t.Chdir(root)
 	const rpc = "RPC requires explicit"
 	for args, want := range map[string]string{
-		"init a b":                          "tfck init",
-		"schema a b":                        "tfck init",
-		"schema -x":                         "tfck init",
-		"init --bogus":                      "tfck init",
-		"init --provider-source -x":         "tfck init",
-		"init . --base HEAD":                "tfck init",
-		"debug a b":                         "Exit codes",
-		"debug --root . a b":                "Exit codes",
-		"debug --bogus":                     "Exit codes",
-		"debug . --format xml":              "Exit codes",
-		"debug --profile other":             "Exit codes",
-		"debug --mode other":                "Exit codes",
-		"debug --fail-on never":             "Exit codes",
-		"type":                              "Exit codes",
-		"explain":                           "Exit codes",
-		"debug --provider-validation other": rpc,
+		"init a b":                          "give one directory",
+		"schema a b":                        "give one directory",
+		"schema -x":                         "not defined: -x\nSee",
+		"init --bogus":                      "not defined: -bogus",
+		"init --provider-source -x":         "not defined: -x\nSee",
+		"init . --base HEAD":                "--base needs --provider-source",
+		"debug a b":                         "give one expression",
+		"debug --root . a b":                "give one expression",
+		"debug --bogus":                     "not defined: -bogus",
+		"debug . --format xml":              "--format accepts text, json",
+		"debug --profile other":             "--profile accepts",
+		"debug --mode other":                "--mode accepts",
+		"debug --fail-on never":             "--fail-on accepts",
+		"type":                              "needs an expression",
+		"explain":                           "needs an expression",
+		"debug --provider-validation other": "--provider-validation accepts",
 		"debug --provider-bin x":            rpc,
 		"debug --provider-validation rpc --offline": rpc,
 		"lsp dir":             "LSP uses document URIs",
@@ -103,20 +103,20 @@ func TestUsageErrors(t *testing.T) {
 func TestRequestSelection(t *testing.T) {
 	for args, check := range map[string]func(*request) bool{
 		"": func(r *request) bool {
-			return r.selected.All && !r.limited && r.get("level") == "warn" && r.action == ""
+			return r.selected.All && !r.limited && r.level == "warn" && r.action == ""
 		},
-		"--level error": func(r *request) bool { return r.get("level") == "error" },
+		"--level error": func(r *request) bool { return r.level == "error" },
 		"a -k variable b": func(r *request) bool {
-			return r.limited && r.get("level") == "info" && slices.Equal(r.places, []string{"a", "b"})
+			return r.limited && r.level == "info" && slices.Equal(r.places, []string{"a", "b"})
 		},
 		"-p a --strictness relaxed":                  func(r *request) bool { return r.selected.Pattern.Exact },
 		"-p a --strictness smart":                    func(r *request) bool { return !r.selected.Pattern.Exact },
-		"-p a --level warn":                          func(r *request) bool { return r.get("level") == "warn" },
+		"-p a --level warn":                          func(r *request) bool { return r.level == "warn" },
 		"--pattern a -r b":                           func(r *request) bool { return r.action == "rewrite" },
 		"--fix --dry-run --unsafe":                   func(r *request) bool { return r.action == "fix" },
 		"--fix=false --delete=false":                 func(r *request) bool { return r.action == "" },
 		"--fix --format json":                        func(r *request) bool { return r.action == "fix" },
-		"--format sarif":                             func(r *request) bool { return r.get("format") == "sarif" },
+		"--format sarif":                             func(r *request) bool { return r.format == "sarif" },
 		"--complete x main.tf:1:2":                   func(r *request) bool { return r.complete && r.position != "" },
 		"--complete= a":                              func(r *request) bool { return r.complete },
 		"--move b a --format json":                   func(r *request) bool { return r.action == "move" },

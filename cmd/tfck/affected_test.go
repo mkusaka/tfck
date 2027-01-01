@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mkusaka/tfck/internal/analysis"
 )
 
 func TestAffectedRoots(t *testing.T) {
@@ -129,7 +131,7 @@ func TestAffectedBoundaries(t *testing.T) {
 		"other/d.tf/keep.txt":      "",
 		"other/main.tf":            "locals {}\n",
 	})
-	dirs, err := configDirs(repo)
+	dirs, err := configDirs(repo, new(analysis.Disk))
 	if err != nil {
 		t.Fatal(err)
 	}
