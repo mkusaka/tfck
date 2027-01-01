@@ -163,7 +163,6 @@ func (m *module) declarationBody(b *hcl.Block) {
 		}
 	}
 	asserts := 0
-	var previousLifecycle *hcl.Block
 	for _, child := range body.Blocks {
 		switch child.Type {
 		case "validation", "precondition", "assert":
@@ -172,10 +171,6 @@ func (m *module) declarationBody(b *hcl.Block) {
 				asserts++
 			}
 		case "lifecycle": // removed lifecycle, not managed resource lifecycle
-			if previousLifecycle != nil {
-				m.add("TFCK_DUPLICATE", "error", "Duplicate lifecycle block", child.DefRange, previousLifecycle.DefRange)
-			}
-			previousLifecycle = child
 			life := m.languageBody(child.Body, removedLife)
 			m.constant(life.Attributes["destroy"], cty.Bool, false)
 		case "required_providers", "backend", "cloud", "provider_meta":

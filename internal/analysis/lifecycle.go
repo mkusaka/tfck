@@ -317,7 +317,7 @@ func (m *module) replaceTriggeredBy(e hcl.Expression) {
 			}
 		}
 		d := m.items[address]
-		if d == nil && !strings.HasPrefix(address, "data.") && identifier(strings.SplitN(address, ".", 2)[0]) {
+		if d == nil && identifier(strings.SplitN(address, ".", 2)[0]) {
 			var names []string
 			for name := range m.items {
 				names = append(names, name)

@@ -31,9 +31,9 @@ func TestRangeReader(t *testing.T) {
 			mu.Unlock()
 			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 		}))
-		r := &rangeReader{ctx: t.Context(), url: server.URL, chunks: map[int64][]byte{}}
-		if _, err := r.chunk(0); err != nil || r.size != int64(size) {
-			t.Fatal(r.size, err)
+		r := &rangeReader{ctx: t.Context(), url: server.URL}
+		if _, err := r.chunk(0); err != nil || r.size.Load() != int64(size) {
+			t.Fatal(r.size.Load(), err)
 		}
 		reference := bytes.NewReader(data)
 		for range 100 {
@@ -82,8 +82,9 @@ func TestRangeReaderFailures(t *testing.T) {
 		"short":         {answer(206, "4", "abc"), 0, "download failed"},
 	} {
 		server := httptest.NewServer(tc.handler)
-		r := &rangeReader{ctx: t.Context(), url: server.URL, size: tc.size, chunks: map[int64][]byte{}}
-		if b, err := r.chunk(0); b != nil || err == nil || err.Error() != tc.want || len(r.chunks) != 0 {
+		r := &rangeReader{ctx: t.Context(), url: server.URL}
+		r.size.Store(tc.size)
+		if b, err := r.chunk(0); b != nil || err == nil || err.Error() != tc.want {
 			t.Error(name, b, err)
 		}
 		if tc.size != 0 {
@@ -92,7 +93,7 @@ func TestRangeReaderFailures(t *testing.T) {
 			}
 		}
 		server.Close()
-		if _, err := r.chunk(0); err == nil || err.Error() != "download failed" {
+		if _, err := r.chunk(1); err == nil || err.Error() != "download failed" {
 			t.Error(name, "closed server", err)
 		}
 	}

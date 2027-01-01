@@ -104,6 +104,9 @@ func parseStateAddress(tr hcl.Traversal) (stateAddress, *hcl.Range) {
 	}
 	var a stateAddress
 	first := tr.RootName()
+	at := tr[0].SourceRange()
+	// The range includes the dot if a prefix such as resource. was removed.
+	bare := at.End.Byte-at.Start.Byte == len(first)
 	tr = tr[1:]
 	attr := func() string {
 		if len(tr) > 0 {
@@ -127,6 +130,10 @@ func parseStateAddress(tr hcl.Traversal) (stateAddress, *hcl.Range) {
 				first = attr()
 			case "data", "ephemeral":
 				prefix, first = first+".", attr()
+			case "count", "each", "local", "path", "self", "terraform", "var":
+				if bare && len(a) == 0 {
+					return nil, nil // Reserved. A resource type of this name needs the resource prefix.
+				}
 			}
 			if x := attr(); identifier(first) && x != "" {
 				name = prefix + first + "." + x

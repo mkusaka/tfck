@@ -298,8 +298,6 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		}
 		return out
 	})
-	// Roots share modules, and with that their files and syntax trees.
-	syntax := new(analysis.SyntaxCache)
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0))))
 	if r.rpc() {
@@ -320,7 +318,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				return
 			}
 			defer release()
-			opt.Cases, opt.Disk, opt.Cache = true, where.disk, syntax
+			opt.Cases, opt.Disk = true, where.disk
 			if wanted := opt.Rules["TFCK_UNUSED"]; wanted != "off" && (wanted != "" || level == "info") {
 				opt.Unused = unused()
 			}
@@ -444,15 +442,17 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	return reportExit(err != nil, merged.Errors > 0, warnings, strict, merged.Deferred > 0, r.requireComplete)
 }
 
+// findingPlace identifies a finding in every analysis that reports it.
+type findingPlace struct {
+	path, code   string
+	line, column int
+}
+
 // addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
 // each finding. Like --fix it looks at the module that contains the finding, not
 // at the root that led there.
 func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic) error {
-	type place struct {
-		path, code   string
-		line, column int
-	}
-	wanted := map[string]map[place]*analysis.Diagnostic{}
+	wanted := map[string]map[findingPlace]*analysis.Diagnostic{}
 	for i := range ds {
 		d := &ds[i]
 		path := d.Range.File
@@ -461,45 +461,58 @@ func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Dia
 		}
 		if dir := filepath.Dir(path); fix.Repairable(*d, true) && where.dirs[dir] != nil {
 			if wanted[dir] == nil {
-				wanted[dir] = map[place]*analysis.Diagnostic{}
+				wanted[dir] = map[findingPlace]*analysis.Diagnostic{}
 			}
-			wanted[dir][place{path, d.Code, d.Range.Line, d.Range.Column}] = d
+			wanted[dir][findingPlace{path, d.Code, d.Range.Line, d.Range.Column}] = d
 		}
 	}
+	// Each module has findings of its own, so the plans do not share any.
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0))))
 	for dir, found := range wanted {
-		opt, release, err := r.options(ctx, dir, r.errOut)
-		if err != nil {
-			return err
-		}
-		byID := map[string]*analysis.Diagnostic{}
-		limit := fix.Limit{Once: true, Keep: func(d analysis.Diagnostic) bool {
-			same := found[place{filepath.Join(dir, filepath.FromSlash(d.Range.File)), d.Code, d.Range.Line, d.Range.Column}]
-			if same != nil {
-				byID[d.ID] = same
-			}
-			return same != nil
-		}}
-		plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
-		release()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			continue // A variable file of the root, for example. The finding stands without a repair.
-		}
-		for _, e := range plan.Edits {
-			d := byID[e.ID]
-			if d == nil {
-				continue
-			}
-			if d.Repair == nil {
-				d.Repair = &analysis.Repair{Safety: e.Safety}
-			}
-			at := analysis.Location{File: d.Range.File, Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
-			d.Repair.Edits = append(d.Repair.Edits, analysis.Edit{Range: at, Replacement: e.Replacement})
-		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() {
+				_ = recover() // The findings stand without a repair.
+				<-slots
+			}()
+			r.planRepairs(ctx, where, dir, found)
+		})
 	}
-	return nil
+	wg.Wait()
+	return ctx.Err()
+}
+
+func (r *request) planRepairs(ctx context.Context, where *area, dir string, found map[findingPlace]*analysis.Diagnostic) {
+	opt, release, err := r.options(ctx, dir, io.Discard)
+	if err != nil {
+		return
+	}
+	defer release()
+	opt.Disk = where.disk
+	byID := map[string]*analysis.Diagnostic{}
+	limit := fix.Limit{Once: true, Keep: func(d analysis.Diagnostic) bool {
+		same := found[findingPlace{filepath.Join(dir, filepath.FromSlash(d.Range.File)), d.Code, d.Range.Line, d.Range.Column}]
+		if same != nil {
+			byID[d.ID] = same
+		}
+		return same != nil
+	}}
+	plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
+	if err != nil {
+		return // A variable file of the root cannot be read here, for example.
+	}
+	for _, e := range plan.Edits {
+		d := byID[e.ID]
+		if d == nil {
+			continue
+		}
+		if d.Repair == nil {
+			d.Repair = &analysis.Repair{Safety: e.Safety}
+		}
+		at := analysis.Location{File: d.Range.File, Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
+		d.Repair.Edits = append(d.Repair.Edits, analysis.Edit{Range: at, Replacement: e.Replacement})
+	}
 }
 
 func relocate(where *area, root string, d *analysis.Diagnostic) {

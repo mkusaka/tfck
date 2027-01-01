@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"bytes"
 	"maps"
 	"os"
 	"path/filepath"
@@ -123,7 +122,7 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 	var out []assumption
 	// Runs execute in order, so a run can only read earlier ones. Parallel
 	// runs are ordered by their references instead.
-	if !bytes.Contains(src, []byte("parallel")) {
+	if !slices.ContainsFunc(content.Blocks, func(b *hcl.Block) bool { return attributes(b.Body)["parallel"] != nil }) {
 		names = map[string]bool{}
 	}
 	for _, b := range content.Blocks {
