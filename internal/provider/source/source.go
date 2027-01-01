@@ -64,6 +64,7 @@ type goPackage struct {
 	vars       map[string]literalValue
 	funcs      map[string]*goFunc
 	methods    map[string]*ast.FuncDecl // By type and name, such as T.Values.
+	former     map[string]bool          // Functions that describe the schema of an old state.
 	mentions   map[string]bool          // Resource types named in the package.
 	candidates []schemaLiteral
 	// adjusts holds the types of files that assign Default or ForceNew.
@@ -238,10 +239,11 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, former: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
+	maps.Copy(p.former, formerSchemas(f.syntax))
 	ast.Inspect(f.syntax, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) == 2 {
 			if x, ok := call.Fun.(*ast.SelectorExpr); ok && x.Sel.Name == "SetNew" {
@@ -303,15 +305,22 @@ func (s *reader) imported(f *goFile, alias string) *goPackage {
 // collect records the outermost schema literals of a file.
 func (s *reader) collect(f *goFile) {
 	ast.Inspect(f.syntax, func(n ast.Node) bool {
+		if d, ok := n.(*ast.FuncDecl); ok && d.Recv == nil && s.packages[f.dir].former[d.Name.Name] || formerSchema(n) != nil {
+			return false
+		}
 		x, ok := n.(*ast.CompositeLit)
 		if !ok {
 			return true
 		}
-		if _, isMap := x.Type.(*ast.MapType); !isMap || len(x.Elts) == 0 {
+		elements := x.Elts
+		if _, isMap := x.Type.(*ast.MapType); !isMap {
+			elements = schemaParts(x)
+		}
+		if len(elements) == 0 {
 			return true
 		}
 		fields, outputs := map[string]argument{}, 0
-		for _, e := range x.Elts {
+		for _, e := range elements {
 			kv, ok := e.(*ast.KeyValueExpr)
 			if !ok {
 				return true
@@ -323,12 +332,77 @@ func (s *reader) collect(f *goFile) {
 				fields[name] = got
 			}
 		}
-		if len(fields) == 0 || 2*(len(fields)+outputs) < len(x.Elts) {
+		if len(fields) == 0 || 2*(len(fields)+outputs) < len(elements) {
 			return true
 		}
 		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fields})
 		return false
 	})
+}
+
+// formerSchema returns the schema from which a provider upgrades or moves a state.
+func formerSchema(n ast.Node) ast.Expr {
+	if kv, ok := n.(*ast.KeyValueExpr); ok {
+		if key, ok := kv.Key.(*ast.Ident); ok && (key.Name == "PriorSchema" || key.Name == "SourceSchema") {
+			return kv.Value
+		}
+	}
+	return nil
+}
+
+// formerSchemas names the functions that build such schemas, directly or for
+// a variable. Other names do no harm.
+func formerSchemas(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	names := func(n ast.Node) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			if x, ok := n.(*ast.Ident); ok {
+				out[x.Name] = true
+			}
+			return true
+		})
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if v := formerSchema(n); v != nil {
+			names(v)
+		}
+		return true
+	})
+	if len(out) == 0 {
+		return out
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == 1 && len(a.Rhs) == 1 {
+			left, ok := a.Lhs[0].(*ast.Ident)
+			if call, isCall := a.Rhs[0].(*ast.CallExpr); ok && isCall && out[left.Name] {
+				names(call.Fun)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// schemaParts joins the two maps of schema.Schema{Attributes: ..., Blocks: ...},
+// the form of the framework. Each alone may not resemble the resource type.
+func schemaParts(x *ast.CompositeLit) (out []ast.Expr) {
+	if sel, ok := x.Type.(*ast.SelectorExpr); !ok || sel.Sel.Name != "Schema" {
+		return nil
+	}
+	for _, e := range x.Elts {
+		kv, ok := e.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		if key, ok := kv.Key.(*ast.Ident); ok && (key.Name == "Attributes" || key.Name == "Blocks") {
+			part, ok := kv.Value.(*ast.CompositeLit)
+			if !ok {
+				return nil
+			}
+			out = append(out, part.Elts...)
+		}
+	}
+	return out
 }
 
 func (s *reader) name(f *goFile, e ast.Expr) string {
@@ -449,6 +523,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	var limits []Limit
 	groups := map[string][]string{}
 	scalar, converted := false, false
+	var count []Limit
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
@@ -483,6 +558,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 				for _, v := range list.Elts {
 					limits = append(limits, s.limits(scope{file: f}, v, 0)...)
 				}
+				count = s.blockCount(scope{file: f}, list.Elts)
 			}
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
 			if peers, ok := s.texts(scope{file: f}, kv.Value, 0); ok {
@@ -527,6 +603,9 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	}
 	if !scalar || converted { // Validators see what a custom type makes of the value.
 		limits = nil
+	}
+	if sel, ok := x.Type.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ListNestedBlock" || sel.Sel.Name == "SetNestedBlock") {
+		limits = count
 	}
 	return argument{fact, value, nested, limits, groups}
 }

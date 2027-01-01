@@ -8,7 +8,7 @@ func TestFormatVerbs(t *testing.T) {
 			t.Errorf("%q: %d %v, want %d", text, got, ok, want)
 		}
 	}
-	for _, text := range []string{"%", "%s %", "%[1]s", "%*d", "%-", "%#*d", "%+*d"} {
+	for _, text := range []string{"%", "%s %", "%[1]s", "%*d", "%-", "%#*d", "%+*d", "% *d", "%.*f", "%0*d", "%5*d", "%9*d"} {
 		if got, ok := formatVerbs([]byte(text)); ok || got != 0 {
 			t.Errorf("%q: %d %v", text, got, ok)
 		}

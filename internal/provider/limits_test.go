@@ -2,6 +2,7 @@ package provider
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,31 @@ import (
 	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 )
+
+func TestBlockCountsFromSource(t *testing.T) {
+	inner := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}
+	nested := func(blocks map[string]*tfjson.SchemaBlockType) *tfjson.SchemaBlock {
+		return &tfjson.SchemaBlock{Attributes: inner.Attributes, NestedBlocks: blocks}
+	}
+	compiled, err := compile(nested(map[string]*tfjson.SchemaBlockType{
+		"rule": {NestingMode: tfjson.SchemaNestingModeList, Block: nested(map[string]*tfjson.SchemaBlockType{"part": {NestingMode: tfjson.SchemaNestingModeList, Block: inner}})},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_disk")
+	r := &Registry{types: map[string]*block{key: compiled}}
+	one := []source.Limit{{Kind: "block_count", Min: 1, Max: 1}}
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{"rule": one, "rule.part": one, "name": one}}}})
+	b := r.schema(key)
+	rule := b.fields["rule"]
+	if rule.min != 1 || rule.max != 1 || !slices.Contains(b.required, "rule") || rule.nested.fields["part"].min != 1 || !slices.Contains(rule.nested.required, "part") {
+		t.Errorf("rule: %d to %d, required %v, inside %v", rule.min, rule.max, b.required, rule.nested.required)
+	}
+	if slices.Contains(b.required, "name") || len(b.fields["name"].limits) != 0 || compiled.fields["rule"].max != 0 || len(compiled.required) != 0 {
+		t.Error("the count applies to an attribute or changes the shared schema")
+	}
+}
 
 func TestLimitsFromSource(t *testing.T) {
 	names := []string{"size", "kind", "odd", "local", "any", "name", "prefix", "port", "days", "image", "snapshot"}

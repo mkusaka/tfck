@@ -59,6 +59,30 @@ func TestLimitsMatchProvider(t *testing.T) {
 		}
 		for path, limits := range facts.Limits {
 			for _, c := range limits {
+				if c.Kind == "block_count" {
+					for _, n := range []int64{c.Min - 1, c.Max + 1} {
+						config, ok := only(b.ty, strings.Split(path, "."), cty.NumberIntVal(n))
+						if n < 0 || n == 1 && c.Max == 0 || !ok {
+							continue
+						}
+						found, done := ask(typ, config, b.ty)
+						leaf := path[strings.LastIndex(path, ".")+1:]
+						switch {
+						case !done:
+							skipped++
+						case slices.ContainsFunc(found, func(text string) bool {
+							return strings.Contains(text, strconv.Quote(leaf)+")Provider") || // Inside a set, only the text has the path.
+								strings.Contains(text, "."+leaf+" list must") || strings.Contains(text, "."+leaf+" set must") || strings.Contains(text, "."+leaf+" must have a configuration value")
+						}):
+							rejected++
+						case slices.ContainsFunc(found, func(text string) bool { return strings.Contains(text, " must contain at least ") }):
+							skipped++ // A block around it comes first.
+						default:
+							t.Errorf("%s.%s accepts %d blocks, against %+v: %q", typ, path, n, c, found)
+						}
+					}
+					continue
+				}
 				bad, ok := outside(c)
 				if !ok {
 					skipped++
@@ -123,6 +147,19 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 		if v.IsNull() {
 			return cty.NullVal(ty), true
 		}
+		if v.Type() == cty.Number && (ty.IsListType() || ty.IsSetType()) && ty.ElementType().IsObjectType() {
+			n, _ := v.AsBigFloat().Int64() // So many blocks without any argument.
+			empty := blank(ty.ElementType(), "", cty.NilVal)
+			switch {
+			case n < 1 && ty.IsListType():
+				return cty.ListValEmpty(ty.ElementType()), true
+			case n < 1:
+				return cty.SetValEmpty(ty.ElementType()), true
+			case ty.IsListType():
+				return cty.ListVal(slices.Repeat([]cty.Value{empty}, int(n))), true
+			}
+			return cty.NilVal, false // A set drops equal blocks.
+		}
 		if v.Type() == ty {
 			return v, true
 		}
@@ -136,24 +173,11 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 		if !ty.HasAttribute(path[0]) {
 			return cty.NilVal, false
 		}
-		attrs := map[string]cty.Value{}
-		for name, at := range ty.AttributeTypes() {
-			switch {
-			case name == path[0]:
-				inner, ok := only(at, path[1:], v)
-				if !ok {
-					return cty.NilVal, false
-				}
-				attrs[name] = inner
-			case at.IsListType() && at.ElementType().IsObjectType():
-				attrs[name] = cty.ListValEmpty(at.ElementType())
-			case at.IsSetType() && at.ElementType().IsObjectType():
-				attrs[name] = cty.SetValEmpty(at.ElementType())
-			default:
-				attrs[name] = cty.NullVal(at)
-			}
+		inner, ok := only(ty.AttributeType(path[0]), path[1:], v)
+		if !ok {
+			return cty.NilVal, false
 		}
-		return cty.ObjectVal(attrs), true
+		return blank(ty, path[0], inner), true
 	case ty.IsCollectionType():
 		inner, ok := only(ty.ElementType(), path, v)
 		switch {
@@ -167,4 +191,22 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 		}
 	}
 	return cty.NilVal, false
+}
+
+// blank builds an object of which one attribute is set at most.
+func blank(ty cty.Type, name string, v cty.Value) cty.Value {
+	attrs := map[string]cty.Value{}
+	for n, at := range ty.AttributeTypes() {
+		switch {
+		case n == name:
+			attrs[n] = v
+		case at.IsListType() && at.ElementType().IsObjectType():
+			attrs[n] = cty.ListValEmpty(at.ElementType())
+		case at.IsSetType() && at.ElementType().IsObjectType():
+			attrs[n] = cty.SetValEmpty(at.ElementType())
+		default:
+			attrs[n] = cty.NullVal(at)
+		}
+	}
+	return cty.ObjectVal(attrs)
 }
