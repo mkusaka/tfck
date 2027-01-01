@@ -29,7 +29,7 @@ func metaGenerate(seed uint64) metaInput {
 	out := func(expr string) {
 		blocks = append(blocks, fmt.Sprintf("output %q {\n  value = %s\n}\n", fmt.Sprintf("value%d", len(blocks)), expr))
 	}
-	switch seed % 12 {
+	switch seed % 13 {
 	case 0: // Symbolic values and refinement, with and without a concrete witness.
 		typ := metaPick(r, "number", "string", "bool", "list(string)", "object({ port = optional(number) })")
 		blocks = append(blocks, fmt.Sprintf("variable \"item\" { type = %s }\n", typ))
@@ -160,6 +160,20 @@ check "example" {
 }
 `)
 		out(metaPick(r, `provider::ex::join("x", "y")`, `provider::ex::join("x")`, `terraform.workspace`))
+	case 12: // Nested blocks, static and dynamic, at two levels and with labels.
+		blocks = append(blocks, "variable \"item\" { type = "+metaPick(r, "list(number)", "map(number)", "set(string)")+" }\n")
+		body := ""
+		for range 1 + r.IntN(3) {
+			value := metaPick(r, "rule.value", "rule.key", "80", "var.item", "rule.valeu", "item.value")
+			body += metaPick(r,
+				"  rule {\n    port = "+metaPick(r, "80", "\"x\"", "var.item")+"\n    detail { "+metaPick(r, "note", "noet")+" = \"a\" }\n  }\n",
+				"  dynamic \"rule\" {\n    for_each = "+metaPick(r, "var.item", "[1, 2, 3]", "[]", "null")+"\n    content {\n      port = "+value+"\n    }\n  }\n",
+				"  dynamic \"rule\" {\n    for_each = var.item\n    iterator = item\n    content {\n      "+metaPick(r, "port", "prot")+" = item.value\n      dynamic \"detail\" {\n        for_each = [item.key]\n        content { note = detail.value }\n      }\n    }\n  }\n",
+				"  group { name = "+metaPick(r, "\"a\"", "[]", "each.value")+" }\n",
+				"  named \"first\" { size = "+metaPick(r, "1", "\"big\"")+" }\n",
+				"  tags = { dynamic = \"a\", rule = "+metaPick(r, "1", "var.item")+" }\n")
+		}
+		blocks = append(blocks, "resource \"ex_rules\" \"sample\" {\n"+body+"}\n")
 	case 11: // Input contracts and cases, including typos that affect more than one pass.
 		blocks = append(blocks, `variable "item" {
   type = string

@@ -147,6 +147,9 @@ func FuzzReportNames(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, name string) {
+		if !utf8.ValidString(name) {
+			return // Never printed.
+		}
 		if len(name) > 2048 {
 			t.Skip()
 		}

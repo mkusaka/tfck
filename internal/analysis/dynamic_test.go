@@ -260,7 +260,7 @@ func TestJSONProviderRanges(t *testing.T) {
 	opt.Provider = dynamicSchema(t)
 	ds := check(t, opt).Diagnostics
 	if len(ds) != 2 || ds[0].Code != "TFCK-V001" || ds[0].Range != (Location{"main.tf.json", 2, 3, 2, 12}) ||
-		ds[1].Code != "TFCK-V006" || ds[1].Range != (Location{"main.tf.json", 4, 14, 4, 27}) || !strings.Contains(ds[1].Message, "ingress.cidr") {
+		ds[1].Code != "TFCK-V006" || ds[1].Range != (Location{"main.tf.json", 4, 23, 4, 25}) || !strings.Contains(ds[1].Message, "ingress.cidr") {
 		t.Fatal(ds)
 	}
 }

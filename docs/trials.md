@@ -1,12 +1,12 @@
 # Public module trials
 
-Two kinds of runs check tfck against public code. The pinned trial runs in CI and guards three modules against changes in their diagnostics. The survey looks for false alarms in a wide range of repositories and is repeated by hand. No upstream files are included in this repository.
+Two kinds of runs check tfck against public code. The pinned trial runs in the release workflow and guards three modules against changes in their diagnostics. The survey looks for false alarms in a wide range of repositories and is repeated by hand. No upstream files are included in this repository.
 
 ## Survey
 
 The latest survey covered 146 public repositories with AWS, Google Cloud, Azure and other providers, including examples, submodules and test fixtures. Schemas came from the cache for AWS 6.75.0, Google 8.12.0 and Azure 5.16.0. Roots with an error outside test and documentation directories were initialized and checked again with `terraform validate` 1.15.0. Where the two disagreed, the source or a minimal copy under `terraform plan` decided.
 
-- **False alarms.** Six patterns were found and fixed, among them `resource.TYPE.NAME`, `lookup` in an object with a default of another type, sensitive marks that spread through `lookup`, and `fileset` with a leading slash. They are now [regression tests](../internal/analysis/module_survey_test.go).
+- **False alarms.** Six patterns were found and fixed. They are in the [list of false alarms](false-alarms.md).
 - **Errors that `terraform validate` accepts and a plan would hit**, once the optional input behind them is used. Typical causes are an attribute missing from the declared object type, `each.value` without `for_each`, an iterator read without `.value`, and a list where a map is required.
 - **Expected errors.** Modules written for an older major version of a provider fail against the newer schema, and fixtures that are not complete roots have undeclared references.
 - Terraform's own test configurations: none that Terraform accepts is rejected by tfck.
@@ -24,7 +24,7 @@ python3 scripts/trials.py --binary ./tfck --profile strict --mode concrete
 python3 scripts/trials.py --binary ./tfck --mutate
 ```
 
-To run offline, pass `--sources DIR` pointing to a directory of snapshots named after the upstream repositories. The recorded run used this option with files obtained from the pinned GitHub revisions. The script enumerates main, outputs, variables and versions files, the VPC flow logs file, and the five Google child module directories. It excludes examples and tests. The private service access child has no outputs file.
+To run offline, pass `--sources DIR` pointing to a directory of snapshots named after the upstream repositories. The script enumerates main, outputs, variables and versions files, the VPC flow logs file, and the five Google child module directories. It excludes examples and tests. The private service access child has no outputs file.
 
 ## What remains unchecked with providers
 

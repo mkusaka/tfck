@@ -59,7 +59,7 @@ Checks should follow from the language, a schema or the provider itself. Rules t
 
 No check may touch a real resource or need a sandbox. A provider is asked only for its schema and to validate configuration, as in `terraform validate`; tfck never configures it. That rules out importing, planning and reading through a provider, although some providers answer such requests without a configuration.
 
-Forced replacement cannot be read from a schema, only from a plan or the provider's source. Against the definitions in built providers, the source reader made no wrong claim for the SDK resources of AWS 6.75.0 and Google 8.12.0 (3,199 and 4,848 arguments) and found 98% and 83% of them. For Azure 5.16.0, compared with offline plans of 500 resource types, it found 74%, also without a wrong claim. Of the defaults it read, all 7,519 for AWS were right, including 6,935 arguments without one, and 9,816 of 9,818 for Google. Resources written with the newer plugin framework were not measured. Arguments in nested blocks are not compared yet.
+Forced replacement cannot be read from a schema, only from a plan or the provider's source. Against the definitions in built providers, the source reader made no wrong claim for the SDK resources of AWS 6.75.0 and Google 8.12.0 (3,199 and 4,848 arguments) and found 98% and 83% of them. For Azure 5.16.0, compared with offline plans of 500 resource types, it found 74%, also without a wrong claim. Of the defaults it read, all 7,519 for AWS were right, including 6,935 arguments without one, and 9,816 of 9,818 for Google. Resources written with the newer plugin framework were not measured.
 
 Considered and not built: planning with mocked providers (`terraform test` and `mock_provider`) finds real planning errors without state or credentials, but 5 of 18 valid public examples failed only because of made-up values such as ARNs and JSON policies. It needs a way to tell those apart first.
 
@@ -83,7 +83,7 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 
 - Run `go test ./...`, `go vet ./...` and `go test -race -shuffle=on ./...` on a runner with a C compiler for the race detector. `bash scripts/fuzz.sh SECONDS` runs each fuzz target for a while.
 - Run `TFCK_CROSSCHECK=100 sh scripts/differential.sh` and `TFCK_CRASH_FOR=10m go test ./internal/crosscheck -run TestCrash` for a longer search, and set `TFCK_CROSSCHECK_SEED` to search elsewhere.
-- Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 generated modules across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the provider-free `TestSymbolicTerraformValidate` comparison.
+- Run `TFCK_PROPERTY_CASES=5000 go test ./internal/analysis -run '^TestSymbolicProperties$' -count=1 -v` for 20,000 generated modules across four logged seeds. Set `TFCK_TERRAFORM` to a Terraform 1.15 or newer executable to enable the comparisons with `terraform validate`, and `TFCK_TERRAFORM_TESTDATA` as well to include the test configurations of Terraform itself.
 - Run `bash scripts/prove.sh` and `bash scripts/mutate.sh`. The scripts count proved contracts and killed mutations. Proofs trust extraction, Gobra and its integer and slice models; they do not verify the callers' construction of those inputs.
 - Run `python3 scripts/lsp_queue.py` and `python3 scripts/nullability.py`. Install the target Terraform version for the differential. The optional `python3 scripts/schema.py ./tfck` uses Python jsonschema 4.18 or newer and referencing.
 - Run `bash scripts/performance.sh` on Linux for the latency and memory budgets. See [performance](architecture.md#performance) for measurements of real modules and for profiling.
@@ -96,16 +96,9 @@ Open questions: whether the compatibility target should move beyond Terraform 1.
 | Generated properties | Findings for one input value hold for random other inputs, a variable file gives the same errors as a concrete run, and override files equal a module merged by hand. A definite finding is checked at the same site with partial and complete sampled inputs; symbolic and concrete runs are compared with cached runs. Generated cases check redaction in diagnostic and trace formats and editor diagnostics, and compare whole-file splices with right-to-left edits. |
 | Example tests and external checks | HCL parsing, refinement and instance selection, input precedence, cty conversions, root and symlink handling, token targeting and edit rebasing, editor rename and transport, provider path selection and live RPC. Unicode round trips are also fuzzed. These checks do not prove all paths or inputs. |
 
-### Unchecked findings on real modules
+### Real modules
 
-Deferred findings in symbolic mode on three pinned public modules, compatible profile. See [trials](trials.md) for the method and a wider corpus.
-
-| | Before | Now |
-| --- | ---: | ---: |
-| Without a provider | 211 | 100 |
-| With the stable providers | 118 | 4 |
-
-Without providers, 97 of the 100 deferred findings are missing schemas. With stable providers, three input-dependent conditions and one Google beta schema remain deferred.
+[Trials](trials.md) on public modules measure false alarms and how much stays unchecked: 100 deferred findings on three pinned modules without providers, nearly all for missing schemas, and 4 with them.
 
 ### Hosted evidence
 
@@ -113,4 +106,4 @@ For each new commit run the [hosted evidence check](release.md) against that exa
 
 ## History
 
-Work after the first seven stages has been driven by three measures: how much of a real module stays unchecked, an [acceptance table](../cmd/tfck/acceptance_test.go) with one row per promise, and false alarms found on public code. Older plans and measurements are in the Git history of this file.
+Work after the first seven stages has been driven by three measures: how much of a real module stays unchecked, an [acceptance table](../cmd/tfck/acceptance_test.go) with one row per promise, and [false alarms](false-alarms.md). Older plans and measurements are in the Git history of this file.

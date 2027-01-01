@@ -45,7 +45,7 @@ func (m *module) resourceMetadata(b *hcl.Block) (*hcl.BodyContent, hcl.Body) {
 	}
 	m.lifecycleSyntax(b, attrs, lives)
 	m.providerReference(b, attrs)
-	return content, config
+	return content, m.nativeConfig(config, m.resourceSchema(b, attrs))
 }
 
 func (m *module) providerReference(b *hcl.Block, attrs hcl.Attributes) {

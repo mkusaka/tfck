@@ -76,6 +76,30 @@ output "r" { value = can((var.o)[("naem")]) }`, 1},
 	}
 }
 
+func TestJSONBlocks(t *testing.T) {
+	const head = "{\"variable\":{\"names\":{\"type\":\"list(string)\"}},\"resource\":{\"fixture_rules\":{\"test\":{\"required\":[{\"cidr\":\"a\"}],"
+	for body, want := range map[string]string{
+		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidr":"${ingress.value}"}}}`:                "",
+		`"dynamic":[{"ingress":{"for_each":"${var.names}","iterator":"row","content":{"cidr":"${row.value}"}}}]`: "",
+		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidrr":"${ingress.value}"}}}`:               "TFCK-V001",
+		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidr":"${row.value}"}}}`:                    "TFCK_REFERENCE",
+		`"ingress":null`: "",
+	} {
+		opt := snapshot(t, "")
+		opt.Files["main.tf.json"] = []byte(head + body + "}}}}")
+		opt.Provider = dynamicSchema(t)
+		got := ""
+		for _, d := range check(t, opt).Diagnostics {
+			if d.Severity == "error" {
+				got = d.Code
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", body, got, want)
+		}
+	}
+}
+
 func TestMoveFromSensitiveCount(t *testing.T) {
 	r := check(t, snapshot(t, "variable \"n\" {\ntype = number\nsensitive = true\n}\nresource \"terraform_data\" \"b\" {\ncount = nonsensitive(var.n)\ninput = var.n\n}\nmoved {\nfrom = terraform_data.b[0]\nto = terraform_data.c\n}\nresource \"terraform_data\" \"c\" {}"))
 	for _, d := range r.Diagnostics {
@@ -123,10 +147,11 @@ func TestUnfinishedFiles(t *testing.T) {
 		"override":          {"main.tf": "variable \"v0\" ", "z_override.tf": "variable \"v0\" {\n type = "},
 		"end before start":  {"main.tf": "variable \"v\" {\n sensitive = false(}"},
 		"huge alias":        {"main.tf": "provider \"a\" {\n alias = 1e9999999\n}\n"},
+		"huge text":         {"main.tf": "variable \"v\" {\n type = string\n default = 1e9999999\n}\n"},
 		"heredoc in a JSON": {"main.tf.json": `{"locals":{"l":"${<<-EOT\n ${x}%{endfor}\n })}"}}`},
 	} {
 		r := check(t, Options{Root: languageTree(t, files)})
-		if len(r.Diagnostics) == 0 {
+		if len(r.Diagnostics) == 0 && name != "huge text" {
 			t.Errorf("%s: no finding", name)
 		}
 		for _, d := range r.Diagnostics {

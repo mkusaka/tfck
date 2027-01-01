@@ -76,7 +76,7 @@ func TestMeta(t *testing.T) {
 			t.Fatalf("TFCK_CROSSCHECK must be a positive iteration multiplier, got %q", s)
 		}
 	}
-	reg, err := provider.Load("../analysis/testdata/language_schema.json", "")
+	reg, err := provider.Load("testdata/schema.json", "")
 	if err != nil {
 		t.Fatal(err)
 	}
