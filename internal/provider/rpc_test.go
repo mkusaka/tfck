@@ -17,9 +17,10 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// Reuse the test executable as a failing plugin. This exercises startup even
-// on hosts that do not allow provider sockets.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv("TFCK_PROVIDER32_PLUGIN"); mode != "" && os.Getenv("TF_PLUGIN_MAGIC_COOKIE") != "" {
+		os.Exit(provider32Serve(mode))
+	}
 	if marker := os.Getenv("TFCK_TEST_ABORT_MARKER"); marker != "" && os.Getenv("TF_PLUGIN_MAGIC_COOKIE") != "" {
 		if err := os.Mkdir(marker, 0700); err != nil {
 			os.Exit(2)

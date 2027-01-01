@@ -37,7 +37,10 @@ func documentedConstraint(ty cty.Type, description string) *Constraint {
 		}
 		var values []string
 		for _, token := range documentedToken.FindAllString(list, -1) {
-			values = append(values, strings.Trim(token, "`\""))
+			if token[0] == '`' || token[0] == '"' {
+				token = token[1 : len(token)-1]
+			}
+			values = append(values, token)
 		}
 		if len(values) > 0 {
 			return &Constraint{Kind: "enum", Values: values}
