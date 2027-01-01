@@ -36,6 +36,7 @@ type index struct {
 	override     bool
 	declarations map[string]*symbol
 	escaped      []extentRange // JSON strings with escapes, without quotes.
+	unlocated    bool          // Some reference has no place in the source.
 }
 type snapshot = query.Snapshot[string, any]
 
@@ -157,6 +158,8 @@ func (idx *index) reference(t hcl.Traversal) {
 			start := end - len(attr.Name)
 			if start >= 0 && end <= len(idx.text) && idx.text[start:end] == attr.Name {
 				idx.symbols = append(idx.symbols, symbol{name: name, start: start, end: end})
+			} else {
+				idx.unlocated = true
 			}
 		}
 	}

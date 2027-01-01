@@ -63,7 +63,7 @@ func (p *project) unused() map[string]map[string]idleness {
 				if !isTest(name) {
 					u.called, family[filepath.Dir(child)] = true, true
 				}
-				u.unclear = u.unclear || strings.HasSuffix(name, ".json")
+				u.unclear = u.unclear || m.files[name].unlocated
 				for _, a := range c.arguments {
 					u.set[a.name] = true
 				}
@@ -120,7 +120,7 @@ type moduleFacts struct {
 func (p *project) facts(dir string) *moduleFacts {
 	m := p.module(dir)
 	out := &moduleFacts{declared: map[string][]*blockNode{}, uses: map[string][]consumer{}}
-	out.opaque = slices.ContainsFunc(m.names, func(name string) bool { return isConfig(name) && strings.HasSuffix(name, ".json") })
+	out.opaque = slices.ContainsFunc(m.names, func(name string) bool { return m.files[name].unlocated })
 	out.root = slices.ContainsFunc(m.names, func(name string) bool { return !isConfig(name) && !isTest(name) }) // Has variable files.
 	if _, err := os.Stat(filepath.Join(dir, ".terraform.lock.hcl")); err == nil {
 		out.root = true

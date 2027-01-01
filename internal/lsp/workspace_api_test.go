@@ -471,6 +471,10 @@ func TestUnused(t *testing.T) {
 		"modules/used": {
 			"output.z": "No caller in this repository reads output.z",
 			"var.b":    "No caller in this repository sets var.b, so it always has its default",
+		},
+		"shared/json": {
+			"output.o": "No caller in this repository reads output.o",
+			"var.v":    "No caller in this repository sets var.v, so it always has its default",
 		}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q", got)
@@ -553,7 +557,7 @@ output "y" { value = 1 }
 `,
 	"modules/opaque/main.tf": `locals { a = 1 }
 `,
-	"modules/opaque/other.tf.json": `{}`,
+	"modules/opaque/other.tf.json": `{"output":{"o":{"value":"${local.\u0061}"}}}`,
 	"jsoncaller/main.tf.json":      `{"module":{"m":{"source":"../shared/json"}}}`,
 	"shared/json/main.tf": `variable "v" { default = 1 }
 output "o" { value = var.v }

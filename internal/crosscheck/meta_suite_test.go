@@ -56,6 +56,16 @@ const (
 	metaBuiltinOnly
 )
 
+// metaDir resolves links, as the command does: unused declarations are keyed
+// by directory, and would otherwise go unchecked where /tmp is a link.
+func metaDir(t *testing.T) string {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestMeta(t *testing.T) {
 	t.Setenv("TF_VAR_item", "true")
 	n := 1
@@ -73,7 +83,7 @@ func TestMeta(t *testing.T) {
 	corpus := metaCorpus(t)
 	for _, name := range []string{"parens", "operand", "long", "json", "split", "join", "reverse", "overlay", "virtual", "rename", "lsp-rename", "comments", "strings", "defaults", "fix", "unsafe-fix"} {
 		t.Run(name, func(t *testing.T) {
-			r := &metaRun{t: t, disk: t.TempDir(), edited: t.TempDir(), base: t.TempDir(), registry: reg, cache: new(analysis.SyntaxCache), previous: map[string]metaTree{}}
+			r := &metaRun{t: t, disk: metaDir(t), edited: metaDir(t), base: metaDir(t), registry: reg, cache: new(analysis.SyntaxCache), previous: map[string]metaTree{}}
 			reported := map[string]bool{}
 			check := func(seed uint64, in metaInput) {
 				mode := uint16(seed*0x5bd1) & (metaStrict | metaCases | metaConcrete | metaUnused | metaVars | metaTrace | metaQuery | metaRules | metaFixSources)
