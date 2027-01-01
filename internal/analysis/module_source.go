@@ -27,27 +27,36 @@ func inInstalledModule(name string) bool {
 // installedDir finds the directory of a module call that matches the installed
 // source and version, relative to the root.
 func (m *module) installedDir(key, source string, version *hcl.Attribute) string {
-	root, err := os.OpenRoot(m.Root)
-	if err != nil {
-		return ""
-	}
-	defer root.Close()
-	for _, dir := range []string{installedModules, ownInstalledModules} {
-		var manifest struct {
-			Modules []struct{ Key, Dir, Source, Version string }
-		}
-		data, _ := root.ReadFile(dir + "modules.json")
-		if json.Unmarshal(data, &manifest) != nil {
-			continue
-		}
-		for _, entry := range manifest.Modules {
-			if entry.Key == key && installedSource(entry.Source) == installedSource(source) && installedVersion(version, entry.Version) &&
-				filepath.IsLocal(entry.Dir) && safeFile(filepath.ToSlash(entry.Dir)) {
-				return filepath.FromSlash(entry.Dir)
-			}
+	for _, entry := range m.Disk.installed(m.Root) {
+		if entry.Key == key && installedSource(entry.Source) == installedSource(source) && installedVersion(version, entry.Version) &&
+			filepath.IsLocal(entry.Dir) && safeFile(filepath.ToSlash(entry.Dir)) {
+			return filepath.FromSlash(entry.Dir)
 		}
 	}
 	return ""
+}
+
+type installedModule struct{ Key, Dir, Source, Version string }
+
+// installed lists the modules in the manifests of a root, those of terraform
+// init before tfck's own.
+func (d *Disk) installed(dir string) []installedModule {
+	modules, _ := once(&d.manifests, dir, func() (out []installedModule, err error) {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		for _, dir := range []string{installedModules, ownInstalledModules} {
+			var manifest struct{ Modules []installedModule }
+			data, _ := root.ReadFile(dir + "modules.json")
+			if json.Unmarshal(data, &manifest) == nil {
+				out = append(out, manifest.Modules...)
+			}
+		}
+		return out, nil
+	})
+	return modules
 }
 
 // advice identifies findings about style or intent, which only the author of a

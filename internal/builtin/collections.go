@@ -278,19 +278,64 @@ func collections(m map[string]fn) {
 // NormalizeSetLengths makes uncertain set sizes explicit before HCL splats or
 // comprehensions can iterate placeholders as if they were distinct elements.
 func NormalizeSetLengths(v cty.Value) cty.Value {
-	if !v.IsKnown() || v.IsWhollyKnown() {
-		return v
-	}
-	out, _ := cty.Transform(v, func(_ cty.Path, item cty.Value) (cty.Value, error) {
-		u, marks := item.Unmark()
-		if !u.Type().IsSetType() || !u.IsKnown() || u.IsNull() || u.Length().IsKnown() {
-			return item, nil
-		}
-		_, allMarks := item.UnmarkDeep()
-		return cty.UnknownVal(u.Type()).Refine().NotNull().CollectionLengthLowerBound(1).
-			CollectionLengthUpperBound(u.LengthInt()).NewValue().WithMarks(marks, allMarks), nil
-	})
+	out, _ := normalizeSets(v)
 	return out
+}
+
+// normalizeSets returns unchanged parts as they are, because large nested types
+// are expensive to build again.
+func normalizeSets(v cty.Value) (out cty.Value, changed bool) {
+	t := v.Type()
+	if t.IsPrimitiveType() || t == cty.DynamicPseudoType || !v.IsKnown() || v.IsNull() {
+		return v, false
+	}
+	u, marks := v.Unmark()
+	switch {
+	case t.IsSetType():
+		if u.Length().IsKnown() {
+			if u.IsWhollyKnown() {
+				return v, false
+			}
+			items := u.AsValueSlice() // A single element, which can hold further sets.
+			for i := range items {
+				var c bool
+				items[i], c = normalizeSets(items[i])
+				changed = changed || c
+			}
+			if !changed {
+				return v, false
+			}
+			return cty.SetVal(items).WithMarks(marks), true
+		}
+		_, allMarks := v.UnmarkDeep()
+		return cty.UnknownVal(t).Refine().NotNull().CollectionLengthLowerBound(1).
+			CollectionLengthUpperBound(u.LengthInt()).NewValue().WithMarks(marks, allMarks), true
+	case t.IsListType(), t.IsTupleType():
+		items := u.AsValueSlice()
+		for i := range items {
+			var c bool
+			items[i], c = normalizeSets(items[i])
+			changed = changed || c
+		}
+		if changed && t.IsListType() {
+			return cty.ListVal(items).WithMarks(marks), true
+		} else if changed {
+			return cty.TupleVal(items).WithMarks(marks), true
+		}
+	case t.IsMapType(), t.IsObjectType():
+		items := u.AsValueMap()
+		for k := range items {
+			var c bool
+			items[k], c = normalizeSets(items[k])
+			changed = changed || c
+		}
+		if changed && t.IsMapType() {
+			return cty.MapVal(items).WithMarks(marks), true
+		} else if changed {
+			return cty.ObjectVal(items).WithMarks(marks), true
+		}
+	}
+	return v, false
 }
 
 func lookupType(a []value) (typ, error) {

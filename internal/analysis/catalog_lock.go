@@ -35,19 +35,21 @@ func (s *session) readCatalogLock() ([]byte, error) {
 	if data, ok := s.Files[catalogLockName]; ok {
 		return data, nil
 	}
-	root, err := os.OpenRoot(s.Root)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	info, err := root.Lstat(catalogLockName)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
-	return root.ReadFile(catalogLockName)
+	return once(&s.Disk.locks, s.Root, func() ([]byte, error) {
+		root, err := os.OpenRoot(s.Root)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		info, err := root.Lstat(catalogLockName)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, os.ErrInvalid
+		}
+		return root.ReadFile(catalogLockName)
+	})
 }
 
 // Never expose parser diagnostics or lockfile values in analyzer output.

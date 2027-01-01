@@ -57,12 +57,12 @@ type stateOwner struct {
 // CheckRepository looks for mistakes between root modules: two roots that write
 // the same state, and reads of outputs that the producing root does not have.
 // roots are relative to dir.
-func CheckRepository(ctx context.Context, dir string, roots []string) (Report, error) {
+func CheckRepository(ctx context.Context, dir string, roots []string, disk *Disk) (Report, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return Report{}, err
 	}
-	opt := Options{Root: dir}
+	opt := Options{Root: dir, Disk: disk}
 	opt.Provider, err = provider.Load("", "")
 	if err != nil {
 		return Report{}, err

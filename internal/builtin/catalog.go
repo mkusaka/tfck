@@ -54,19 +54,20 @@ func deferred() fn                   { return fixed(str, unknown) }
 // when root is empty. No function invokes Terraform or a provider.
 func Functions(root string) map[string]fn {
 	m := maps.Clone(base())
-	files(m, root, ".", false)
+	files(m, root, ".", false, nil)
 	return m
 }
 
 // Scope adds Terraform's explicit core namespace to the canonical functions.
 func Scope(root string) map[string]fn {
-	return ModuleScope(root, ".")
+	return ModuleScope(root, ".", nil)
 }
 
-// ModuleScope also permits reads inside the resolved module directory.
-func ModuleScope(root, dir string) map[string]fn {
+// ModuleScope also permits reads inside the resolved module directory. It looks
+// at each file once if reads is set.
+func ModuleScope(root, dir string, reads *Reads) map[string]fn {
 	m := maps.Clone(namespacedBase())
-	files(m, root, dir, true)
+	files(m, root, dir, true, reads)
 	return m
 }
 

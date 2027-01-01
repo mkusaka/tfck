@@ -10,9 +10,13 @@ import (
 )
 
 // BenchmarkDiagnose measures the whole command, including cases. Set
-// TFCK_BENCH_ROOTS to a path list of real root modules, and TFCK_CACHE_DIR to
+// TFCK_BENCH_ROOTS to a path list of real root modules, and TFCK_BENCH_CACHE to
 // a schema cache, to profile published modules instead of the generated one.
 func BenchmarkDiagnose(b *testing.B) {
+	tuneMemory()
+	if dir := os.Getenv("TFCK_BENCH_CACHE"); dir != "" {
+		b.Setenv("TFCK_CACHE_DIR", dir) // The tests use an empty one otherwise.
+	}
 	roots := filepath.SplitList(os.Getenv("TFCK_BENCH_ROOTS"))
 	if len(roots) == 0 {
 		roots = []string{generatedModule(b)}

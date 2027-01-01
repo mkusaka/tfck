@@ -72,11 +72,18 @@ func (r *Registry) facts(key string) source.Facts {
 		return f
 	}
 	address, name := resourceParts(key)
-	if v := r.AssumedVersions()[address]; v != "" {
-		types, _ := readReplacements(address, v)
-		return types[name]
+	type assumedFacts struct{ address, version string }
+	v := r.AssumedVersions()[address]
+	if v == "" {
+		return source.Facts{}
 	}
-	return source.Facts{}
+	id := assumedFacts{address, v}
+	types, ok := r.sourced.Load(id)
+	if !ok {
+		read, _ := readReplacements(address, v)
+		types, _ = r.sourced.LoadOrStore(id, read)
+	}
+	return types.(map[string]source.Facts)[name]
 }
 
 func (r *Registry) declaredSchema(resource string) *block {

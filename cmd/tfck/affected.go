@@ -14,11 +14,15 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
+	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/graph"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -93,7 +97,7 @@ func affectedRoots(ctx context.Context, top, base string) ([]string, error) {
 	if err != nil {
 		return nil, errors.New("cannot list untracked files")
 	}
-	dirs, err := configDirs(repo[0])
+	dirs, err := configDirs(repo[0], new(analysis.Disk))
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +201,8 @@ func configFile(name string) bool {
 // Larger trees are home directories rather than repositories.
 const maxEntries = 500_000
 
-func configDirs(repo string) (map[string]*configDir, error) {
-	dirs := map[string]*configDir{}
+func configDirs(repo string, disk *analysis.Disk) (map[string]*configDir, error) {
+	var paths []string
 	entries := 0
 	err := filepath.WalkDir(repo, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -213,21 +217,38 @@ func configDirs(repo string) (map[string]*configDir, error) {
 		if name := entry.Name(); path != repo && strings.HasPrefix(name, ".") || name == "node_modules" {
 			return filepath.SkipDir
 		}
-		d, err := readConfigDir(path)
-		if err != nil {
-			return errors.New("cannot read the configuration files")
-		}
-		if d != nil {
-			dirs[path] = d
-		}
+		paths = append(paths, path)
 		return nil
 	})
-	return dirs, err
+	if err != nil {
+		return nil, err
+	}
+	found, errs := make([]*configDir, len(paths)), make([]error, len(paths))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(paths)); i = next.Add(1) - 1 {
+				found[i], errs[i] = readConfigDir(paths[i], disk)
+			}
+		})
+	}
+	wg.Wait()
+	dirs := map[string]*configDir{}
+	for i, d := range found {
+		if errs[i] != nil {
+			return nil, errors.New("cannot read the configuration files")
+		}
+		if d != nil {
+			dirs[paths[i]] = d
+		}
+	}
+	return dirs, nil
 }
 
 // readConfigDir returns nil for a directory without configuration.
-func readConfigDir(dir string) (*configDir, error) {
-	entries, err := os.ReadDir(dir)
+func readConfigDir(dir string, disk *analysis.Disk) (*configDir, error) {
+	entries, err := disk.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -241,7 +262,7 @@ func readConfigDir(dir string) (*configDir, error) {
 		if !entry.Type().IsRegular() || !configFile(entry.Name()) {
 			continue
 		}
-		src, err := os.ReadFile(path)
+		src, err := disk.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -250,6 +271,9 @@ func readConfigDir(dir string) (*configDir, error) {
 		}
 		d.files = append(d.files, entry.Name())
 		d.text = append(append(d.text, src...), '\n')
+		if !bytes.Contains(src, []byte("module")) {
+			continue
+		}
 		// The analysis reports syntax errors. Here a partial result is enough.
 		var file *hcl.File
 		if strings.HasSuffix(path, ".json") {

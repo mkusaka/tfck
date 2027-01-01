@@ -13,14 +13,21 @@ import (
 )
 
 func main() {
-	// One run lives for a moment, so memory is cheaper than collection.
-	if os.Getenv("GOGC") == "" && !slices.Contains(os.Args[1:], "lsp") {
+	if !slices.Contains(os.Args[1:], "lsp") {
+		tuneMemory()
+	}
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// tuneMemory suits a process that lives for a moment: memory is cheaper than
+// collection.
+func tuneMemory() {
+	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(400)
 		if os.Getenv("GOMEMLIMIT") == "" {
 			debug.SetMemoryLimit(512 << 20) // Collect as usual above this size.
 		}
 	}
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 const usage = `Agents: tfck skill explains how to work with tfck. tfck docs CODE explains a finding,

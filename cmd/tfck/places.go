@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/provider"
 )
 
@@ -19,6 +20,7 @@ type area struct {
 	top    string // Callers and other roots are looked for below it.
 	places []place
 	dirs   map[string]*configDir // Every directory with configuration.
+	disk   *analysis.Disk
 }
 
 type place struct {
@@ -110,7 +112,7 @@ func newArea(args []string, position string) (*area, error) {
 	if err != nil {
 		return nil, errors.New("cannot read the current directory")
 	}
-	a := &area{cwd: cwd}
+	a := &area{cwd: cwd, disk: new(analysis.Disk)}
 	if len(args) == 0 {
 		args = []string{"."}
 	}
@@ -171,7 +173,7 @@ func newArea(args []string, position string) (*area, error) {
 			break
 		}
 	}
-	if a.dirs, err = configDirs(a.top); err != nil {
+	if a.dirs, err = configDirs(a.top, a.disk); err != nil {
 		return nil, err
 	}
 	// Named directories can be hidden, and calls can lead out of the top.
@@ -200,7 +202,7 @@ func (a *area) include(dirs ...string) error {
 		if a.dirs[dir] != nil {
 			continue
 		}
-		d, err := readConfigDir(dir)
+		d, err := readConfigDir(dir, a.disk)
 		if err != nil {
 			return errors.New("cannot read the configuration files")
 		}

@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +40,7 @@ type Registry struct {
 	rules      map[string]map[string][]Constraint
 	clients    []*connection
 	source     map[string]source.Facts
-	sourced    *sync.Map // Blocks with limits from source, by resource key.
+	sourced    *sync.Map // Blocks with limits from source, by resource key, and facts about assumed versions.
 
 	sourceVersions map[string]string // Locked providers whose source was read.
 }
@@ -102,6 +103,8 @@ type field struct {
 	min, max                                                                uint64
 	documented                                                              *Constraint
 	limits                                                                  []Constraint // From the source of the provider.
+	dynamic                                                                 bool         // Some part has no fixed type.
+	fills                                                                   bool         // The provider can compute some part of a configured value.
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -299,6 +302,9 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if !f.readOnly {
 			f.documented = documentedConstraint(f.ty, a.Description)
 		}
+		if f.nested == nil {
+			f.dynamic, f.fills = f.ty.HasDynamicTypes(), f.computed
+		}
 		types[name], b.fields[name] = f.ty, f
 	}
 	for name, n := range s.NestedBlocks {
@@ -330,6 +336,10 @@ func (f *field) nest(s *tfjson.SchemaBlock, mode tfjson.SchemaNestingMode, min, 
 		return err
 	}
 	f.nested, f.mode, f.min, f.max = b, string(mode), min, max
+	f.fills = f.computed
+	for _, child := range b.fields {
+		f.dynamic, f.fills = f.dynamic || child.dynamic, f.fills || child.fills
+	}
 	switch f.mode {
 	case "single", "group":
 		f.ty = b.ty
@@ -623,7 +633,10 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 				if f.sensitive {
 					marks = cty.NewValueMarks(marks, "sensitive")
 				}
-				v = f.coerceBlocks(path, group, marks, ds, unknown).WithMarks(marks)
+				v = f.coerceBlocks(path, group, marks, ds, materialize, unknown)
+				if materialize {
+					v = v.WithMarks(marks)
+				}
 			} else if v != cty.NilVal && !v.IsNull() {
 				v = f.validate(path, v, ds)
 			} else if materialize {
@@ -700,17 +713,20 @@ func (f field) blockForm() field {
 	ty := f.ty.ElementType()
 	fields := make(map[string]field, len(ty.AttributeTypes()))
 	for name, child := range ty.AttributeTypes() {
-		fields[name] = field{ty: child}
+		fields[name] = field{ty: child, dynamic: child.HasDynamicTypes()}
 	}
 	f.nested = &block{fields: fields, ty: ty}
 	f.mode = "list"
 	if f.ty.IsSetType() {
 		f.mode = "set"
 	}
+	f.dynamic = ty.HasDynamicTypes()
 	return f
 }
 
-func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueMarks, ds *diagnostics, unknown map[string]bool) cty.Value {
+// coerceBlocks checks a group of blocks. The value is only valid if it is asked
+// for, since building large nested types costs more than all checks.
+func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueMarks, ds *diagnostics, materialize bool, unknown map[string]bool) cty.Value {
 	if group.UnknownCount && unknown != nil {
 		unknown[path] = true
 	}
@@ -722,6 +738,8 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 			minItems = max(minItems, 1)
 		}
 	}
+	distinct := f.mode == "set" && (minItems > 0 || maxItems > 0)
+	build := materialize || distinct || f.dynamic
 	var list, knownSet, realSet []cty.Value
 	var realCount uint64
 	firstReal := cty.NilVal
@@ -737,7 +755,10 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 	for i, item := range group.Instances {
 		start := len(*ds)
 		raw := item.Value.WithMarks(outerMarks)
-		v := f.nested.normalizeBlocks(path+".", blockAttributes(raw), item.Children, ds, true, unknown).WithSameMarks(raw)
+		v := f.nested.normalizeBlocks(path+".", blockAttributes(raw), item.Children, ds, build, unknown)
+		if build {
+			v = v.WithSameMarks(raw)
+		}
 		for i := start; i < len(*ds); i++ {
 			if (*ds)[i].Source == 0 {
 				(*ds)[i].Source = item.Source
@@ -750,7 +771,7 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 			if firstReal == cty.NilVal {
 				firstReal = v
 			}
-			if f.mode == "set" && (minItems > 0 || maxItems > 0) {
+			if distinct {
 				if item.Value.IsWhollyKnown() && v.IsWhollyKnown() {
 					unmarked, _ := v.UnmarkDeep()
 					knownSet = append(knownSet, unmarked)
@@ -778,7 +799,7 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 	lower, upper := realCount, realCount
 	if len(realSet) > 0 {
 		lower = 1
-		if !f.nested.ty.HasDynamicTypes() {
+		if !f.dynamic {
 			upper = uint64(cty.SetVal(realSet).LengthInt())
 			if len(knownSet) > 0 {
 				lower = uint64(cty.SetVal(knownSet).LengthInt())
@@ -802,6 +823,9 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 		f.badCount(path, int(lower), show, ds)
 	case deferCheck:
 		ds.deferCheck(path)
+	}
+	if !build {
+		return cty.NilVal
 	}
 	if len(group.Instances) == 0 && group.UnknownCount {
 		v := cty.UnknownVal(f.ty)
@@ -834,8 +858,8 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 }
 
 // convertValue is convert.Convert for the large types of nested blocks. That
-// unifies the types of all elements at every level, although each element
-// already has the element type.
+// compares, copies and unifies whole types at every level, although most
+// elements already have the element type.
 func convertValue(v cty.Value, t cty.Type) (cty.Value, error) {
 	if out, ok := convertElements(v, t); ok {
 		return out, nil
@@ -843,20 +867,34 @@ func convertValue(v cty.Value, t cty.Type) (cty.Value, error) {
 	return convert.Convert(v, t)
 }
 
+// convertElements only succeeds with a value of exactly the type t.
 func convertElements(v cty.Value, t cty.Type) (cty.Value, bool) {
-	if v == cty.NilVal || v.IsMarked() || !v.IsKnown() || v.IsNull() {
+	if v == cty.NilVal || v.IsMarked() {
 		return v, false
 	}
 	from := v.Type()
+	if !v.IsKnown() || v.IsNull() {
+		switch {
+		case sameType(from, t):
+			return v, true
+		case from != cty.DynamicPseudoType || t.IsObjectType() && len(t.OptionalAttributes()) > 0:
+			return v, false
+		case v.IsKnown():
+			return cty.NullVal(t), true
+		case v.Range().DefinitelyNotNull():
+			return cty.UnknownVal(t).RefineNotNull(), true
+		}
+		return cty.UnknownVal(t), true
+	}
 	element := func(v cty.Value, t cty.Type) (cty.Value, bool) {
 		if out, ok := convertElements(v, t); ok {
 			return out, true
 		}
 		out, err := convert.Convert(v, t)
-		return out, err == nil && out.Type().Equals(t)
+		return out, err == nil && sameType(out.Type(), t)
 	}
 	switch {
-	case from.IsTupleType() && (t.IsListType() || t.IsSetType()) && from.Length() > 0 && !t.HasDynamicTypes():
+	case from.IsTupleType() && (t.IsListType() || t.IsSetType()) && from.Length() > 0:
 		items := v.AsValueSlice()
 		for i, item := range items {
 			var ok bool
@@ -873,6 +911,9 @@ func convertElements(v cty.Value, t cty.Type) (cty.Value, bool) {
 		if len(t.OptionalAttributes()) > 0 || len(want) != len(from.AttributeTypes()) {
 			return v, false
 		}
+		if sameType(from, t) {
+			return v, true
+		}
 		attrs := v.AsValueMap()
 		for name, t := range want {
 			item, ok := attrs[name]
@@ -885,7 +926,25 @@ func convertElements(v cty.Value, t cty.Type) (cty.Value, bool) {
 		}
 		return cty.ObjectVal(attrs), true
 	}
-	return v, from.Equals(t)
+	return v, sameType(from, t)
+}
+
+// sameType is Equals, but fast for the usual case that both types come from one
+// schema. Their attributes are then the same map, not only equal ones.
+func sameType(a, b cty.Type) bool {
+	switch {
+	case a.IsObjectType() && b.IsObjectType():
+		x, y := a.AttributeTypes(), b.AttributeTypes()
+		if len(x) != len(y) || len(a.OptionalAttributes()) != len(b.OptionalAttributes()) {
+			return false
+		}
+		if len(x) > 0 && len(a.OptionalAttributes()) == 0 && reflect.ValueOf(x).Pointer() == reflect.ValueOf(y).Pointer() {
+			return true
+		}
+	case a.IsListType() && b.IsListType(), a.IsSetType() && b.IsSetType(), a.IsMapType() && b.IsMapType():
+		return sameType(a.ElementType(), b.ElementType())
+	}
+	return a.Equals(b)
 }
 
 func (f field) empty() cty.Value {
@@ -989,7 +1048,7 @@ func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {
 		}
 		v = v.WithMarks(marks)
 	}
-	result, err := convert.Convert(v, f.ty)
+	result, err := convertValue(v, f.ty)
 	if err != nil {
 		return mismatch(path, f.ty, original, ds)
 	}
