@@ -230,6 +230,121 @@ func (s *reader) blockCount(sc scope, validators []ast.Expr) []Limit {
 	return []Limit{c}
 }
 
+// frameworkGroup reads a validator that relates arguments of one level, such as
+// stringvalidator.ConflictsWith(path.MatchRoot("name")).
+func (s *reader) frameworkGroup(f *goFile, e ast.Expr) (kind string, names []string) {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || call.Ellipsis != token.NoPos || len(call.Args) == 0 {
+		return "", nil
+	}
+	_, name, _ := strings.Cut(helperName(scope{file: f}, call.Fun), ".")
+	kind = map[string]string{"ConflictsWith": "ConflictsWith", "Conflicting": "ConflictsWith", "ExactlyOneOf": "ExactlyOneOf", "AtLeastOneOf": "AtLeastOneOf", "AlsoRequires": "RequiredWith"}[name]
+	if kind == "" {
+		return "", nil
+	}
+	for _, a := range call.Args {
+		name := s.rootName(f, a)
+		if name == "" {
+			return "", nil
+		}
+		names = append(names, name)
+	}
+	return kind, names
+}
+
+// rootName reads path.MatchRoot("name") and, for a top-level argument, the
+// equivalent path.MatchRelative().AtParent().AtName("name").
+func (s *reader) rootName(f *goFile, e ast.Expr) string {
+	var steps []string
+	var arg ast.Expr
+	for {
+		call, ok := e.(*ast.CallExpr)
+		if !ok {
+			break
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return ""
+		}
+		steps = append(steps, sel.Sel.Name)
+		if len(steps) == 1 && len(call.Args) == 1 {
+			arg = call.Args[0]
+		} else if len(call.Args) != 0 {
+			return ""
+		}
+		e = sel.X
+	}
+	alias, ok := e.(*ast.Ident)
+	if !ok || arg == nil || f.locals[alias.Name] || f.imports[alias.Name] != frameworkPackages+"/path" {
+		return ""
+	}
+	if text := strings.Join(steps, " "); text != "MatchRoot" && text != "AtName AtParent MatchRelative" {
+		return ""
+	}
+	return s.name(f, arg)
+}
+
+// configGroups reads the ConfigValidators method of a file, where the framework
+// relates arguments of the whole resource. Several methods are ambiguous. The
+// framework ignores a method of a data source that returns validators for
+// resources, and the reverse.
+func (s *reader) configGroups(f *goFile, data bool) (out []argumentGroup) {
+	kind := "resource"
+	if data {
+		kind = "datasource"
+	}
+	found := false
+	for _, d := range f.syntax.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || fn.Name.Name != "ConfigValidators" {
+			continue
+		}
+		if found || fn.Body == nil || len(fn.Body.List) != 1 {
+			return nil
+		}
+		found = true
+		if !returnsListOf(f, fn, frameworkPackages+"/"+kind) {
+			return nil
+		}
+		ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return nil
+		}
+		list, ok := ret.Results[0].(*ast.CompositeLit)
+		if !ok {
+			return nil
+		}
+		for _, e := range list.Elts {
+			if kind, names := s.frameworkGroup(f, e); len(names) > 1 {
+				out = append(out, argumentGroup{kind, names})
+			}
+		}
+	}
+	return out
+}
+
+// returnsListOf reports whether the only result is a list of a type from a package.
+func returnsListOf(f *goFile, fn *ast.FuncDecl, target string) bool {
+	if fn.Type.Results == nil || len(fn.Type.Results.List) != 1 {
+		return false
+	}
+	list, ok := fn.Type.Results.List[0].Type.(*ast.ArrayType)
+	if !ok {
+		return false
+	}
+	sel, ok := list.Elt.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	alias, ok := sel.X.(*ast.Ident)
+	return ok && f.imports[alias.Name] == target
+}
+
+type argumentGroup struct {
+	kind  string
+	names []string
+}
+
 // limits reads a ValidateFunc made of the validators of the plugin SDK. Of a
 // conjunction it keeps the parts that it understands.
 func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {

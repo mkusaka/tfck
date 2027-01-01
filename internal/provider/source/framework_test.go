@@ -154,3 +154,40 @@ func TestFrameworkBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameworkGroups(t *testing.T) {
+	const imports = "import (\"" + frameworkPackages + "/path\"; \"" + frameworkPackages + "/resource\"; \"" + frameworkPackages + "/datasource\"; \"" + frameworkHelpers + "stringvalidator\"; \"" + frameworkHelpers + "resourcevalidator\")\n"
+	group := func(kind string, fields ...string) Limit { return Limit{Kind: kind, Fields: fields} }
+	for _, tc := range []struct {
+		name, validators, method string
+		want                     map[string][]Limit
+	}{
+		{"conflict", `stringvalidator.ConflictsWith(path.MatchRoot("b"))`, "", map[string][]Limit{"a": {group("conflicts_with", "b")}}},
+		{"sibling", `stringvalidator.ConflictsWith(path.MatchRelative().AtParent().AtName("b"))`, "", map[string][]Limit{"a": {group("conflicts_with", "b")}}},
+		{"one of three", `stringvalidator.ExactlyOneOf(path.MatchRoot("c"), path.MatchRoot("b"))`, "", map[string][]Limit{"a": {group("exactly_one_of", "b", "c")}}},
+		{"needs another", `stringvalidator.AlsoRequires(path.MatchRoot("b"))`, "", map[string][]Limit{"b": {group("required_with", "a")}}},
+		{"inside a list", `stringvalidator.ConflictsWith(path.MatchRoot("b").AtListIndex(0))`, "", nil},
+		{"below itself", `stringvalidator.ConflictsWith(path.MatchRelative().AtName("b"))`, "", nil},
+		{"one path unclear", `stringvalidator.ExactlyOneOf(path.MatchRoot("b"), other)`, "", nil},
+		{"whole resource", "", `(context.Context) []resource.ConfigValidator { return []resource.ConfigValidator{resourcevalidator.ExactlyOneOf(path.MatchRoot("a"), path.MatchRoot("b"))} }`, map[string][]Limit{"a": {group("exactly_one_of", "b")}}},
+		{"at most one", "", `(context.Context) []resource.ConfigValidator { return []resource.ConfigValidator{resourcevalidator.Conflicting(path.MatchRoot("a"), path.MatchRoot("b"), path.MatchRoot("c"))} }`, map[string][]Limit{"a": {group("conflicts_with", "b", "c")}, "b": {group("conflicts_with", "c")}}},
+		{"another type", "", `(context.Context) []resource.ConfigValidator { return []resource.ConfigValidator{resourcevalidator.ExactlyOneOf(path.MatchRoot("a"), path.MatchRoot("z"))} }`, nil},
+		// The framework never calls this, as in aws_batch_job_definition.
+		{"wrong kind", "", `(context.Context) []datasource.ConfigValidator { return []datasource.ConfigValidator{resourcevalidator.ExactlyOneOf(path.MatchRoot("a"), path.MatchRoot("b"))} }`, nil},
+		{"built in steps", "", `(context.Context) []resource.ConfigValidator { v := x(); return v }`, nil},
+	} {
+		method := ""
+		if tc.method != "" {
+			method = "func (thing) ConfigValidators" + tc.method + "\n"
+		}
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+			"go.mod": "module example.com/provider\n",
+			"s/thing.go": "package s\n" + imports + "var _ = \"x_thing\"\n" + method + `func now() { _ = schema.Schema{Attributes: map[string]schema.Attribute{
+"a": schema.StringAttribute{Optional: true, Validators: []validator.String{` + tc.validators + `}},
+"b": schema.StringAttribute{Optional: true}, "c": schema.StringAttribute{Optional: true}}} }`,
+		}), map[string][]string{"x_thing": {"a", "b", "c"}}, nil)
+		if err != nil || !reflect.DeepEqual(got["x_thing"].Limits, tc.want) {
+			t.Errorf("%s: got %+v, want %+v (%v)", tc.name, got["x_thing"].Limits, tc.want, err)
+		}
+	}
+}

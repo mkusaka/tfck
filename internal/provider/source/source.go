@@ -556,6 +556,9 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 		case "Validators":
 			if list, ok := kv.Value.(*ast.CompositeLit); ok {
 				for _, v := range list.Elts {
+					if kind, peers := s.frameworkGroup(f, v); kind != "" {
+						groups[kind] = append(groups[kind], peers...)
+					}
 					limits = append(limits, s.limits(scope{file: f}, v, 0)...)
 				}
 				count = s.blockCount(scope{file: f}, list.Elts)
@@ -696,6 +699,25 @@ func (s *reader) facts(typ string, names []string) Facts {
 				inner.value = unknownDefault // Most have none, and that alone is of no use.
 			}
 			out.add(name+"."+path, inner)
+		}
+	}
+	var related []argumentGroup
+	for i, r := range slices.DeleteFunc(all, func(r ranked) bool { return r.score < best-0.05 }) {
+		if got := s.configGroups(r.schema.file, data); i == 0 {
+			related = got
+		} else if !reflect.DeepEqual(got, related) {
+			related = nil
+			break
+		}
+	}
+	for _, g := range related {
+		if slices.ContainsFunc(g.names, func(name string) bool { return !arguments[name] }) {
+			continue // The file may have another resource.
+		}
+		for i, name := range g.names {
+			if i == 0 || g.kind == "ConflictsWith" {
+				out.addLimits(name, argument{groups: map[string][]string{g.kind: g.names}})
+			}
 		}
 	}
 	// Some types take the schema of another and change it in a loop.
