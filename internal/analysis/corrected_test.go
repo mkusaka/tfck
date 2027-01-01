@@ -51,6 +51,28 @@ func TestChoicesThatDifferInCase(t *testing.T) {
 	}
 }
 
+func TestProjectedFieldOfNestedValue(t *testing.T) {
+	m := rest2Module(t, Options{})
+	for expr, want := range map[string]string{
+		"{for k, v in var.m : k => v.outer}":                        "outer.leaf",
+		"{for k, v in var.m : k => { leaf = v.a, leaf = v.b }}":     "b",
+		"{for k, v in {for k, v in var.m : k => v.in} : k => v.at}": "in.at.leaf",
+	} {
+		m.current = &decl{block: &hcl.Block{Body: rest2Body(t, "each.tf", "for_each = "+expr)}}
+		if name, field, _ := m.projection(valuesExpr(t, "each.value.leaf"), false); name != "m" || field != want {
+			t.Errorf("%s: got %q %q, want %q", expr, name, field, want)
+		}
+	}
+}
+
+func TestAliasFromLiteral(t *testing.T) {
+	for alias, want := range map[string]string{"true": "ex.true", "\"a\"": "ex.a", "[]": "", "null": ""} {
+		if got := configurationRef(&hcl.Block{Labels: []string{"ex"}, Body: rest2Body(t, "main.tf", "alias = "+alias)}); got != want {
+			t.Errorf("%s: got %q, want %q", alias, got, want)
+		}
+	}
+}
+
 func TestIteratorNamedResource(t *testing.T) {
 	const a = "resource \"terraform_data\" \"a\" {}\n"
 	for value, want := range map[string]int{

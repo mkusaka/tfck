@@ -29,7 +29,7 @@ func visitProviderCalls(e hcl.Expression, visit func(*hclsyntax.FunctionCallExpr
 			}
 			return
 		}
-		if source, r, ok := jsonExpression(e); ok && strings.Contains(source, "provider::") {
+		if source, r, ok := jsonExpression(e); ok && strings.Contains(source, "provider") && strings.Contains(source, "::") {
 			x, _ = hclsyntax.ParseTemplate([]byte(source), r.Filename, r.Start)
 		}
 	}

@@ -167,6 +167,14 @@ func TestNumbersThatLoseDigits(t *testing.T) {
   type    = string
   default = 1.10
 }`: "1.10",
+		`variable "offset" {
+  type    = string
+  default = -1.10
+}`: "-1.10",
+		`variable "negative" {
+  type    = string
+  default = -1.1
+}`: "",
 		`variable "version" {
   type    = string
   default = 1.12

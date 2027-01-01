@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -38,17 +39,18 @@ func (m *module) projection(e hcl.Expression, allowFilter bool) (string, string,
 			return "", "", nil
 		}
 		v := f.ValExpr
+		rest := "." + field // Below the value of the loop.
 		if obj, ok := v.(*hclsyntax.ObjectConsExpr); ok {
-			for _, it := range obj.Items {
+			for _, it := range slices.Backward(obj.Items) { // The last of equal keys wins.
 				key, ds := it.KeyExpr.Value(nil)
 				if !ds.HasErrors() && key.RawEquals(cty.StringVal(field)) {
-					v = it.ValueExpr
+					v, rest = it.ValueExpr, ""
 					break
 				}
 			}
 		}
 		if p := attrPath(v); strings.HasPrefix(p, f.ValVar+".") {
-			field = strings.TrimPrefix(p, f.ValVar+".")
+			field = strings.TrimPrefix(p, f.ValVar+".") + rest
 		} else if p != f.ValVar {
 			return "", "", nil
 		}

@@ -21,6 +21,7 @@ func TestSatisfiableVersions(t *testing.T) {
 		{true, []string{"6.0.0-beta1", ">= 6.0"}},
 		{false, []string{"~> 5.0", ">= 6.0"}},
 		{false, []string{"5.1.2", "5.1.3"}},
+		{false, []string{"> 0.0.9223372036854775807", "< 0.0.0"}},
 		{false, []string{"> 5.0.0", "< 5.0.1"}},
 		{false, []string{">= 5.0, < 5.0.2, != 5.0.0", "!= 5.0.1"}},
 		{false, []string{"~> 4.67", ">= 5.0", ">= 1.0"}},
