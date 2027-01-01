@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,5 +112,43 @@ output "b" { value = var.m }
 ::error file=envs/a%2Cb/main.tf,line=4,endLine=4,col=22,endColumn=27,title=TFCK_REFERENCE::Undeclared reference var.m.`
 	if exit != 1 || !strings.HasPrefix(out.String(), want) || !strings.HasSuffix(out.String(), "\n1 errors, 1 deferred, 0 suppressed\n") {
 		t.Fatalf("exit %d\n%s%s", exit, out.String(), stderr.String())
+	}
+}
+
+func TestAffectedBoundaries(t *testing.T) {
+	// The repository itself may be a hidden directory.
+	repo := filepath.Join(t.TempDir(), ".repo")
+	call := func(source string) string { return "module \"m\" { source = " + source + " }\n" }
+	fixFixture(t, repo, map[string]string{
+		"a/main.tf":                "locals {}\n",
+		"a/b/main.tf":              "locals {}\n",
+		"a/b/script.sh":            "",
+		"root/main.tf":             call(`"../a/b"`) + call("var.source") + call("null") + call("1") + call(`"hashicorp/x/aws"`) + "module \"n\" {}\n",
+		"node_modules/pkg/main.tf": "locals {}\n",
+		".cache/c/main.tf":         "locals {}\n",
+		"other/d.tf/keep.txt":      "",
+		"other/main.tf":            "locals {}\n",
+	})
+	dirs, err := configDirs(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for dir := range dirs {
+		name, _ := filepath.Rel(repo, dir)
+		found = append(found, filepath.ToSlash(name))
+	}
+	slices.Sort(found)
+	if want := []string{"a", "a/b", "other", "root"}; !slices.Equal(found, want) {
+		t.Fatal(found)
+	}
+	// A file belongs to the closest directory with configuration only.
+	dirty := map[string]bool{}
+	markDirty(dirs, dirty, repo, filepath.Join(repo, "a", "b", "script.sh"))
+	affected := affectedDirs(dirs, dirty)
+	for name, want := range map[string]bool{"a": false, "a/b": true, "root": true, "other": false} {
+		if got := affected[filepath.Join(repo, filepath.FromSlash(name))]; got != want {
+			t.Error(name, got)
+		}
 	}
 }

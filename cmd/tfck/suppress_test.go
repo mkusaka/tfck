@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -217,5 +218,57 @@ func TestInlineSuppressionInputAndSyntax(t *testing.T) {
 		if d.File == "other.tfvars" {
 			t.Fatal(d)
 		}
+	}
+}
+
+func TestWaivers(t *testing.T) {
+	dir := t.TempDir()
+	id := strings.Repeat("a", 24)
+	for text, ok := range map[string]bool{
+		`{}`: true, `{"` + id + `":"reviewed"}`: true,
+		`{"` + id + `":" "}`: false, `{"short":"reviewed"}`: false, `[]`: false, `{`: false,
+	} {
+		path := filepath.Join(dir, "w.json")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readWaivers(path); (err == nil) != ok {
+			t.Error(text, err)
+		}
+	}
+	if _, err := readWaivers(filepath.Join(dir, "none")); err == nil {
+		t.Error("accepted a missing file")
+	}
+	where := &area{top: dir}
+	if findingID(where, dir, id) != id {
+		t.Error("the id of the top changed")
+	}
+	a, b := findingID(where, filepath.Join(dir, "a"), id), findingID(where, filepath.Join(dir, "b"), id)
+	if a == b || a == id || len(a) != 24 {
+		t.Error("ids of roots:", a, b)
+	}
+}
+
+func TestDeferredCannotBeWaived(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{"main.tf": "resource \"sample\" \"x\" {}\n", "w.json": "{}"})
+	t.Chdir(root)
+	args := "--format json --require-complete --suppress w.json"
+	code, out, stderr := runAt(t, args)
+	var report analysis.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 3 || report.Deferred == 0 {
+		t.Fatal(code, out, stderr)
+	}
+	reasons := map[string]string{}
+	for _, d := range report.Diagnostics {
+		reasons[d.ID] = "reviewed"
+	}
+	data, err := json.Marshal(reasons)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixFixture(t, root, map[string]string{"w.json": string(data)})
+	if code, after, stderr := runAt(t, args); code != 3 || after != out {
+		t.Fatal(code, after, stderr)
 	}
 }
