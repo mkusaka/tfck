@@ -34,6 +34,19 @@ func TestDocs(t *testing.T) {
 	runDocs(t, 0, "--help")
 	var sections []struct{ ID string }
 	list, _ := runDocs(t, 0, "--json")
+	// The JSON is indented, and keeps <, > and & readable.
+	if !strings.HasPrefix(list, "[\n  {\n") || strings.Contains(list, `\u003c`) {
+		t.Fatalf("%.80q", list)
+	}
+	if all, _ := runDocs(t, 0, "--all"); !strings.Contains(all, "## Cases\n") {
+		t.Fatalf("%.80q", all)
+	}
+	if _, message := runDocs(t, 2, "search"); message != docsUsage+"\n" {
+		t.Fatal(message)
+	}
+	if _, message := runDocs(t, 2, "zzzzqqqq"); strings.Contains(message, "Nearest") {
+		t.Fatal(message)
+	}
 	if json.Unmarshal([]byte(list), &sections) != nil || len(sections) < 30 {
 		t.Fatal(list)
 	}

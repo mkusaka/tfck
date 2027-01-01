@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"os"
 	"os/exec"
@@ -87,5 +88,81 @@ func TestDiagnoseBase(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := runIn([]string{t.TempDir(), "--base", "main"}, &out, &errOut); code != 2 {
 		t.Fatal("a base outside a repository was accepted")
+	}
+}
+
+func TestBaseArchiveKeepsOnlyConfiguration(t *testing.T) {
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	keep := []string{"main.tf", "a/x.tf.json", "a/v.tfvars", "v.tfvars.json", "a/.terraform.lock.hcl"}
+	drop := []string{"README.md", "a/.hidden.tf", "a/secret.env", "../out.tf", "/abs.tf", "a/../../up.tf"}
+	add := func(name string, kind byte) {
+		h := &tar.Header{Name: name, Typeflag: kind, Mode: 0o600, Linkname: "target"}
+		if kind == tar.TypeReg {
+			h.Size, h.Linkname = 1, ""
+		}
+		if err := w.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if kind == tar.TypeReg {
+			w.Write([]byte("x"))
+		}
+	}
+	for _, name := range append(keep, drop...) {
+		add(name, tar.TypeReg)
+	}
+	add("link.tf", tar.TypeSymlink)
+	add("dir.tf", tar.TypeDir)
+	w.Close()
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "base")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractConfiguration(bytes.NewReader(archive.Bytes()), dir); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	err := filepath.WalkDir(parent, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			name, _ := filepath.Rel(dir, path)
+			got = append(got, filepath.ToSlash(name))
+		}
+		return err
+	})
+	slices.Sort(got)
+	slices.Sort(keep)
+	if err != nil || !slices.Equal(got, keep) {
+		t.Fatal(got, err)
+	}
+	if err := extractConfiguration(strings.NewReader(strings.Repeat("x", 1024)), dir); err == nil {
+		t.Fatal("accepted a broken archive")
+	}
+}
+
+func TestBaseRootCleanup(t *testing.T) {
+	repo, temp := t.TempDir(), t.TempDir()
+	fixFixture(t, repo, map[string]string{"m/main.tf": "locals {}\n"})
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"commit", "-q", "-m", "base"}} {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	t.Setenv("TMPDIR", temp)
+	// The revision is read from the repository of root, not of the current directory.
+	dir, cleanup, err := baseRoot(t.Context(), filepath.Join(repo, "m"), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "main.tf")); err != nil || !strings.HasPrefix(dir, temp) {
+		t.Error(dir, err)
+	}
+	cleanup()
+	_, cleanup, err = baseRoot(t.Context(), repo, "no-such-revision")
+	cleanup()
+	if entries, readErr := os.ReadDir(temp); err == nil || readErr != nil || len(entries) != 0 {
+		t.Fatal("left behind:", entries, err, readErr)
 	}
 }
