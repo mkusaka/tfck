@@ -225,7 +225,8 @@ func (m *module) lookupAddress(a stateAddress, config, whole bool) (owner *modul
 	if key == cty.DynamicVal || shape == cty.NilVal || !shape.IsKnown() {
 		if key != cty.NilVal && key.Type() == cty.Number && shape.Type().IsListType() {
 			idx, _ := key.AsBigFloat().Int64()
-			lower, upper := shape.Range().LengthLowerBound(), shape.Range().LengthUpperBound()
+			instances, _ := shape.Unmark()
+			lower, upper := instances.Range().LengthLowerBound(), instances.Range().LengthUpperBound()
 			if idx >= int64(upper) {
 				return nil, nil, false
 			}

@@ -76,6 +76,33 @@ output "r" { value = can((var.o)[("naem")]) }`, 1},
 	}
 }
 
+func TestMoveFromSensitiveCount(t *testing.T) {
+	r := check(t, snapshot(t, "variable \"n\" {\ntype = number\nsensitive = true\n}\nresource \"terraform_data\" \"b\" {\ncount = nonsensitive(var.n)\ninput = var.n\n}\nmoved {\nfrom = terraform_data.b[0]\nto = terraform_data.c\n}\nresource \"terraform_data\" \"c\" {}"))
+	for _, d := range r.Diagnostics {
+		if d.Code == "TFCK_EVAL" {
+			t.Error(d)
+		}
+	}
+}
+
+// An editor has both the root and the module that a test runs instead.
+func TestOtherModuleWithUnsavedRoot(t *testing.T) {
+	files := map[string]string{
+		"main.tf":       "output \"o\" { value = 1 }\n",
+		"other/main.tf": "output \"o\" { value = 2 }\n",
+		"a.tftest.hcl":  "run \"a\" {\nmodule {\nsource = \"./other\"\n}\nassert {\ncondition = output.o == 1\nerror_message = \"m\"\n}\n}\n",
+	}
+	opt := Options{Root: languageTree(t, files), Cases: true}
+	want := check(t, opt)
+	opt.Files = map[string][]byte{}
+	for name, text := range files {
+		opt.Files[name] = []byte(text)
+	}
+	if got := check(t, opt); len(want.Diagnostics) != 1 || len(got.Diagnostics) != 1 {
+		t.Errorf("got %v, and %v without an editor, want the failed assertion", got.Diagnostics, want.Diagnostics)
+	}
+}
+
 func TestCheckNeedsAnAnswer(t *testing.T) {
 	for value, want := range map[string]string{"local.f": "warning", "local.n": "error", "local.l": "error", "local.t": ""} {
 		r := check(t, snapshot(t, "locals {\nn = null\nl = [1]\nf = false\nt = \"true\"\n}\ncheck \"a\" {\nassert {\ncondition = "+value+"\nerror_message = \"m\"\n}\n}"))
