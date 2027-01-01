@@ -130,5 +130,8 @@ func prepare(args []string, out, errOut io.Writer, download bool) int {
 	if len(warnings) > 0 {
 		return 2
 	}
+	if download && !source {
+		fmt.Fprintln(errOut, "Add --provider-source once to check values against the limits in the source of the providers. It downloads tens of megabytes for each.")
+	}
 	return 0
 }

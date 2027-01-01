@@ -17,9 +17,8 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
 - Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
 - Accept the long form `resource.TYPE.NAME`, and evaluate `lookup` on objects as Terraform does: a default can have any type, and only the selected value passes on its sensitive mark.
-- Diagnose large modules three to five times faster by sharing syntax between cases and skipping declarations that a case cannot affect.
 - Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
-- Compare with a base revision (`diagnose --base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.
+- Compare with a base revision (`--base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.
 - Check roots against each other: shared state and missing remote state outputs. Warn about lockfiles for a single platform.
 - Show cases in the editor and complete the arguments of resources, nested blocks and module calls. Rewrite `var.names == []` to a length test with `--fix --unsafe`.
 - Report invalid module source addresses, unknown backends, experiments, duplicate provider blocks, and references to `each`, `count`, `self`, `path` or `terraform` that `try` would hide. List unused declarations when `TFCK_UNUSED` is enabled.
@@ -45,7 +44,7 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Check a module together with the roots that call it.
 - Find failures that an unknown input hides from `terraform validate`: `format` with too few values, invalid patterns in `replace`, validations that are no bool, optional attributes used where null fails, and settings that only some environments have.
 - Check instance keys, attributes and function calls in branches that Terraform does not evaluate, references of destroy-time provisioners, `self`, missing module directories, and variable files with syntax errors or misspelled names.
-- Diagnose configurations with large nested blocks, such as web ACLs, three to six times faster, and cache the schemas of providers with very large blocks.
+- Analyze repositories with hundreds of root modules in seconds: roots and cases share files, syntax and decoded schemas.
 - Print each finding and each reason for a deferred check once. Show conversions and defaults that work as written only with `--level info`.
 - Check the arguments of `cloud` blocks, and references and calls in nested blocks of providers without a schema.
 - Check modules without a lockfile against the newest cached provider version that their constraints permit.

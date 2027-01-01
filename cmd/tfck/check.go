@@ -371,7 +371,6 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	}
 	merged := analysis.Report{Version: "1.0", Diagnostics: []analysis.Diagnostic{}}
 	seen, hidden := map[string]bool{}, map[string]bool{}
-	origin := map[string]int{} // The root of each finding.
 	for i, report := range reports {
 		root := roots[i]
 		relevant := func(d analysis.Diagnostic) bool {
@@ -399,7 +398,6 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				key := fmt.Sprint(d.Range, d.Code, d.Severity, d.Message)
 				found[key] = true
 				if !seen[key] {
-					origin[d.ID] = i
 					to = append(to, d)
 				}
 			}
@@ -433,7 +431,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		return !showFinding(d.Severity, level)
 	})
 	if r.format == "json" {
-		if err := r.addRepairs(ctx, where, roots, merged.Diagnostics, origin); err != nil {
+		if err := r.addRepairs(ctx, where, merged.Diagnostics); err != nil {
 			return fail(err)
 		}
 	}
@@ -447,41 +445,57 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 }
 
 // addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
-// each finding.
-func (r *request) addRepairs(ctx context.Context, where *area, roots []string, ds []analysis.Diagnostic, origin map[string]int) error {
-	wanted := map[int]map[string]*analysis.Diagnostic{}
+// each finding. Like --fix it looks at the module that contains the finding, not
+// at the root that led there.
+func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic) error {
+	type place struct {
+		path, code   string
+		line, column int
+	}
+	wanted := map[string]map[place]*analysis.Diagnostic{}
 	for i := range ds {
-		if d := &ds[i]; fix.Repairable(*d, true) {
-			root := origin[d.ID]
-			if wanted[root] == nil {
-				wanted[root] = map[string]*analysis.Diagnostic{}
+		d := &ds[i]
+		path := d.Range.File
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(where.cwd, filepath.FromSlash(path))
+		}
+		if dir := filepath.Dir(path); fix.Repairable(*d, true) && where.dirs[dir] != nil {
+			if wanted[dir] == nil {
+				wanted[dir] = map[place]*analysis.Diagnostic{}
 			}
-			wanted[root][d.ID] = d
+			wanted[dir][place{path, d.Code, d.Range.Line, d.Range.Column}] = d
 		}
 	}
-	for i, found := range wanted {
-		root := roots[i]
-		opt, release, err := r.options(ctx, root, r.errOut)
+	for dir, found := range wanted {
+		opt, release, err := r.options(ctx, dir, r.errOut)
 		if err != nil {
 			return err
 		}
+		byID := map[string]*analysis.Diagnostic{}
 		limit := fix.Limit{Once: true, Keep: func(d analysis.Diagnostic) bool {
-			return !strings.HasPrefix(d.Range.File, "../") && found[findingID(where, root, d.ID)] != nil
+			same := found[place{filepath.Join(dir, filepath.FromSlash(d.Range.File)), d.Code, d.Range.Line, d.Range.Column}]
+			if same != nil {
+				byID[d.ID] = same
+			}
+			return same != nil
 		}}
 		plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
 		release()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			return errors.New("Fix analysis unavailable. Check input files.")
+			continue // A variable file of the root, for example. The finding stands without a repair.
 		}
 		for _, e := range plan.Edits {
-			d := found[findingID(where, root, e.ID)]
+			d := byID[e.ID]
 			if d == nil {
 				continue
 			}
 			if d.Repair == nil {
 				d.Repair = &analysis.Repair{Safety: e.Safety}
 			}
-			at := analysis.Location{File: where.display(filepath.Join(root, filepath.FromSlash(e.File))), Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
+			at := analysis.Location{File: d.Range.File, Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
 			d.Repair.Edits = append(d.Repair.Edits, analysis.Edit{Range: at, Replacement: e.Replacement})
 		}
 	}

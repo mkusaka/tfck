@@ -160,17 +160,11 @@ func newArea(args []string, position string) (*area, error) {
 		}
 		include(filepath.Dir(path))
 	}
-	a.top = common
-	if (place{path: cwd, isDir: true}).covers(common) {
-		a.top = cwd
-	}
-	for dir := a.top; ; dir = filepath.Dir(dir) {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			a.top = dir
-			break
-		}
-		if dir == filepath.Dir(dir) {
-			break
+	a.top = repositoryAbove(common)
+	if a.top == "" {
+		a.top = common
+		if (place{path: cwd, isDir: true}).covers(common) {
+			a.top = cwd
 		}
 	}
 	if a.dirs, err = configDirs(a.top, a.disk); err != nil {
@@ -266,11 +260,26 @@ func (a *area) roots(modules []string) (out []string) {
 }
 
 // display names an absolute path relative to the current directory.
+// display prefers a name that is relative to the current directory. From a
+// place far away, the absolute one is shorter and can be copied.
 func (a *area) display(path string) string {
-	if rel, err := filepath.Rel(a.cwd, path); err == nil {
+	if rel, err := filepath.Rel(a.cwd, path); err == nil && (len(rel) <= len(path) || !strings.HasPrefix(rel, "..")) {
 		path = rel
 	}
 	return filepath.ToSlash(path)
+}
+
+// repositoryAbove finds the repository that contains a directory.
+func repositoryAbove(dir string) string {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // commandFor explains a word that was meant as a command.

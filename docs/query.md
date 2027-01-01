@@ -21,13 +21,13 @@ tfck modules/app --move modules/service
 
 A place is a directory with everything below it, a file, or a pattern with `*`, `**`, `?`, `[...]` and `{a,b}`. Quote patterns, so that tfck and not the shell expands them. The default is the current directory. Hidden directories and `node_modules` are left out unless named. A place without configuration is an error.
 
-Places limit where code is searched, and which findings are shown. tfck still reads the whole Git repository, or without one the current directory, to find callers and references. It analyzes each named directory as a root module, and all root modules that call a module in the places: those directories that no other directory calls.
+Places limit where code is searched, and which findings are shown. tfck still reads the whole Git repository that contains the places, or without one the current directory, to find callers and references. It analyzes each named directory as a root module, and all root modules that call a module in the places: those directories that no other directory calls.
 
 A position `FILE:LINE:COLUMN`, as in the output of tfck, stands for the declaration of the name there, also in a called module, or for the block around it. Without a column the first text of the line counts.
 
 ## Output
 
-Each line starts with `file:line:column` and a level. Lines and columns start at 1, columns count characters, and paths are relative to the current directory.
+Each line starts with `file:line:column` and a level. Lines and columns start at 1, columns count characters, and paths are relative to the current directory, or absolute if that is shorter.
 
 | Level | Shows |
 | --- | --- |

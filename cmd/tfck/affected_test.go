@@ -111,7 +111,8 @@ output "b" { value = var.m }
 	var out, stderr bytes.Buffer
 	exit := run([]string{root, "--format", "github"}, &out, &stderr)
 	want := `::warning file=envs/a%2Cb/main.tf,line=2,endLine=2,col=22,endColumn=35,title=TFCK_COMPARE::The operands have different types, so this comparison is always false%0Aexpected: number%0Aactual: string
-::error file=envs/a%2Cb/main.tf,line=4,endLine=4,col=22,endColumn=27,title=TFCK_REFERENCE::Undeclared reference var.m.`
+::error file=envs/a%2Cb/main.tf,line=4,endLine=4,col=22,endColumn=27,title=TFCK_REFERENCE::Undeclared reference var.m%0Asuggestion: n
+`
 	if exit != 1 || !strings.HasPrefix(out.String(), want) || !strings.HasSuffix(out.String(), "\n1 errors, 1 deferred, 0 suppressed\n") {
 		t.Fatalf("exit %d\n%s%s", exit, out.String(), stderr.String())
 	}

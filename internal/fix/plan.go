@@ -183,7 +183,7 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 	for _, d := range report.Diagnostics {
 		file := d.Range.File
 		tail := configTail(file)
-		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && (safeName(d) || unsafe && unsafeCode(d.Code)) && !skip(d) {
+		if (file == tail || notes != nil) && configPath(tail) && strings.HasSuffix(file, ".tf") && !inputs[file] && Repairable(d, unsafe) && !skip(d) {
 			byFile[file] = append(byFile[file], d)
 		}
 	}
@@ -209,7 +209,7 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 				continue
 			}
 			f := finding{diagnostic: d, site: s}
-			if safeName(d) {
+			if safeName(d) || assumedName(d) {
 				safe = append(safe, f)
 				names = append(names, NameRequest{s, d.Code, d.Suggestion})
 			} else {
@@ -253,7 +253,17 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 // Repairable reports whether a repair of a finding may exist. Only Plan can
 // tell whether it holds.
 func Repairable(d analysis.Diagnostic, unsafe bool) bool {
-	return safeName(d) || unsafe && unsafeCode(d.Code)
+	return safeName(d) || unsafe && (unsafeCode(d.Code) || assumedName(d))
+}
+
+// assumedName accepts what would be a safe repair if a lockfile selected the
+// version of the provider that it rests on.
+func assumedName(d analysis.Diagnostic) bool {
+	if d.Severity != "warning" {
+		return false
+	}
+	d.Severity = "error"
+	return safeName(d)
 }
 
 func safeName(d analysis.Diagnostic) bool {
