@@ -56,6 +56,7 @@ type Limit struct {
 	Values     []string `json:"values,omitempty"`
 	IgnoreCase bool     `json:"ignore_case,omitempty"`
 	Optional   bool     `json:"optional,omitempty"` // A block count of zero is allowed even with a positive minimum.
+	Each       bool     `json:"each,omitempty"`     // It applies to the elements of a list, set or map.
 }
 
 type goPackage struct {
@@ -633,7 +634,8 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	var limits []Limit
 	groups := map[string][]string{}
 	scalar, converted := false, false
-	var count []Limit
+	var count, each, elem []Limit
+	ordered := false // A list or set of the SDK, which ignores validators of map elements.
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
@@ -659,6 +661,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 		case "Type", "CustomType", "ElementType":
 			isField = true
 			if sel, ok := kv.Value.(*ast.SelectorExpr); ok {
+				ordered = sel.Sel.Name == "TypeList" || sel.Sel.Name == "TypeSet"
 				scalar = sel.Sel.Name == "TypeString" || sel.Sel.Name == "TypeInt" || sel.Sel.Name == "TypeFloat"
 			}
 		case "ValidateFunc", "ValidateDiagFunc":
@@ -666,6 +669,7 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 		case "Validators":
 			if list, ok := kv.Value.(*ast.CompositeLit); ok {
 				for _, v := range list.Elts {
+					each = append(each, s.elementLimits(scope{file: f}, v)...)
 					if kind, peers := s.frameworkGroup(f, v); kind != "" {
 						groups[kind] = append(groups[kind], peers...)
 					}
@@ -678,6 +682,9 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 				groups[key.Name] = peers
 			}
 		case "Elem", "NestedObject", "Attributes", "Blocks":
+			if key.Name == "Elem" && depth < 8 {
+				elem = s.field(f, kv.Value, depth+1).limits
+			}
 			isField = isField || key.Name != "Elem"
 			if depth < 8 {
 				nested = s.nestedFields(f, kv.Value, depth+1)
@@ -719,6 +726,15 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int) argumen
 	}
 	if sel, ok := x.Type.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ListNestedBlock" || sel.Sel.Name == "SetNestedBlock") {
 		limits = count
+	}
+	if ordered {
+		each = elem
+	}
+	for _, c := range each {
+		if c.Kind != "block_count" && !c.Each {
+			c.Each = true
+			limits = append(limits, c)
+		}
 	}
 	return argument{fact, value, nested, limits, groups}
 }

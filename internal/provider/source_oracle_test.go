@@ -218,6 +218,18 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 			}
 			return cty.NilVal, false // A set drops equal blocks.
 		}
+		if ty.IsCollectionType() && ty.ElementType().IsPrimitiveType() { // One element.
+			element, ok := only(ty.ElementType(), nil, v)
+			switch {
+			case !ok:
+				return cty.NilVal, false
+			case ty.IsListType():
+				return cty.ListVal([]cty.Value{element}), true
+			case ty.IsSetType():
+				return cty.SetVal([]cty.Value{element}), true
+			}
+			return cty.MapVal(map[string]cty.Value{"k": element}), true
+		}
 		if v.Type() == ty {
 			return v, true
 		}

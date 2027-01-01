@@ -11,6 +11,32 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+func TestLimitsOfElements(t *testing.T) {
+	compiled := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"kinds": {AttributeType: cty.Set(cty.String), Optional: true}}})
+	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_rule")
+	r := &Registry{types: map[string]*block{key: compiled}}
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{"kinds": {{Kind: "enum", Values: []string{"A", "B"}, Each: true}}}}}})
+	text := cty.StringVal
+	for _, tc := range []struct {
+		value cty.Value
+		want  string // The element that is shown.
+	}{
+		{cty.SetVal([]cty.Value{text("A"), text("B")}), ""},
+		{cty.SetVal([]cty.Value{text("A"), text("C")}), `"C"`},
+		{cty.TupleVal([]cty.Value{text("A"), text("C")}), `"C"`},
+		{cty.TupleVal([]cty.Value{cty.UnknownVal(cty.String), text("C")}), `"C"`},
+		{cty.TupleVal([]cty.Value{cty.UnknownVal(cty.String), text("A")}), ""},
+		{cty.SetValEmpty(cty.String), ""},
+		{cty.NullVal(cty.Set(cty.String)), ""},
+		{cty.UnknownVal(cty.Set(cty.String)), ""},
+	} {
+		ds := r.Validate(t.Context(), key, map[string]cty.Value{"kinds": tc.value})
+		if tc.want == "" && len(ds) != 0 || tc.want != "" && (len(ds) != 1 || ds[0].Code != "TFCK-V007" || ds[0].Actual != tc.want) {
+			t.Errorf("%#v: %+v", tc.value, ds)
+		}
+	}
+}
+
 func TestGroupsWithBlocks(t *testing.T) {
 	inner := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}
 	compiled := mustCompile(t, &tfjson.SchemaBlock{

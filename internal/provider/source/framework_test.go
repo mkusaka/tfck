@@ -54,7 +54,7 @@ func TestFrameworkValidators(t *testing.T) {
 		{num, "Validators: []validator.Int64{int64validator.Between(1, 5)}", ranged("integer_range", 1, 5)},
 		{"schema.Int32Attribute", "Validators: []validator.Int32{int32validator.AtMost(5)}", ranged("integer_range", math.MinInt64, 5)},
 		{"schema.Float64Attribute", "Validators: []validator.Float64{float64validator.Between(1, 5)}", nil},
-		{"schema.ListAttribute", "ElementType: types.StringType, Validators: []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtMost(1))}", nil},
+		{"schema.ListAttribute", "ElementType: types.StringType, Validators: []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtMost(1))}", []Limit{{Kind: "length_range", Max: 1, Each: true}}},
 		{str, "CustomType: fwtypes.EnumType[awstypes.Mode]()", enum("ON", "OFF", "")},
 		{str, "CustomType: fwtypes.StrictType[awstypes.Mode]()", enum("ON", "OFF")},
 		{str, "CustomType: fwtypes.PositiveType[awstypes.Mode]()", enum("ON", "OFF", "auto")},
@@ -287,5 +287,24 @@ func TestRegisteredImplementation(t *testing.T) {
 		if err != nil || !slices.Equal(got["x_queue"].Replace, tc.want) {
 			t.Errorf("%s: %v, want %v (%v)", tc.name, got["x_queue"].Replace, tc.want, err)
 		}
+	}
+}
+
+func TestElementLimits(t *testing.T) {
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+		"go.mod": "module example.com/provider\n",
+		"s/thing.go": "package s\nimport \"" + validationPackage + "\"\nvar _ = \"x_thing\"\nvar _ = map[string]*schema.Schema{\n" +
+			`"list": {Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString, ValidateFunc: validation.StringInSlice([]string{"a", "b"}, false)}},
+"set": {Type: schema.TypeSet, Optional: true, Elem: &schema.Schema{Type: schema.TypeInt, ValidateFunc: validation.IntAtMost(3)}},
+"map": {Type: schema.TypeMap, Optional: true, Elem: &schema.Schema{Type: schema.TypeString, ValidateFunc: validation.StringLenBetween(1, 2)}},
+"block": {Type: schema.TypeList, Optional: true, Elem: &schema.Resource{Schema: map[string]*schema.Schema{"name": {Type: schema.TypeString, Optional: true}}}},
+}`,
+	}), map[string][]string{"x_thing": {"list", "set", "map", "block"}}, nil)
+	want := map[string][]Limit{
+		"list": {{Kind: "enum", Values: []string{"a", "b"}, Each: true}},
+		"set":  {{Kind: "integer_range", Min: math.MinInt64, Max: 3, Each: true}}, // The SDK does not validate elements of maps.
+	}
+	if err != nil || !reflect.DeepEqual(got["x_thing"].Limits, want) {
+		t.Errorf("got %+v, want %+v (%v)", got["x_thing"].Limits, want, err)
 	}
 }

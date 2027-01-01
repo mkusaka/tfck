@@ -73,5 +73,6 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Learn limits from validators and enumeration types of the plugin framework, and from helpers that compile a pattern later. Report missing and repeated blocks of the framework, whose schemas do not limit them, and arguments or blocks that exclude or require each other, such as `subnets` and `subnet_mapping` of `aws_lb`.
 - Show in suggestions which arguments exclude or need each other, and how many blocks are permitted.
 - Find the schemas of providers that name their types at run time, such as Cloudflare, and ignore code that a provider no longer registers.
+- Check the elements of lists and sets against the limits that the provider's source states for them.
 - Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.

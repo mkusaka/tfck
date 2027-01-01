@@ -181,6 +181,22 @@ func helperName(sc scope, e ast.Expr) string {
 	return ""
 }
 
+// elementLimits reads listvalidator.ValueStringsAre(...) and its like.
+func (s *reader) elementLimits(sc scope, e ast.Expr) (out []Limit) {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || call.Ellipsis != token.NoPos {
+		return nil
+	}
+	switch kind, name, _ := strings.Cut(helperName(sc, call.Fun), "."); {
+	case kind != "listvalidator" && kind != "setvalidator" && kind != "mapvalidator":
+	case name == "ValueStringsAre" || name == "ValueInt64sAre" || name == "ValueInt32sAre":
+		for _, a := range call.Args {
+			out = append(out, s.limits(sc, a, 0)...)
+		}
+	}
+	return out
+}
+
 // blockCount reads how many blocks the validators of a nested block permit.
 // The framework hides this from the schema. Except for IsRequired, they accept
 // that there is none.

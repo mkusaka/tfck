@@ -60,7 +60,10 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 				if c.Kind == "regex" {
 					c.pattern, _ = regexp.Compile(c.Pattern)
 				}
-				if c.Kind != "regex" || c.pattern != nil {
+				if c.Kind == "regex" && c.pattern == nil {
+				} else if limit.Each {
+					f.elements = append(slices.Clip(f.elements), c)
+				} else {
 					f.limits = append(slices.Clip(f.limits), c)
 				}
 				continue
