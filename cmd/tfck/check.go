@@ -225,8 +225,8 @@ func (r *request) fix(ctx context.Context, w *lsp.Workspace, where *area) (exit 
 			}
 			return where.covers(path) && !planned[path]
 		}}
-		callers, done := r.callers(ctx, where, root)
-		limit.Callers = callers
+		callers, unread, done := r.callers(ctx, where, root)
+		limit.Callers, limit.Unread = callers, unread
 		for i := range limit.Callers {
 			limit.Callers[i].Disk = nil // Earlier modules may be written already.
 		}
@@ -448,19 +448,23 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 	return reportExit(err != nil, merged.Errors > 0, warnings, strict, merged.Deferred > 0, r.requireComplete)
 }
 
-// callers prepares the roots that call a module.
-func (r *request) callers(ctx context.Context, where *area, module string) (out []analysis.Options, release func()) {
+// callers prepares the roots that call a module. The options of unread ones
+// cannot be determined.
+func (r *request) callers(ctx context.Context, where *area, module string) (out []analysis.Options, unread []string, release func()) {
 	var releases []func()
 	for _, root := range where.roots([]string{module}) {
 		if root == module {
 			continue
 		}
-		if opt, done, err := r.options(ctx, root, io.Discard); err == nil {
-			opt.Disk = where.disk
-			out, releases = append(out, opt), append(releases, done)
+		opt, done, err := r.options(ctx, root, io.Discard)
+		if err != nil {
+			unread = append(unread, root)
+			continue
 		}
+		opt.Disk = where.disk
+		out, releases = append(out, opt), append(releases, done)
 	}
-	return out, func() {
+	return out, unread, func() {
 		for _, done := range releases {
 			done()
 		}
@@ -523,9 +527,9 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 		}
 		return same != nil
 	}}
-	callers, done := r.callers(ctx, where, dir)
+	callers, unread, done := r.callers(ctx, where, dir)
 	defer done()
-	limit.Callers = callers
+	limit.Callers, limit.Unread = callers, unread
 	plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
 	if err != nil {
 		return // A variable file of the root cannot be read here, for example.

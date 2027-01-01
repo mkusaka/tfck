@@ -3,19 +3,25 @@ package fix
 import (
 	"context"
 	"maps"
+	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 )
 
 // keepsCallers drops repairs that cause an error in a root that calls the
-// module. All changes address the original files.
-func keepsCallers(ctx context.Context, root string, callers []analysis.Options, accepted []repair, original map[string][]byte, notes *skipNotes) ([]repair, error) {
+// module, also one that only some inputs of the root lead to. All changes
+// address the original files.
+func keepsCallers(ctx context.Context, root string, callers []analysis.Options, unread []string, accepted []repair, original map[string][]byte, notes *skipNotes) ([]repair, error) {
 	if len(accepted) == 0 {
 		return accepted, nil
 	}
 	for _, opt := range callers {
-		opt.FixSources, opt.Rules, opt.Cases = true, nil, false
+		if len(accepted) == 0 {
+			break
+		}
+		opt.FixSources, opt.Rules, opt.Cases = true, nil, true
 		if opt.Cache == nil {
 			opt.Cache = new(analysis.SyntaxCache)
 		}
@@ -24,8 +30,14 @@ func keepsCallers(ctx context.Context, root string, callers []analysis.Options, 
 			if ctx.Err() != nil {
 				return nil, err
 			}
-			continue // A root that cannot be read says nothing about the repair.
+			unread = append(unread, opt.Root)
+			continue
 		}
+		own, err := filepath.Rel(opt.Root, root)
+		if err != nil {
+			return nil, err
+		}
+		own = filepath.ToSlash(own)
 		fine := func(repairs []repair) bool {
 			patched := opt
 			patched.Files = maps.Clone(opt.Files)
@@ -45,7 +57,7 @@ func keepsCallers(ctx context.Context, root string, callers []analysis.Options, 
 				patched.Files[filepath.ToSlash(name)] = apply(original[file], edits)
 			}
 			after, err := analysis.Analyze(ctx, patched)
-			return err == nil && !addsError(before, after)
+			return err == nil && !addsError(before, after, own)
 		}
 		if fine(accepted) {
 			continue
@@ -62,6 +74,12 @@ func keepsCallers(ctx context.Context, root string, callers []analysis.Options, 
 		}
 		accepted = kept
 	}
+	if len(unread) > 0 {
+		for i := range accepted {
+			notes.add(&accepted[i], "it cannot be checked in "+notes.display(filepath.ToSlash(relativeRoot(root, unread[0])))+", which calls this module")
+		}
+		return nil, ctx.Err()
+	}
 	return accepted, ctx.Err()
 }
 
@@ -72,18 +90,23 @@ func relativeRoot(from, to string) string {
 	return to
 }
 
-// addsError compares by text, since edits move positions.
-func addsError(before, after analysis.Report) bool {
+// addsError compares by text, since edits move positions. What only some inputs
+// lead to is a warning. In the module itself a repair may have revealed it, such
+// as by correcting the name of an input, so it counts outside of it only.
+func addsError(before, after analysis.Report, own string) bool {
 	type issue struct{ code, message, file string }
+	key := func(d analysis.Diagnostic) (issue, bool) {
+		message, _, conditional := strings.Cut(d.Message, ", when ")
+		return issue{d.Code, message, d.Range.File}, d.Severity == "error" || conditional && path.Dir(d.Range.File) != own
+	}
 	count := map[issue]int{}
 	for _, d := range before.Diagnostics {
-		if d.Severity == "error" {
-			count[issue{d.Code, d.Message, d.Range.File}]++
+		if k, ok := key(d); ok {
+			count[k]++
 		}
 	}
 	for _, d := range after.Diagnostics {
-		if d.Severity == "error" {
-			k := issue{d.Code, d.Message, d.Range.File}
+		if k, ok := key(d); ok {
 			if count[k]--; count[k] < 0 {
 				return true
 			}
