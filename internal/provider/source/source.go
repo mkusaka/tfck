@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"go/ast"
 	"go/constant"
@@ -394,9 +395,13 @@ func (s *reader) defaultValue(f *goFile, e ast.Expr) string {
 		case token.STRING:
 			text, err := strconv.Unquote(x.Value)
 			if err == nil {
-				return strconv.Quote(text)
+				if quoted, err := jsontext.AppendQuote(nil, text); err == nil {
+					return string(quoted)
+				}
 			}
-		case token.INT, token.FLOAT:
+		case token.INT:
+			return constant.MakeFromLiteral(x.Value, x.Kind, 0).ExactString()
+		case token.FLOAT:
 			if n, _ := constant.Float64Val(constant.ToFloat(constant.MakeFromLiteral(x.Value, x.Kind, 0))); !math.IsInf(n, 0) {
 				return strconv.FormatFloat(n, 'f', -1, 64)
 			}

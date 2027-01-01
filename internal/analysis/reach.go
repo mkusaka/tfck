@@ -66,10 +66,14 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 			r.compound(e, cty.EmptyObjectVal, chain)
 			return
 		}
-		for _, item := range x.Items {
+		for _, item := range slices.Backward(x.Items) {
 			key, ds := item.KeyExpr.Value(nil)
-			if field[0] == anyElement || !ds.HasErrors() && key.RawEquals(cty.StringVal(field[0])) {
+			found := !ds.HasErrors() && key.RawEquals(cty.StringVal(field[0]))
+			if field[0] == anyElement || found {
 				r.walk(m, item.ValueExpr, field[1:], chain)
+			}
+			if found {
+				break // The last of equal keys wins.
 			}
 		}
 	case *hclsyntax.TupleConsExpr:
@@ -109,9 +113,14 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 				}
 			}
 		case "try":
-			// The first argument may fail, or tfck would call the rest unreachable.
-			if n := len(x.Args); n > 1 && !m.fact(x.Args[0], nil).Safe && readsOnlyInputs(x.Args[0]) {
-				r.walk(m, x.Args[n-1], field, chain)
+			// A fallback counts as long as all arguments before it may fail.
+			for i, arg := range x.Args {
+				if i > 0 {
+					r.walk(m, arg, field, chain)
+				}
+				if m.fact(arg, nil).Safe || !readsOnlyInputs(arg) {
+					break
+				}
 			}
 		case "coalesce":
 			nulls := len(r.nulls)

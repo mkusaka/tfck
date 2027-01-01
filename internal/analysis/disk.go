@@ -3,6 +3,7 @@ package analysis
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/mkusaka/tfck/internal/builtin"
@@ -37,6 +38,51 @@ func (m *module) source(name string) ([]byte, error) {
 		return b, nil
 	}
 	return m.Disk.ReadFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
+}
+
+// readDir lists a directory below the root with the files of an editor.
+func (m *module) readDir(dir string) ([]os.DirEntry, error) {
+	entries, err := m.Disk.ReadDir(filepath.Join(m.rootDir, dir))
+	if len(m.Files) == 0 {
+		return entries, err
+	}
+	merged := map[string]os.DirEntry{}
+	for _, e := range entries {
+		merged[e.Name()] = e
+	}
+	for _, name := range sorted(m.Files) {
+		rel, ok := strings.CutPrefix(name, strings.TrimPrefix(filepath.ToSlash(filepath.Clean(dir))+"/", "./"))
+		if !ok || !safeFile(name) {
+			continue
+		}
+		name, _, below := strings.Cut(rel, "/")
+		if m.Files[filepath.ToSlash(filepath.Join(dir, name))] == nil && !below {
+			delete(merged, name) // Deleted in the editor.
+		} else if merged[name] == nil {
+			merged[name], err = openEntry{name, below}, nil
+		}
+	}
+	out := make([]os.DirEntry, 0, len(merged))
+	for _, name := range sorted(merged) {
+		out = append(out, merged[name])
+	}
+	return out, err
+}
+
+// openEntry is a file or directory that only an editor has.
+type openEntry struct {
+	name string
+	dir  bool
+}
+
+func (e openEntry) Name() string               { return e.name }
+func (e openEntry) IsDir() bool                { return e.dir }
+func (e openEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
+func (e openEntry) Type() os.FileMode {
+	if e.dir {
+		return os.ModeDir
+	}
+	return 0
 }
 
 // memo keeps the first result for each key. Callers that ask at the same time

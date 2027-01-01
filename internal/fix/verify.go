@@ -189,7 +189,7 @@ func verifyBatch(ctx context.Context, opt analysis.Options, before analysis.Repo
 		if !ok {
 			return r, false
 		}
-		s, ok = project(s, edits, false)
+		s, ok = project(s, edits)
 		p := index(beforePos, sources, r.File)
 		r.Line, r.Column = p.position(s.Start)
 		r.EndLine, r.EndColumn = p.position(s.End)

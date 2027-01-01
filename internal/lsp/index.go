@@ -35,6 +35,7 @@ type index struct {
 	input        bool
 	override     bool
 	declarations map[string]*symbol
+	escaped      []extentRange // JSON strings with escapes, without quotes.
 }
 type snapshot = query.Snapshot[string, any]
 
@@ -80,36 +81,94 @@ func newSnapshot() *snapshot {
 }
 func (idx *index) references(e hcl.Expression) {
 	for _, t := range e.Variables() {
-		if t.RootName() == "resource" && len(t) > 2 {
-			t = append(hcl.Traversal{hcl.TraverseRoot{Name: traversalName(t[1])}}, t[2:]...)
+		idx.reference(t)
+	}
+}
+
+// staticReferences finds the addresses that JSON writes as plain text.
+func (idx *index) staticReferences(name string, e hcl.Expression) {
+	switch name {
+	case "depends_on", "replace_triggered_by", "lifecycle", "from", "to":
+	default:
+		return
+	}
+	if items, ds := hcl.ExprList(e); !ds.HasErrors() {
+		for _, item := range items {
+			idx.staticReferences(name, item)
 		}
-		idx.outputReference(t)
-		name := t.RootName()
-		n := 1
-		switch name {
-		case "data", "ephemeral", "action":
-			n = 2
-		case "each", "count", "self", "path", "terraform":
-			continue
-		}
-		for j := 1; j <= n && j < len(t); j++ {
-			attr, ok := t[j].(hcl.TraverseAttr)
-			if !ok {
-				break
+	} else if pairs, ds := hcl.ExprMap(e); !ds.HasErrors() {
+		for _, pair := range pairs {
+			if key, _ := pair.Key.Value(nil); key.Type() == cty.String && key.IsKnown() && !key.IsNull() {
+				idx.staticReferences(key.AsString(), pair.Value)
 			}
-			name += "." + attr.Name
-			if j == n {
-				end := attr.SrcRange.End.Byte
-				start := end - len(attr.Name)
-				if start >= 0 && end <= len(idx.text) && idx.text[start:end] == attr.Name {
-					idx.symbols = append(idx.symbols, symbol{name: name, start: start, end: end})
-				}
+		}
+	} else if t, ok := absTraversal(e); ok {
+		idx.reference(t)
+	}
+}
+
+// absTraversal is hcl.AbsTraversalForExpr with the right ranges for JSON,
+// where the library does not count the quote before the text.
+func absTraversal(e hcl.Expression) (hcl.Traversal, bool) {
+	t, ds := hcl.AbsTraversalForExpr(e)
+	if ds.HasErrors() || !strings.HasSuffix(e.Range().Filename, ".json") {
+		return t, !ds.HasErrors()
+	}
+	moved := func(r hcl.Range) hcl.Range {
+		r.Start.Byte++
+		r.End.Byte++
+		return r
+	}
+	t = slices.Clone(t)
+	for i, step := range t {
+		switch step := step.(type) {
+		case hcl.TraverseRoot:
+			step.SrcRange = moved(step.SrcRange)
+			t[i] = step
+		case hcl.TraverseAttr:
+			step.SrcRange = moved(step.SrcRange)
+			t[i] = step
+		}
+	}
+	return t, true
+}
+
+func (idx *index) reference(t hcl.Traversal) {
+	if t.RootName() == "resource" && len(t) > 2 {
+		t = append(hcl.Traversal{hcl.TraverseRoot{Name: traversalName(t[1])}}, t[2:]...)
+	}
+	idx.outputReference(t)
+	name := t.RootName()
+	n := 1
+	switch name {
+	case "data", "ephemeral", "action":
+		n = 2
+	case "each", "count", "self", "path", "terraform":
+		return
+	}
+	for j := 1; j <= n && j < len(t); j++ {
+		attr, ok := t[j].(hcl.TraverseAttr)
+		if !ok {
+			break
+		}
+		name += "." + attr.Name
+		if j == n {
+			end := idx.rawOffset(attr.SrcRange.End.Byte)
+			start := end - len(attr.Name)
+			if start >= 0 && end <= len(idx.text) && idx.text[start:end] == attr.Name {
+				idx.symbols = append(idx.symbols, symbol{name: name, start: start, end: end})
 			}
 		}
 	}
 }
 func (idx *index) finish() *index {
 	slices.SortFunc(idx.symbols, func(a, b symbol) int { return a.start - b.start })
+	// Blocks in JSON can share a label.
+	idx.symbols = slices.CompactFunc(idx.symbols, func(a, b symbol) bool { return a.name == b.name && a.start == b.start && a.decl && b.decl })
+	slices.SortStableFunc(idx.outputs, func(a, b outputRef) int { return a.at.start - b.at.start })
+	for _, call := range idx.calls {
+		slices.SortFunc(call.arguments, func(a, b symbol) int { return a.start - b.start })
+	}
 	idx.declarations = make(map[string]*symbol)
 	for i := range idx.symbols {
 		decl := &idx.symbols[i]

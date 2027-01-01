@@ -221,7 +221,8 @@ func nestedBlockType(b *hclsyntax.Block) string {
 // Clone the body, not the parsed attributes: their ranges identify the supplying file.
 func mergeNative(base, override *hclsyntax.Body, lifecycle, escape bool) *hclsyntax.Body {
 	merged := *base
-	merged.Attributes = maps.Clone(base.Attributes)
+	merged.Attributes = hclsyntax.Attributes{} // A body with a syntax error has none.
+	maps.Copy(merged.Attributes, base.Attributes)
 	maps.Copy(merged.Attributes, override.Attributes)
 	replaced := map[string]bool{}
 	for _, b := range override.Blocks {

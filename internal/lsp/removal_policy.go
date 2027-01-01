@@ -122,3 +122,28 @@ func pastBlankLine(text []byte, at int) (next int) {
 	}
 	return stop + 1
 }
+
+// commentsAbove finds the first of the line comments directly above a line. At
+// the top of a file they may be a license, and do not count.
+// @ requires acc(text, 1/2) && 0 <= start && start <= len(text) && len(text) <= 2147483647
+// @ requires start == 0 || text[start-1] == '\n'
+// @ ensures acc(text, 1/2)
+// @ ensures 0 <= first && first <= start
+// @ ensures first == 0 || text[first-1] == '\n'
+// @ ensures first == 0 ==> start == 0
+func commentsAbove(text []byte, start int) (first int) {
+	first = start
+	// @ invariant acc(text, 1/2)
+	// @ invariant 0 <= first && first <= start && start <= len(text) && len(text) <= 2147483647
+	// @ invariant first == 0 || text[first-1] == '\n'
+	// @ invariant start == 0 || text[start-1] == '\n'
+	// @ decreases first
+	for first > 0 {
+		line := lineStart(text, first-1)
+		if !startsComment(text, skipBlanks(text, line, first-1), first-1) {
+			return first
+		}
+		first = line
+	}
+	return start
+}

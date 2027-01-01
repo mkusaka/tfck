@@ -69,6 +69,7 @@ func TestExpansionChecks(t *testing.T) {
 		{"input map", "for_each = var.items", ""},
 		{"input set", "for_each = toset(var.names)", ""},
 		{"unknown type", "for_each = var.uncertain", "TFCK_KEYS"},
+		{"last of equal keys is computed", `for_each = { a = { a = "x", a = local.derived }.a }`, ""},
 		{"resource splat", "for_each = toset(aws_sqs_queue.app[*].arn)", "TFCK_APPLY_KEYS"},
 		{"singleton splat", "for_each = toset(aws_sqs_queue.singleton[*].arn)", "TFCK_APPLY_KEYS"},
 		{"resource alias", "for_each = toset([local.derived])", "TFCK_APPLY_KEYS"},

@@ -44,7 +44,7 @@ func testFileName(name string) bool {
 func (m *module) ownFiles(visit func(dir string, depth int, entry os.DirEntry)) {
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
-		entries, err := m.Disk.ReadDir(filepath.Join(m.rootDir, dir))
+		entries, err := m.readDir(dir)
 		if err != nil || depth > 0 && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) }) {
 			return
 		}
@@ -65,10 +65,10 @@ func (m *module) ownFiles(visit func(dir string, depth int, entry os.DirEntry)) 
 // configuration of its own. Its files then test the parent module.
 func (m *module) testAssumptions(automatic map[string]input) []assumption {
 	configured := func(dir string) bool {
-		entries, _ := m.Disk.ReadDir(dir)
+		entries, _ := m.readDir(dir)
 		return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) })
 	}
-	if filepath.Base(m.rootDir) == "tests" && configured(filepath.Dir(m.rootDir)) {
+	if filepath.Base(m.rootDir) == "tests" && configured("..") {
 		return nil
 	}
 	var out []assumption
@@ -86,8 +86,8 @@ func (m *module) testAssumptions(automatic map[string]input) []assumption {
 		}
 	}
 	m.ownFiles(visit)
-	if configured(filepath.Join(m.rootDir, "tests")) {
-		entries, _ := m.Disk.ReadDir(filepath.Join(m.rootDir, "tests"))
+	if configured("tests") {
+		entries, _ := m.readDir("tests")
 		for _, entry := range entries {
 			visit("tests", 1, entry)
 		}
@@ -122,7 +122,10 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 	var out []assumption
 	// Runs execute in order, so a run can only read earlier ones. Parallel
 	// runs are ordered by their references instead.
-	if !slices.ContainsFunc(content.Blocks, func(b *hcl.Block) bool { return attributes(b.Body)["parallel"] != nil }) {
+	if !slices.ContainsFunc(content.Blocks, func(b *hcl.Block) bool {
+		a := attributes(b.Body)["parallel"]
+		return a != nil && hcl.ExprAsKeyword(a.Expr) != "false"
+	}) {
 		names = map[string]bool{}
 	}
 	for _, b := range content.Blocks {
@@ -130,6 +133,7 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 			continue
 		}
 		run := &testRun{name: b.Labels[0], file: name, block: b, names: maps.Clone(names), replaced: replaced, content: m.languageBody(b.Body, testRunBody), extra: bindings{}}
+		delete(run.names, run.name)
 		if a := run.content.Attributes["command"]; a != nil {
 			if word := hcl.ExprAsKeyword(a.Expr); word != "plan" && word != "apply" {
 				m.addDetails(provider.Details{Expected: "plan or apply"}, "TFCK_TEST", "error", "Invalid run command", a.Expr.Range())

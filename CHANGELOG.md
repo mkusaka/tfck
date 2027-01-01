@@ -66,3 +66,5 @@ Not released yet. The compatibility target is Terraform 1.15.0.
 - Serve diagnostics, hover, completion, references, definitions and rename over stdio. Overlay open configuration and input files in both HCL and JSON.
 - Apply verified Terraform repairs with `--fix`. Preview as a source diff or JSON with `--dry-run`, and opt in to value-preserving rewrites with `--unsafe`.
 - Build candidate archives with dependency notices and checksums. See [release verification](docs/release.md) for tested platforms and open gates.
+- Give configurations in JSON, operands in parentheses and unsaved files the same checks as the plain form on disk.
+- Rename and delete consider references in JSON strings and blocks in override files.

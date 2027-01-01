@@ -431,6 +431,7 @@ func (w *Workspace) Delete(query Query) (Changes, error) {
 	out := Changes{Edits: []Edit{}, root: root}
 	out.skip(root, skipped)
 	texts := map[string]string{}
+	hits = p.withOverrides(root, hits)
 	for _, h := range hits {
 		if isExpression(h.Node) || strings.HasSuffix(h.file, ".json") {
 			return Changes{}, fmt.Errorf("%s is not a block or an argument in HCL syntax", place(root, h.path, h.idx.text, h.Start))
@@ -480,6 +481,25 @@ func (w *Workspace) Delete(query Query) (Changes, error) {
 	return out, errors.Join(out.valid(texts), p.ctx.Err())
 }
 
+// withOverrides adds the blocks of override files that change the blocks found,
+// and which Terraform rejects without them.
+func (p *project) withOverrides(root string, hits []hit) []hit {
+	all := slices.Clone(hits)
+	for _, h := range hits {
+		if h.node == nil || h.node.key == "" {
+			continue
+		}
+		for _, n := range p.nodes(root, h.node.dir) {
+			path := filepath.Join(n.dir, n.file)
+			if n.key == h.node.key && n.idx.override && !slices.ContainsFunc(all, func(x hit) bool { return x.path == path && x.Start == n.start() }) {
+				all = append(all, hit{Match: pattern.Match{Start: n.start(), End: n.end}, path: path, file: n.file, idx: n.idx, node: n})
+			}
+		}
+	}
+	all, _ = outermost(all, true)
+	return all
+}
+
 // removal widens a span to whole lines, with the comment that belongs to it
 // and one of two blank lines that would meet.
 func removal(text string, start, end int) (int, int) {
@@ -488,16 +508,7 @@ func removal(text string, start, end int) (int, int) {
 	if !whole {
 		return start, end
 	}
-	start, end = first, min(last+1, len(src))
-	above := start
-	for above > 0 {
-		previous := lineStart(src, above-1)
-		if !startsComment(src, skipBlanks(src, previous, above-1), above-1) {
-			start = above
-			break
-		}
-		above = previous // At the top of a file it may be a license, and stays.
-	}
+	start, end = commentsAbove(src, first), min(last+1, len(src))
 	before := strings.TrimSuffix(strings.ReplaceAll(text[:start], "\r\n", "\n"), "\n")
 	if start == 0 || before == "" || strings.HasSuffix(before, "\n") || strings.HasSuffix(strings.TrimRight(before, " \t"), "{") {
 		end = pastBlankLine(src, end)

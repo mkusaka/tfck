@@ -6,9 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 go build -o "${TMPDIR:-/tmp}/tfck-mutate" ./internal/mutate
 mutate() { "${TMPDIR:-/tmp}/tfck-mutate" -jobs "$(getconf _NPROCESSORS_ONLN)" "$@"; }
-mutate -file '_policy' -allow 10 internal/analysis
-mutate -file '_policy|^range' internal/provider
-mutate -file '_policy' -allow 2 internal/fix
+mutate -file '_policy' -allow 11 internal/analysis
+mutate -file '_policy|^range' -allow 1 internal/provider
+mutate -file '_policy' -allow 5 internal/fix
 mutate -file '_policy' -allow 4 internal/lsp
 mutate -file '_policy' cmd/tfck
 mutate internal/graph

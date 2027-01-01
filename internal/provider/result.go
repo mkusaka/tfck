@@ -259,7 +259,14 @@ func (f field) withoutWriteOnly(v cty.Value) cty.Value {
 			items[i] = f.withoutWriteOnly(items[i])
 		}
 		return cty.TupleVal(items)
-	case t.IsObjectType() && f.mode != "map":
+	case t.IsObjectType() && f.mode == "map":
+		f.mode = "single"
+		items := v.AsValueMap()
+		for key, item := range items {
+			items[key] = f.withoutWriteOnly(item)
+		}
+		return cty.ObjectVal(items)
+	case t.IsObjectType():
 		attrs := v.AsValueMap()
 		for name, item := range attrs {
 			if child, ok := f.nested.fields[name]; ok {

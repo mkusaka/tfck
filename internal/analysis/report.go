@@ -2,6 +2,7 @@
 package analysis
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -145,18 +146,8 @@ type session struct {
 // Use a cheap ASCII path for normal HCL names. Delegate Unicode handling
 // to the parser so that declaration and report validation agree.
 func identifier(name string) bool {
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case c > 127:
-			return hclsyntax.ValidIdentifier(name)
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '_':
-		case i > 0 && (c == '-' || c >= '0' && c <= '9'):
-		default:
-			return false
-		}
-	}
-	return name != ""
+	valid, ascii := asciiIdentifier(name)
+	return valid || !ascii && hclsyntax.ValidIdentifier(name)
 }
 
 func safeAddress(name string) string {
@@ -197,6 +188,13 @@ func (s *session) loc(r hcl.Range) Location {
 	file := r.Filename
 	if file != "" && !safeFile(file) {
 		file = "<source>"
+	}
+	if r.End.Byte < r.Start.Byte { // In unfinished code.
+		r.End = r.Start
+	}
+	if strings.HasSuffix(r.Filename, ".json") { // Line breaks in a string are escapes.
+		line := func(p hcl.Pos) int { return 1 + bytes.Count(src[:min(len(src), max(0, p.Byte))], []byte("\n")) }
+		r.Start.Line, r.End.Line = line(r.Start), line(r.End)
 	}
 	return Location{file, max(1, r.Start.Line), col(r.Start), max(1, r.End.Line), col(r.End)}
 }

@@ -159,10 +159,15 @@ func literalString(e hcl.Expression) cty.Value {
 // changedNumber finds a literal such as 1.10 whose string form is not what was
 // written: as a version it becomes "1.1".
 func (m *module) changedNumber(e hcl.Expression, expected cty.Type) (text string, changed bool) {
-	x, ok := unparen(e).(*hclsyntax.LiteralValueExpr)
-	if !ok || expected != cty.String || x.Val.IsNull() || x.Val.Type() != cty.Number || !x.Range().CanSliceBytes(m.sources[x.Range().Filename]) {
+	e = unparen(e)
+	number := e
+	if minus, ok := e.(*hclsyntax.UnaryOpExpr); ok && minus.Op == hclsyntax.OpNegate {
+		number = minus.Val
+	}
+	x, ok := number.(*hclsyntax.LiteralValueExpr)
+	if !ok || expected != cty.String || x.Val.IsNull() || x.Val.Type() != cty.Number || !e.Range().CanSliceBytes(m.sources[e.Range().Filename]) {
 		return "", false
 	}
-	text = string(x.Range().SliceBytes(m.sources[x.Range().Filename]))
-	return text, literalString(x).AsString() != text
+	text = string(e.Range().SliceBytes(m.sources[e.Range().Filename]))
+	return text, literalString(e).AsString() != text
 }

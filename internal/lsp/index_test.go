@@ -153,6 +153,8 @@ func TestIndex(t *testing.T) {
 		},
 		"j.tf.json": {
 			`input=false override=false`,
+			`sym t.a a 0 false`,
+			`sym t.b b 0 false`,
 			`sym output.o o 0 true`,
 			`sym var.x x 0 false`,
 			`sym local.u u 0 true`,

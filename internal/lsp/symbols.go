@@ -100,7 +100,10 @@ func (p *project) nodes(root, dir string) (out []*blockNode) {
 		var blocks hcl.Blocks
 		if native, ok := body.(*hclsyntax.Body); ok {
 			for _, b := range native.Blocks {
-				blocks = append(blocks, b.AsHCLBlock())
+				i := slices.IndexFunc(headers.Blocks, func(h hcl.BlockHeaderSchema) bool { return h.Type == b.Type })
+				if i < 0 || len(b.Labels) == len(headers.Blocks[i].LabelNames) {
+					blocks = append(blocks, b.AsHCLBlock())
+				}
 			}
 		} else if content, _, _ := body.PartialContent(&headers); content != nil {
 			blocks = content.Blocks
@@ -514,7 +517,10 @@ func (p *project) at(root string, q Query) *blockNode {
 			end := offset + len(line)
 			for range q.Column - 1 {
 				_, size := utf8.DecodeRuneInString(idx.text[offset:end])
-				offset += size // Nothing behind the end of the line.
+				if size == 0 {
+					break // The end of the line.
+				}
+				offset += size
 			}
 		}
 		offset = min(offset, len(idx.text))
@@ -584,7 +590,8 @@ func (p *project) changes(root string, workspaceEdit any) Changes {
 	if !ok {
 		return out
 	}
-	for uri, edits := range edit["changes"].(map[string][]object) {
+	files, _ := edit["changes"].(map[string][]object) // Absent if nothing refers to a moved path.
+	for uri, edits := range files {
 		path := localURIPath(uri)
 		b, err := os.ReadFile(path)
 		if err != nil {

@@ -25,9 +25,11 @@ func (b *block) checkEphemeral(prefix string, attrs map[string]cty.Value, blocks
 		if severity == "error" && f.allEphemeralWriteOnly(v) {
 			// A representative payload has no cty path into a write-only field.
 			if !marks.HasPayload(v) || v.HasMarkDeep("ephemeral") {
-				continue
-			}
-			if f.nested != nil {
+				if !marks.MayBeMarked(v, "ephemeral") {
+					continue
+				}
+				severity = "deferred" // The collection itself may be ephemeral.
+			} else if f.nested != nil {
 				severity = "deferred"
 			}
 		}
@@ -71,6 +73,10 @@ func (f field) allEphemeralWriteOnly(v cty.Value) bool {
 		}
 		current := f
 		for _, step := range p.Path {
+			if current.mode == "map" {
+				current.mode = "single" // The step is a key, also if the value is an object.
+				continue
+			}
 			if attr, ok := step.(cty.GetAttrStep); ok {
 				if current.nested == nil {
 					break

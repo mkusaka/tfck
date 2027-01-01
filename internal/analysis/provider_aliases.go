@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // checkProviderAliases finds references to provider configurations that do not
@@ -83,7 +84,11 @@ func configurationRef(b *hcl.Block) string {
 		return b.Labels[0]
 	}
 	v, ds := a.Expr.Value(nil)
-	if ds.HasErrors() || v.Type() != cty.String || !v.IsKnown() || v.IsNull() || !identifier(v.AsString()) {
+	if ds.HasErrors() || v.Type() == cty.Number {
+		return "" // No name starts with a digit.
+	}
+	v, err := convert.Convert(v, cty.String)
+	if err != nil || !v.IsKnown() || v.IsNull() || !identifier(v.AsString()) {
 		return ""
 	}
 	return b.Labels[0] + "." + v.AsString()

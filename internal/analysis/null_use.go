@@ -13,6 +13,7 @@ import (
 // and lazy arguments need path facts, so do not descend into them blindly.
 func (m *module) checkNullUse(e hcl.Expression, ctx *hcl.EvalContext) {
 	warn := func(arg hcl.Expression) {
+		arg = unparen(arg)
 		if path := attrPath(arg); m.Concrete || !strings.HasPrefix(path, "var.") && (m.Strict || !strings.HasPrefix(path, "local.") && !strings.HasPrefix(path, "each.value.")) {
 			return
 		}
@@ -49,6 +50,8 @@ func (m *module) checkNullUse(e hcl.Expression, ctx *hcl.EvalContext) {
 		}
 	case *hclsyntax.ForExpr:
 		warn(x.CollExpr)
+	case *hclsyntax.RelativeTraversalExpr:
+		warn(x.Source)
 	case *hclsyntax.IndexExpr:
 		warn(x.Collection)
 		warn(x.Key)

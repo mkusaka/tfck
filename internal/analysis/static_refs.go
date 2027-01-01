@@ -152,26 +152,82 @@ func (m *module) checkNestedBody(body hcl.Body, scope bindings, keywords ...stri
 	m.checkNestedReferences(body, scope)
 }
 
-// resource.TYPE.NAME is the long form of TYPE.NAME. Rewriting it once after
-// parsing gives every check the same address. An iterator named resource
-// hides the long form, so its body stays as written.
-func shortenResourceReferences(body *hclsyntax.Body) {
-	_ = hclsyntax.Walk(body, &resourceShortener{})
+// simplifySyntax rewrites once after parsing what would otherwise give each
+// check several forms of the same meaning: resource.TYPE.NAME becomes
+// TYPE.NAME, and operands lose their parentheses. An iterator named resource
+// hides the long form, so its body stays as written. Values of arguments keep
+// parentheses, since Terraform rejects them around static references.
+func simplifySyntax(n hclsyntax.Node) {
+	_ = hclsyntax.Walk(n, &syntaxSimplifier{})
 }
 
-type resourceShortener struct{ hidden int }
+type syntaxSimplifier struct{ hidden int }
 
-func (w *resourceShortener) hides(n hclsyntax.Node) bool {
+func bareOperand(e *hclsyntax.Expression) {
+	for {
+		switch x := (*e).(type) {
+		case *hclsyntax.ParenthesesExpr:
+			*e = x.Expression
+			continue
+		case *hclsyntax.TupleConsExpr:
+			for i := range x.Exprs {
+				bareOperand(&x.Exprs[i])
+			}
+		case *hclsyntax.ObjectConsExpr:
+			for i := range x.Items {
+				bareOperand(&x.Items[i].ValueExpr)
+			}
+		}
+		return
+	}
+}
+
+func bareOperands(n hclsyntax.Node) {
 	switch x := n.(type) {
+	case *hclsyntax.BinaryOpExpr:
+		bareOperand(&x.LHS)
+		bareOperand(&x.RHS)
+	case *hclsyntax.UnaryOpExpr:
+		bareOperand(&x.Val)
+	case *hclsyntax.ConditionalExpr:
+		bareOperand(&x.Condition)
+		bareOperand(&x.TrueResult)
+		bareOperand(&x.FalseResult)
+	case *hclsyntax.FunctionCallExpr:
+		for i := range x.Args {
+			bareOperand(&x.Args[i])
+		}
+	case *hclsyntax.IndexExpr:
+		bareOperand(&x.Collection)
+		bareOperand(&x.Key)
+	case *hclsyntax.RelativeTraversalExpr:
+		bareOperand(&x.Source)
+	case *hclsyntax.SplatExpr:
+		bareOperand(&x.Source)
 	case *hclsyntax.ForExpr:
-		return x.KeyVar == "resource" || x.ValVar == "resource"
+		for _, e := range []*hclsyntax.Expression{&x.CollExpr, &x.KeyExpr, &x.ValExpr, &x.CondExpr} {
+			bareOperand(e)
+		}
+	case *hclsyntax.TemplateExpr:
+		for i := range x.Parts {
+			bareOperand(&x.Parts[i])
+		}
+	}
+}
+
+func (w *syntaxSimplifier) hides(n hclsyntax.Node) bool {
+	switch x := n.(type) {
+	case hclsyntax.ChildScope: // Of a for expression, without its collection.
+		_, hidden := x.LocalNames["resource"]
+		return hidden
 	case *hclsyntax.Block:
 		return x.Type == "dynamic" && len(x.Labels) == 1 && dynamicIterator(x.Labels[0], attributes(x.Body)) == "resource"
 	}
 	return false
 }
 
-func (w *resourceShortener) Enter(n hclsyntax.Node) hcl.Diagnostics {
+func (w *syntaxSimplifier) Enter(n hclsyntax.Node) hcl.Diagnostics {
+	bareOperands(n)
 	if w.hides(n) {
 		w.hidden++
 	}
@@ -184,7 +240,7 @@ func (w *resourceShortener) Enter(n hclsyntax.Node) hcl.Diagnostics {
 	return nil
 }
 
-func (w *resourceShortener) Exit(n hclsyntax.Node) hcl.Diagnostics {
+func (w *syntaxSimplifier) Exit(n hclsyntax.Node) hcl.Diagnostics {
 	if w.hides(n) {
 		w.hidden--
 	}

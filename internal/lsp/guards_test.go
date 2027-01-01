@@ -285,8 +285,12 @@ func TestSignature(t *testing.T) {
 		{"x = upper({ a = 1, b|", "upper(str: string)", 0},
 		{"x = unknown(|", "", 0},
 		{"x = 1|", "", 0},
-		{"x = upper(" + strings.Repeat(" ", 4094) + "|", "upper(str: string)", 0},
-		{"x = upper(" + strings.Repeat(" ", 4095) + "|", "", 0},
+		{"x = upper(" + strings.Repeat(" ", 5000) + "|", "upper(str: string)", 0},
+		{"x = lookup(\"a,(b\", |", "lookup(", 1},
+		{"x = lookup(\"a,b|", "lookup(", 0},
+		{"x = lookup(\"${upper(a)},\", |", "lookup(", 1},
+		{"x = lookup(a, \"${b|", "lookup(", 1},
+		{"x = lookup(a, /* , ( */ |", "lookup(", 1},
 		{"(|", "", 0},
 	} {
 		before, after, _ := strings.Cut(tc.source, "|")

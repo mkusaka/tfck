@@ -75,7 +75,7 @@ func TestProjectMatchesByteOrigins(t *testing.T) {
 				s := Span{a, b}
 				first, ok1 := back(a, false)
 				last, ok2 := back(b, a != b)
-				mapped, ok := project(s, edits, false)
+				mapped, ok := project(s, edits)
 				if ok != (ok1 && ok2) || ok && mapped != (Span{first, last}) {
 					t.Fatalf("project(%v) of %q %v: %v %v, want %d:%d %v", s, src, edits, mapped, ok, first, last, ok1 && ok2)
 				}
@@ -86,9 +86,9 @@ func TestProjectMatchesByteOrigins(t *testing.T) {
 				for i := a; i < b; i++ {
 					untouched = untouched && origin[i] >= 0 && (i == a || origin[i] == origin[i-1]+1)
 				}
-				mapped, ok = project(s, edits, true)
+				mapped, ok = projectGap(s, edits)
 				if ok != untouched || ok && string(src[mapped.Start:mapped.End]) != string(got[a:b]) {
-					t.Fatalf("unchanged project(%v) of %q %v: %v %v, want %v", s, src, edits, mapped, ok, untouched)
+					t.Fatalf("projectGap(%v) of %q %v: %v %v, want %v", s, src, edits, mapped, ok, untouched)
 				}
 			}
 		}
@@ -179,7 +179,7 @@ func TestDiffApplies(t *testing.T) {
 		lines, changes := lineChanges([]byte(src), edits)
 		for _, c := range changes {
 			// A line that stays as it was is not shown as changed.
-			if len(c.new) != 0 && c.first != c.end && (c.new[0] == lines[c.first] || c.new[len(c.new)-1] == lines[c.end-1]) {
+			if len(c.text) != 0 && c.first != c.end && (c.text[0] == lines[c.first] || c.text[len(c.text)-1] == lines[c.end-1]) {
 				t.Fatalf("%q %v: unchanged line in %v", src, edits, c)
 			}
 		}

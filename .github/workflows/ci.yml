@@ -26,13 +26,7 @@ jobs:
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
       - run: go test -race -shuffle=on ./...
-      - run: go test ./internal/analysis -run '^$' -fuzz '^Fuzz' -fuzztime=15s -fuzzminimizetime=10x -parallel=2
-      - run: go test ./internal/builtin -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
-      - run: go test ./internal/provider -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
-      - run: go test ./internal/lsp -run '^$' -fuzz '^Fuzz' -fuzztime=12s -parallel=2
-      - run: go test ./internal/selector -run '^$' -fuzz '^Fuzz' -fuzztime=8s -parallel=2
-      - run: go test ./internal/pattern -run '^$' -fuzz '^Fuzz' -fuzztime=8s -parallel=2
-      - run: go test ./cmd/tfck -run '^$' -fuzz '^Fuzz' -fuzztime=10s -parallel=2
+      - run: bash scripts/fuzz.sh 3
       - run: bash scripts/mutate.sh
       - run: bash scripts/wire-ci.sh
   compatibility:
@@ -55,7 +49,7 @@ jobs:
         with:
           terraform_version: 1.15.0
           terraform_wrapper: false
-      - run: TFCK_TERRAFORM=terraform go test -count=1 -run '^TestTerraformDifferential$' ./internal/builtin
+      - run: sh scripts/differential.sh
       - run: go test -run '^$' -bench . -benchmem -benchtime=200ms ./internal/...
       - run: python3 scripts/nullability.py
       - run: python3 scripts/lsp_queue.py

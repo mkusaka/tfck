@@ -69,9 +69,9 @@ func parseRules(src []byte) (map[string]string, error) {
 			if levels[code] != "" {
 				return nil, errors.New(at + "duplicate rule " + code)
 			}
-			v, _ := a.Expr.Value(nil)
+			v, ds := a.Expr.Value(nil)
 			level := ""
-			if v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
+			if !ds.HasErrors() && v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
 				level = map[string]string{"off": "off", "warn": "warning", "error": "error"}[v.AsString()]
 			}
 			if level == "" {

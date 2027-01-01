@@ -362,14 +362,19 @@ func (p *project) navigate(method, dir, name string, q params) (any, int) {
 	edits := map[string][]object{}
 	stateful := !strings.HasPrefix(t.name, "var.") && !strings.HasPrefix(t.name, "local.") && !strings.HasPrefix(t.name, "output.") &&
 		!strings.HasPrefix(t.name, "data.") && !strings.HasPrefix(t.name, "ephemeral.") && !strings.HasPrefix(t.name, "action.") && !strings.HasPrefix(t.name, "provider.")
+	moved := false
 	for _, o := range p.occurrences(t.dir, t.name, true) {
 		if stateful && o.state {
 			continue // An earlier move ends at the old address, where the new one starts.
 		}
 		uri := p.uri(o.path)
 		edits[uri] = append(edits[uri], object{"range": o.idx.extent(o.at.start, o.at.end), "newText": q.NewName})
-		if o.decl && stateful && next != t.name && !o.idx.override && strings.HasSuffix(o.path, ".tf") {
+		if o.decl && stateful && next != t.name && !o.idx.override && !moved {
+			moved = true
 			// Without this block the next plan destroys the object.
+			if !strings.HasSuffix(o.path, ".tf") {
+				return nil, -32803 // A JSON file has no place to add one.
+			}
 			text := "\nmoved {\n  from = " + t.name + "\n  to   = " + next + "\n}\n"
 			if !strings.HasSuffix(o.idx.text, "\n") {
 				text = "\n" + text

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	version "github.com/hashicorp/go-version"
@@ -101,6 +102,9 @@ func satisfiable(reqs []versionRequirement) bool {
 	for _, v := range append(operands, version.Must(version.NewVersion("0.0.0"))) {
 		s := v.Segments()
 		for patch := range exclusions + 2 {
+			if s[2] > math.MaxInt-patch {
+				break // There is no greater version.
+			}
 			if allowed(version.Must(version.NewVersion(fmt.Sprintf("%d.%d.%d", s[0], s[1], s[2]+patch)))) {
 				return true
 			}

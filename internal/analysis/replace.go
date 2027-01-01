@@ -89,6 +89,9 @@ func (m *module) revision(root string) revision { return revision{m, root} }
 
 func (r revision) read(a *assumption) *module {
 	opt := Options{Root: r.root, Provider: r.m.Provider, assume: a}.withShared()
+	if r.root == r.m.rootDir {
+		opt.Files = r.m.Files // Unsaved text in an editor.
+	}
 	s := &session{Options: opt, rootDir: r.root, ctx: r.m.ctx, sources: map[string][]byte{}, seen: map[string]bool{}, budget: r.m.budget}
 	if a != nil {
 		maps.Copy(s.sources, a.sources)
