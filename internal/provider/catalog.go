@@ -241,6 +241,8 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 		valid = accuracy == 0 && inRange(n, c.Min, c.Max)
 	case "number_range":
 		valid = c.Permits(x)
+	case "format":
+		valid = c.formatted(x.AsString())
 	case "regex":
 		valid = c.pattern.MatchString(x.AsString())
 	case "enum":
@@ -270,6 +272,8 @@ func (c Constraint) Expectation(name string) string {
 			return fmt.Sprintf("at least %d characters", c.Min)
 		}
 		return fmt.Sprintf("%d to %d characters", c.Min, c.Max)
+	case "format":
+		return c.formatName()
 	case "regex":
 		return "string matching " + Display(cty.StringVal(c.Pattern))
 	case "enum":

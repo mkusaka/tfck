@@ -58,6 +58,10 @@ func Join(v ...string) []string { return v }
 func One(v string) []string { return nil }
 func Pair(a string, b ...string) []string { return nil }
 func Number() int { return 1 }
+type Kind string
+const KindX Kind = "x"
+func Listed() []string { return []string{string(KindX), "y"} }
+func InSlice(values []string, fold bool) schema.SchemaValidateFunc { return validation.StringInSlice(values, fold) }
 func Array() [1]string { return [1]string{} }
 func Ints(v ...string) []int { return nil }
 `,

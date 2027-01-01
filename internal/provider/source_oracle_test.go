@@ -186,30 +186,37 @@ func TestLimitsMatchProvider(t *testing.T) {
 					}
 					continue
 				}
-				bad, ok := outside(c)
-				if !ok {
-					skipped++
-					continue
+				tries := []cty.Value{}
+				if bad, ok := outside(c); ok {
+					tries = append(tries, bad)
 				}
-				config, ok := only(b.ty, strings.Split(path, "."), bad)
-				if !ok {
-					skipped++
-					continue
+				if bad, ok := otherCase(c); ok {
+					tries = append(tries, bad)
 				}
-				// Errors in a set name the set only, so compare them with those of an unset argument.
-				unset, _ := only(b.ty, strings.Split(path, "."), cty.NullVal(bad.Type()))
-				before, done := ask(typ, unset, b.ty)
-				after, done2 := ask(typ, config, b.ty)
-				if !done || !done2 {
+				if len(tries) == 0 {
 					skipped++
-				} else if leaf := path[strings.LastIndex(path, ".")+1:]; slices.ContainsFunc(after, func(text string) bool {
-					return !slices.Contains(before, text) && strings.Contains(text, leaf)
-				}) {
-					rejected++
-				} else if slices.ContainsFunc(after, func(text string) bool { return strings.Contains(text, strconv.Quote(strings.Split(path, ".")[0])) }) {
-					skipped++ // Another error there, such as the number of blocks, comes first.
-				} else {
-					t.Errorf("%s.%s accepts %#v, against %+v", typ, path, bad, c)
+				}
+				for _, bad := range tries {
+					config, ok := only(b.ty, strings.Split(path, "."), bad)
+					if !ok {
+						skipped++
+						continue
+					}
+					// Errors in a set name the set only, so compare them with those of an unset argument.
+					unset, _ := only(b.ty, strings.Split(path, "."), cty.NullVal(bad.Type()))
+					before, done := ask(typ, unset, b.ty)
+					after, done2 := ask(typ, config, b.ty)
+					if !done || !done2 {
+						skipped++
+					} else if leaf := path[strings.LastIndex(path, ".")+1:]; slices.ContainsFunc(after, func(text string) bool {
+						return !slices.Contains(before, text) && strings.Contains(text, leaf)
+					}) {
+						rejected++
+					} else if slices.ContainsFunc(after, func(text string) bool { return strings.Contains(text, strconv.Quote(strings.Split(path, ".")[0])) }) {
+						skipped++ // Another error there, such as the number of blocks, comes first.
+					} else {
+						t.Errorf("%s.%s accepts %#v, against %+v", typ, path, bad, c)
+					}
 				}
 			}
 		}
@@ -255,10 +262,24 @@ func groupWalkBlocked(text string, parent []string) bool {
 	return true
 }
 
+// otherCase returns a listed value in the wrong case.
+func otherCase(c source.Limit) (cty.Value, bool) {
+	if c.Kind == "enum" && !c.IgnoreCase {
+		for _, v := range c.Values {
+			for _, text := range []string{strings.ToLower(v), strings.ToUpper(v)} {
+				if !slices.Contains(c.Values, text) {
+					return cty.StringVal(text), true
+				}
+			}
+		}
+	}
+	return cty.NilVal, false
+}
+
 // outside returns a value that a limit rules out.
 func outside(c source.Limit) (cty.Value, bool) {
 	switch c.Kind {
-	case "enum":
+	case "enum", "format":
 		return cty.StringVal("no such value"), true
 	case "integer_range", "number_range":
 		if c.Max < math.MaxInt32 {

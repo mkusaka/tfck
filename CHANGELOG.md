@@ -75,5 +75,6 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Show in suggestions which arguments exclude or need each other, and how many blocks are permitted.
 - Find the schemas of providers that name their types at run time, such as Cloudflare, and ignore code that a provider no longer registers.
 - Check fractions, and the elements of lists and sets, against the limits that the provider's source states for them.
+- Read validators that a provider writes out itself, lists of values from functions, and formats such as JSON, IP addresses and times.
 - Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.
