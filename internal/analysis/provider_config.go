@@ -82,15 +82,8 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 		return
 	}
 	t := m.Provider.Type(key)
-	// shortcut: nested provider configs use native HCL, until schema-driven JSON block decoding is available.
-	if strings.HasSuffix(b.DefRange.Filename, ".tf.json") {
-		for name := range attrs {
-			if name == "dynamic" || m.Provider.ConfigurationBlock(key, name) {
-				m.add("TFCK_SCOPE", "deferred", "Nested provider configuration validation requires native HCL syntax", b.DefRange)
-				return
-			}
-		}
-	}
+	config = m.nativeConfig(config, key)
+	attrs = m.attributesOf(config)
 	vals := bindings{}
 	for _, name := range sorted(attrs) {
 		a := attrs[name]

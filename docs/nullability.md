@@ -26,7 +26,7 @@ TFCK_DEFAULT_NON_NULL, TFCK_NULL_DEFAULT and TFCK_OVERRIDE_DEFAULT describe code
 | TFCK_OVERRIDE_DEFAULT | An explicit null overrides the non-null default. |
 | TFCK_NULL_VALIDATION | A null check in validation repeats an existing non-null condition. |
 | TFCK_NULL_CONFLICT | A validation requires null from a non-nullable variable. |
-| TFCK_NULL_USE | Strict mode found a potentially unsafe use of a nullable input. Guard the operation or tighten the contract. |
+| TFCK_NULL_USE | A null written in the configuration can reach an operation that fails on null. Strict mode also reports nullable inputs that only an unseen caller could set to null. Guard the operation or tighten the contract. |
 
 An intentional combination can be reviewed and waived by diagnostic ID. A review warning alone does not fail CI. Debug output distinguishes null, non-null, maybe-null and redacted results. A trace never needs raw input values to explain this distinction.
 
@@ -46,6 +46,6 @@ The compatibility job runs `python3 scripts/nullability.py` against Terraform 1.
 - When a null guard selects a branch, the fallback checker uses the guard only in that branch. It does not reuse those facts in siblings, other module instances or later revisions.
 - try and can do not hide references to undeclared variables, locals or modules. A failed lookup of a dynamic map key is a different case.
 - An input flag must be constant and convertible to bool using Terraform conversion rules. A numeric zero and the string "0" have different behavior.
-- A known value from one concrete run is insufficient evidence to remove a guard from the interface. TFCK_NULL_USE is limited to direct symbolic variable traversals in strict mode. Nested expressions and unsupported control flow may remain unclassified.
+- A known value from one concrete run is insufficient evidence to remove a guard from the interface.
 
 For a resolved single module instance, try and can checks follow a declared output even when the output value is null. They avoid assuming that a conditional or dynamically indexed module instance exists. Direct nested input assignments retain source locations across local module calls. A transformed expression with no proven input correspondence falls back to its assignment location.

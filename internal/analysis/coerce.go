@@ -169,5 +169,6 @@ func (m *module) changedNumber(e hcl.Expression, expected cty.Type) (text string
 		return "", false
 	}
 	text = string(e.Range().SliceBytes(m.sources[e.Range().Filename]))
-	return text, literalString(e).AsString() != text
+	s := literalString(e)
+	return text, s != cty.NilVal && s.AsString() != text
 }

@@ -253,6 +253,9 @@ func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs ma
 // Repairable reports whether a repair of a finding may exist. Only Plan can
 // tell whether it holds.
 func Repairable(d analysis.Diagnostic, unsafe bool) bool {
+	if strings.HasSuffix(d.Range.File, ".json") {
+		return false // Edits need native syntax.
+	}
 	return safeName(d) || unsafe && (unsafeCode(d.Code) || assumedName(d))
 }
 

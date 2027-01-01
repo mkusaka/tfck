@@ -71,7 +71,7 @@ provider "other" { setting = true }
 	for _, tc := range []struct{ code, address, message, expected, actual string }{
 		{"TFCK_COERCE", "provider.ex", "Implicit primitive conversion", "number", "string"},
 		{"TFCK_SCOPE", "provider.other", "Provider configuration schema unavailable for registry.terraform.io/hashicorp/other", "", ""},
-		{"TFCK_SCOPE", "provider.ex", "Nested provider configuration validation requires native HCL syntax", "", ""},
+		{"TFCK_DYNAMIC", "provider.ex", "Expected for_each and one content block", "", ""},
 	} {
 		if !slices.ContainsFunc(got, func(d Diagnostic) bool {
 			return d.Code == tc.code && d.Address == tc.address && d.Message == tc.message && d.Expected == tc.expected && d.Actual == tc.actual

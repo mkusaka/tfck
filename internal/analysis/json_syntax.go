@@ -5,6 +5,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -99,4 +100,153 @@ func jsonSyntax(e hcl.Expression) (x hclsyntax.Expression, template bool) {
 	}
 	simplifySyntax(x)
 	return x, true
+}
+
+// nativeConfig turns the configuration of a provider in JSON into blocks and
+// arguments. Only the schema tells them apart, and without one everything but
+// dynamic blocks counts as an argument.
+func (m *module) nativeConfig(body hcl.Body, resource string) hcl.Body {
+	if body == nil {
+		return nil
+	}
+	if _, native := body.(*hclsyntax.Body); native {
+		return body
+	}
+	attrs := attributes(body)
+	at := body.MissingItemRange()
+	c := jsonBlocks{m.Provider, resource}
+	object := &hclsyntax.ObjectConsExpr{SrcRange: at}
+	for _, name := range sorted(attrs) {
+		x, ok := attrs[name].Expr.(hclsyntax.Expression)
+		if !ok {
+			if x, _ = jsonSyntax(attrs[name].Expr); x == nil {
+				return body // Evaluation reports the invalid template.
+			}
+		}
+		key := &hclsyntax.LiteralValueExpr{Val: cty.StringVal(name), SrcRange: attrs[name].NameRange}
+		object.Items = append(object.Items, hclsyntax.ObjectConsItem{KeyExpr: key, ValueExpr: x})
+	}
+	return c.body(object, nil)
+}
+
+type jsonBlocks struct {
+	schemas  *provider.Registry
+	resource string
+}
+
+func (c jsonBlocks) body(x *hclsyntax.ObjectConsExpr, path []string) *hclsyntax.Body {
+	out := &hclsyntax.Body{Attributes: hclsyntax.Attributes{}, SrcRange: x.SrcRange, EndRange: x.SrcRange}
+	out.EndRange.Start = out.EndRange.End
+	for _, item := range x.Items {
+		name, ok := jsonKey(item)
+		if !ok || name == "//" {
+			continue
+		}
+		if name == "dynamic" {
+			if labels, ok := labelItems(item.ValueExpr); ok {
+				for _, of := range labels {
+					if label, ok := jsonKey(of); ok {
+						c.add(out, item, "dynamic", []hclsyntax.ObjectConsItem{of}, of.ValueExpr, append(path[:len(path):len(path)], label), true)
+					}
+				}
+				continue
+			}
+		}
+		below := append(path[:len(path):len(path)], name)
+		block, labeled := c.schemas.BlockAt(c.resource, below)
+		labels, objects := labelItems(item.ValueExpr)
+		switch {
+		case block && labeled && objects:
+			for _, of := range labels {
+				c.add(out, item, name, []hclsyntax.ObjectConsItem{of}, of.ValueExpr, below, false)
+			}
+		case block && c.add(out, item, name, nil, item.ValueExpr, below, false):
+		default:
+			out.Attributes[name] = &hclsyntax.Attribute{Name: name, Expr: item.ValueExpr, NameRange: item.KeyExpr.Range(), EqualsRange: item.KeyExpr.Range(), SrcRange: hcl.RangeBetween(item.KeyExpr.Range(), item.ValueExpr.Range())}
+		}
+	}
+	return out
+}
+
+// labelItems lists the blocks by label of an object, or of a list of objects.
+func labelItems(x hclsyntax.Expression) (items []hclsyntax.ObjectConsItem, ok bool) {
+	switch x := x.(type) {
+	case *hclsyntax.ObjectConsExpr:
+		return x.Items, true
+	case *hclsyntax.TupleConsExpr:
+		for _, element := range x.Exprs {
+			object, ok := element.(*hclsyntax.ObjectConsExpr)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, object.Items...)
+		}
+		return items, true
+	}
+	return nil, false
+}
+
+// add makes blocks of an object, or of each object in a list. It refuses other
+// values, which the schema check then reports as an argument.
+func (c jsonBlocks) add(out *hclsyntax.Body, head hclsyntax.ObjectConsItem, kind string, labels []hclsyntax.ObjectConsItem, value hclsyntax.Expression, path []string, dynamic bool) bool {
+	objects := []hclsyntax.Expression{value}
+	if list, ok := value.(*hclsyntax.TupleConsExpr); ok {
+		objects = list.Exprs
+	}
+	var blocks hclsyntax.Blocks
+	for _, x := range objects {
+		if literal, ok := x.(*hclsyntax.LiteralValueExpr); ok && literal.Val.IsNull() {
+			continue
+		}
+		object, ok := x.(*hclsyntax.ObjectConsExpr)
+		if !ok {
+			return false
+		}
+		b := &hclsyntax.Block{Type: kind, TypeRange: head.KeyExpr.Range(), OpenBraceRange: object.OpenRange, CloseBraceRange: object.OpenRange}
+		for _, label := range labels {
+			name, _ := jsonKey(label)
+			b.Labels = append(b.Labels, name)
+			b.LabelRanges = append(b.LabelRanges, label.KeyExpr.Range())
+		}
+		if dynamic {
+			b.Body = c.dynamic(object, path)
+		} else {
+			b.Body = c.body(object, path)
+		}
+		blocks = append(blocks, b)
+	}
+	out.Blocks = append(out.Blocks, blocks...)
+	return true
+}
+
+// dynamic reads for_each, iterator, labels and content.
+func (c jsonBlocks) dynamic(x *hclsyntax.ObjectConsExpr, path []string) *hclsyntax.Body {
+	own := *x
+	own.Items = nil
+	var content []hclsyntax.ObjectConsItem
+	for _, item := range x.Items {
+		if name, _ := jsonKey(item); name == "content" {
+			content = append(content, item)
+		} else {
+			own.Items = append(own.Items, item)
+		}
+	}
+	out := jsonBlocks{resource: ""}.body(&own, nil)
+	if a := out.Attributes["iterator"]; a != nil {
+		if name := literal(a.Expr); name != nil && name.Val.Type() == cty.String && !name.Val.IsNull() {
+			a.Expr = &hclsyntax.ScopeTraversalExpr{Traversal: hcl.Traversal{hcl.TraverseRoot{Name: name.Val.AsString(), SrcRange: a.Expr.Range()}}, SrcRange: a.Expr.Range()}
+		}
+	}
+	for _, item := range content {
+		c.add(out, item, "content", nil, item.ValueExpr, path, false)
+	}
+	return out
+}
+
+func jsonKey(item hclsyntax.ObjectConsItem) (string, bool) {
+	v, ds := item.KeyExpr.Value(nil)
+	if ds.HasErrors() || v.Type() != cty.String || v.IsNull() || !v.IsKnown() {
+		return "", false
+	}
+	return v.AsString(), true
 }

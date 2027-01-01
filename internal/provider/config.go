@@ -62,9 +62,24 @@ func (r *Registry) Functions(address string) map[string]function.Function {
 	return nil
 }
 
-func (r *Registry) ConfigurationBlock(key, name string) bool {
-	b := r.schema(key)
-	return b != nil && b.fields[name].isBlock
+// BlockAt reports whether a path of names leads to a nested block, and whether
+// its blocks have a label.
+func (r *Registry) BlockAt(resource string, path []string) (block, labeled bool) {
+	if r == nil {
+		return false, false
+	}
+	b := r.schema(resource)
+	for i, name := range path {
+		if b == nil {
+			return false, false
+		}
+		f := b.fields[name]
+		if i == len(path)-1 {
+			return f.isBlock, f.isBlock && f.mode == "map"
+		}
+		b = f.nested
+	}
+	return false, false
 }
 
 func (r *Registry) IdentityType(resource string) cty.Type {

@@ -70,7 +70,7 @@ func TestSnapshotSchemaKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !native.Type("terraform_data").HasAttribute("store") || !native.ConfigurationBlock("terraform_data", "store") || !native.IdentityType("terraform_data").Equals(cty.Object(map[string]cty.Type{"id": cty.String})) {
+	if !native.Type("terraform_data").HasAttribute("store") || !isBlockAt(native, "terraform_data", "store") || !native.IdentityType("terraform_data").Equals(cty.Object(map[string]cty.Type{"id": cty.String})) {
 		t.Fatal("the default Terraform schema lost the store block or its import identity")
 	}
 	for name, providers := range map[string]string{
@@ -132,7 +132,7 @@ func TestRequiredProviderConfiguration(t *testing.T) {
 			}
 		})
 	}
-	if !r.ConfigurationBlock(key, "settings") || r.ConfigurationBlock(key, "region") || r.ConfigurationBlock("unregistered", "settings") {
+	if !isBlockAt(r, key, "settings") || isBlockAt(r, key, "region") || isBlockAt(r, "unregistered", "settings") {
 		t.Fatal("block/attribute distinction is wrong")
 	}
 	b.rpc = func(_ context.Context, _ string, v cty.Value, _ cty.Type, _ bool) []Diagnostic {
@@ -392,4 +392,9 @@ func FuzzSchemaSnapshot(f *testing.F) {
 			}
 		}
 	})
+}
+
+func isBlockAt(r *Registry, resource string, path ...string) bool {
+	block, _ := r.BlockAt(resource, path)
+	return block
 }

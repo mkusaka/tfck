@@ -17,9 +17,9 @@ Run `go test ./internal/builtin` from the repository root. The suite compares re
 
 Use `go test -run '^$' -bench . -benchmem ./internal/builtin` to measure environment construction and conversion overhead.
 
-## Results and trade-offs
+## Results
 
-The Terraform 1.15.0 oracle agreed on all 172 deterministic JSON fixtures with Go 1.27.5, including malformed argument probes and four exact `base64gzip` strings. The gzip fixtures cover empty, ASCII, UTF-8 and multi-window inputs. An earlier experiment with Go 1.27's standard compressor produced different bytes for the same payload. The evaluator now uses a [pinned Go DEFLATE writer](flate125/README.md) with an explicit sync flush. The fixtures exercise selected cases only.
+Terraform 1.15.0 gives the same result for all deterministic fixtures, including malformed arguments and exact `base64gzip` strings. Those need the [DEFLATE writer of an older Go](flate125/README.md), because the compressor of Go 1.27 produces other bytes. The fixtures exercise selected cases only.
 
 ### Runtime-dependent functions
 
@@ -32,5 +32,3 @@ The analyzer retains a non-null string type for successful calls that require ru
 | `plantimestamp` | Defer until a plan exists. | Evaluate a local with `console -plan` in a provider-free fixture because the console prompt lacks this function. |
 | `bcrypt` | Validate arity, the 72-byte limit and integral cost up to 31. Defer salted hashes. | Compare invalid calls through `can` and check output length at cost 4. |
 | `rsadecrypt` | Reject invalid base64 or a missing PEM start marker. Retain a sensitive unknown for potential plaintext. No key parsing or decryption occurs. | Compare malformed input through `can` without supplying private keys. |
-
-After reviewing the evaluator, we moved root-independent function descriptors into immutable tables initialized with `sync.OnceValue`. A module receives its own map. Template contexts are constructed only when first used. `matchkeys` now indexes unified keys once instead of scanning the search list for every element.

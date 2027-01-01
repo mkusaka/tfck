@@ -18,7 +18,7 @@ Static diagnostics arrive first. Provider startup and validation do not block st
 | Modules | Each directory has independent open buffers. Sibling files load from disk. Dynamic watcher registration covers create, edit, rename and deletion notifications | Clients without dynamic watchers refresh on save or reopen. Configuration edits recheck open roots, including callers of shared modules outside the root. Child input files remain scoped to their own directory |
 | Hover | Variable and local types, variable null policy, direct optional object attributes, representative `each.key` and `each.value` types | Complex indexing, provider results, branch-dependent validation facts and heterogeneous values may return dynamic or no hint |
 | Completion | Builtins, declaration names, nested object fields and `each` attributes, with direct variable contract details. At the start of a line in a block, the arguments and nested blocks from the cached schema, or the inputs of the called module | Best effort during incomplete edits. Argument names need a schema cache, and native HCL. No automatic schema download |
-| Navigation and rename | Declarations, references, module sources, arguments and outputs across local modules, provider aliases, files read through `path.module`, and `each` and `count` | Dynamic keys, callers outside the workspace folders, escaped JSON offsets without source matches and state addresses are excluded. Review edits before applying |
+| Navigation and rename | Declarations, references, module sources, arguments and outputs across local modules, provider aliases, files read through `path.module`, and `each` and `count` | Dynamic keys, callers outside the workspace folders, names that JSON spells with escapes and state addresses are excluded. A resource declared in JSON cannot be renamed, since the file has no place for a `moved` block. Review edits before applying |
 | File renames | `workspace/willRenameFiles` updates local module sources and `path.module` paths when a file or directory moves | Needs a client that sends the request. Absolute paths and paths built from other expressions stay as they are |
 | Formatting | The layout of `terraform fmt` | Does not remove redundant `${...}` wrappers |
 | Quick fixes | `textDocument/codeAction` offers `quickfix` identifier replacements and honors `context.only`. A single fix is preferred | Requires diagnostic data from the current open buffer and an unambiguous native HCL range. No fixes for JSON or relocated diagnostics |
@@ -26,9 +26,7 @@ Static diagnostics arrive first. Provider startup and validation do not block st
 | Cancellation | Requests accept `$/cancelRequest`. Superseded diagnostics are canceled and checked before publication | Cancellation is cooperative. A parse or builtin call already running may finish first |
 | Output | Diagnostics show the original message followed by short Expected, Actual, Suggestion and Provider message lines when available. The code remains a separate field, and data retains the diagnostic details | Deferred checks appear as information. Diagnostics without an open primary or related range remain available through the CLI |
 
-Hover and completion do not expose object keys inferred from marked values. Outgoing byte ranges are clamped to the buffer and snap back to a UTF-8 character boundary. An incoming change that splits a UTF-16 surrogate pair is rejected.
-
-The end-to-end editor check changes `nullable` from true to false and back in one process. It compares each diagnostic set with a fresh process and verifies that a `try` fallback for an optional attribute becomes unreachable only while the parent is non-nullable.
+Hover and completion show the [contract](../../docs/nullability.md) of a variable, but no default values and no object keys inferred from marked values. Outgoing byte ranges are clamped to the buffer and snap back to a UTF-8 character boundary. An incoming change that splits a UTF-16 surrogate pair is rejected.
 
 ### Diagnostic quick fixes
 
@@ -50,9 +48,7 @@ An opened `.tfvars` or `.tfvars.json` document overrides its on-disk contents. T
 
 Explicit file renames move editor buffers and clear stale diagnostics. Explicit deletions retire the buffer. Watcher events refresh disk data while preserving unsaved buffers. Closing a module source drops its overlay and rechecks open callers against disk. Parent diagnostics can reference shared configurations without merging their declarations into parent completion or rename.
 
-The stdio suite opens documents whose disk contents disagree with their buffers. It edits both input formats, changes a JSON variable type, and checks that closing a child restores the parent call diagnostics. Unit tests compare fresh and edited snapshots across file renames and deletes. Position fuzzing checks that symbols point at their raw source spelling. The packaged smoke test also changes, renames and deletes a lockfile under a directory with URI-escaped characters. Its sessions have a 60-second watchdog. Native Windows and macOS execution is verified by the release workflow when those jobs run.
-
-## Architecture review
+## Design
 
 An editor that needs diagnostics waits for the matching document version before sending shutdown. Shutdown cancels background analysis before acknowledging the request. Exit, transport disconnection and interruption stop outstanding work. A partial frame cannot block an interrupted server.
 
@@ -69,9 +65,3 @@ Run `go test -bench . -benchmem ./internal/lsp ./internal/query` for in-process 
 Run `go test -run '^$' -bench BenchmarkEditorDiagnostics -benchmem ./internal/analysis` to measure repeated analysis of independent declarations and alias chains without protocol overhead. The parity tests compare cached and fresh reports across a deterministic sequence of module changes, input edits, aliases, cycles and provider pin changes.
 
 For whole-command measurements on real modules see [performance](../../docs/architecture.md#performance).
-
-## Nulls, optional attributes and fallback diagnostics
-
-Hover and completion details describe variable contracts independently of their display type. For a variable with a non-null default, `nullable = false` makes an explicit null select the default. A nullable variable accepts an explicit null even when its default is non-null. For object members, `optional(T)` without a non-null default allows a null result. With `optional(T, default)` and a non-null default, both omission and explicit null select that default when the parent object exists. Nullability of the parent remains independent. Hints do not print default values.
-
-A successful `try` argument can return null. In that case the later arguments are unused. Run `python3 scripts/lsp_queue.py` for real stdio diagnostics and hover checks. Run `python3 scripts/nullability.py` with Terraform on PATH or set `TFCK_TERRAFORM` to compare the concrete behavior with Terraform console and validate on isolated, provider-free inputs.
