@@ -3,7 +3,6 @@ package source
 import (
 	"go/ast"
 	"go/token"
-	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -232,18 +231,21 @@ func (s *reader) blockCount(sc scope, validators []ast.Expr) []Limit {
 
 // frameworkGroup reads a validator that relates arguments of one level, such as
 // stringvalidator.ConflictsWith(path.MatchRoot("name")).
-func (s *reader) frameworkGroup(f *goFile, e ast.Expr) (kind string, names []string) {
+func (s *reader) frameworkGroup(f *goFile, e ast.Expr, nested, object bool) (kind string, names []string) {
 	call, ok := e.(*ast.CallExpr)
 	if !ok || call.Ellipsis != token.NoPos || len(call.Args) == 0 {
 		return "", nil
 	}
-	_, name, _ := strings.Cut(helperName(scope{file: f}, call.Fun), ".")
+	helper, name, _ := strings.Cut(helperName(scope{file: f}, call.Fun), ".")
+	if object && helper != "objectvalidator" {
+		return "", nil
+	}
 	kind = map[string]string{"ConflictsWith": "ConflictsWith", "Conflicting": "ConflictsWith", "ExactlyOneOf": "ExactlyOneOf", "AtLeastOneOf": "AtLeastOneOf", "AlsoRequires": "RequiredWith"}[name]
 	if kind == "" {
 		return "", nil
 	}
 	for _, a := range call.Args {
-		name := s.rootName(f, a)
+		name := s.groupName(f, a, nested, object)
 		if name == "" {
 			return "", nil
 		}
@@ -252,9 +254,8 @@ func (s *reader) frameworkGroup(f *goFile, e ast.Expr) (kind string, names []str
 	return kind, names
 }
 
-// rootName reads path.MatchRoot("name") and, for a top-level argument, the
-// equivalent path.MatchRelative().AtParent().AtName("name").
-func (s *reader) rootName(f *goFile, e ast.Expr) string {
+// groupName reads only paths relative to the same object, or a top-level MatchRoot.
+func (s *reader) groupName(f *goFile, e ast.Expr, nested, object bool) string {
 	var steps []string
 	var arg ast.Expr
 	for {
@@ -263,7 +264,7 @@ func (s *reader) rootName(f *goFile, e ast.Expr) string {
 			break
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
+		if !ok || call.Ellipsis != token.NoPos || len(steps) == 3 {
 			return ""
 		}
 		steps = append(steps, sel.Sel.Name)
@@ -278,10 +279,12 @@ func (s *reader) rootName(f *goFile, e ast.Expr) string {
 	if !ok || arg == nil || f.locals[alias.Name] || f.imports[alias.Name] != frameworkPackages+"/path" {
 		return ""
 	}
-	if text := strings.Join(steps, " "); text != "MatchRoot" && text != "AtName AtParent MatchRelative" {
-		return ""
+	switch text := strings.Join(steps, " "); {
+	case object && text == "AtName MatchRelative", !object && text == "AtName AtParent MatchRelative", !nested && !object && text == "MatchRoot":
+		name, _ := s.text(scope{file: f}, arg)
+		return name
 	}
-	return s.name(f, arg)
+	return ""
 }
 
 // configGroups reads the ConfigValidators method of a file, where the framework
@@ -315,8 +318,8 @@ func (s *reader) configGroups(f *goFile, data bool) (out []argumentGroup) {
 			return nil
 		}
 		for _, e := range list.Elts {
-			if kind, names := s.frameworkGroup(f, e); len(names) > 1 {
-				out = append(out, argumentGroup{kind, names})
+			if kind, names := s.frameworkGroup(f, e, false, false); len(names) > 1 {
+				out = append(out, argumentGroup{kind: kind, names: names})
 			}
 		}
 	}
@@ -343,6 +346,7 @@ func returnsListOf(f *goFile, fn *ast.FuncDecl, target string) bool {
 type argumentGroup struct {
 	kind  string
 	names []string
+	sdk   bool
 }
 
 // limits reads a ValidateFunc made of the validators of the plugin SDK. Of a
@@ -567,37 +571,49 @@ func localNames(f *ast.File) map[string]bool {
 	return out
 }
 
-// argumentGroups turns the lists of a top-level argument into constraints.
-// Paths into blocks are left out.
-func argumentGroups(name string, groups map[string][]string) (out []Limit, subjects []string) {
-	for _, kind := range slices.Sorted(maps.Keys(groups)) {
-		var peers []string
-		for _, peer := range groups[kind] {
-			if strings.Contains(peer, ".") {
-				peers = nil
-				break
-			}
-			if peer != name && !slices.Contains(peers, peer) {
-				peers = append(peers, peer)
-			}
+const noSDKPrefix = "\x00"
+
+var groupKinds = map[string]string{
+	"ConflictsWith": "conflicts_with", "ExactlyOneOf": "exactly_one_of", "AtLeastOneOf": "at_least_one_of", "RequiredWith": "required_with",
+}
+
+// groupPeers drops the whole group unless every path names a field of this object.
+func groupPeers(names []string, prefix string, member func(string) bool) []string {
+	var peers []string
+	for _, path := range names {
+		name, ok := strings.CutPrefix(path, prefix)
+		if !ok || name == "" || strings.Contains(name, ".") || !member(name) {
+			return nil
 		}
-		slices.Sort(peers)
-		switch {
-		case len(peers) == 0:
-		case kind == "RequiredWith":
+		peers = append(peers, name)
+	}
+	slices.Sort(peers)
+	return slices.Compact(peers)
+}
+
+func argumentGroups(name string, groups []argumentGroup, sdkPrefix string, member func(string) bool) (out []Limit, subjects []string) {
+	for _, g := range groups {
+		prefix := ""
+		if g.sdk {
+			if sdkPrefix == noSDKPrefix {
+				continue
+			}
+			prefix = sdkPrefix
+		}
+		peers := slices.DeleteFunc(groupPeers(g.names, prefix, member), func(peer string) bool { return peer == name })
+		if g.kind == "RequiredWith" {
 			for _, peer := range peers { // The catalog names the missing argument.
 				out, subjects = append(out, Limit{Kind: "required_with", Fields: []string{name}}), append(subjects, peer)
 			}
-		default:
-			kinds := map[string]string{"ConflictsWith": "conflicts_with", "ExactlyOneOf": "exactly_one_of", "AtLeastOneOf": "at_least_one_of"}
-			out, subjects = append(out, Limit{Kind: kinds[kind], Fields: peers}), append(subjects, name)
+		} else if len(peers) > 0 {
+			out, subjects = append(out, Limit{Kind: groupKinds[g.kind], Fields: peers}), append(subjects, name)
 		}
 	}
 	return out, subjects
 }
 
 // addLimits records the limits of one argument, each group once.
-func (a *Facts) addLimits(path string, f argument) {
+func (a *Facts) addLimits(path string, f argument, sdkPrefix string, member func(string) bool) {
 	add := func(path string, c Limit) {
 		if a.Limits == nil {
 			a.Limits = map[string][]Limit{}
@@ -607,25 +623,37 @@ func (a *Facts) addLimits(path string, f argument) {
 	for _, c := range f.limits {
 		add(path, c)
 	}
-	if strings.Contains(path, ".") {
+	if len(f.groups) == 0 {
 		return
 	}
-	groups, subjects := argumentGroups(path, f.groups)
+	at := strings.LastIndexByte(path, '.') + 1
+	prefix, name := path[:at], path[at:]
+	groups, subjects := argumentGroups(name, f.groups, sdkPrefix, member)
 	for i, c := range groups {
-		repeated := false
-		for _, peer := range c.Fields { // The peers often list each other.
-			for _, other := range a.Limits[peer] {
-				if other.Kind == c.Kind && c.Kind != "required_with" && slices.Contains(other.Fields, subjects[i]) {
-					if c.Kind == "conflicts_with" {
-						c.Fields = slices.DeleteFunc(slices.Clone(c.Fields), func(name string) bool { return name == peer })
-					} else {
-						repeated = repeated || len(other.Fields) == len(c.Fields)
-					}
-				}
+		subject := subjects[i]
+		c.Fields = slices.DeleteFunc(c.Fields, func(peer string) bool {
+			if c.Kind != "conflicts_with" {
+				return false
+			}
+			return slices.ContainsFunc(a.Limits[prefix+peer], func(other Limit) bool {
+				return !other.Object && other.Kind == c.Kind && slices.Contains(other.Fields, subject)
+			})
+		})
+		if len(c.Fields) == 0 || slices.ContainsFunc(a.Limits[prefix+subject], func(other Limit) bool {
+			return !other.Object && other.Kind == c.Kind && slices.Equal(other.Fields, c.Fields)
+		}) {
+			continue
+		}
+		if c.Kind == "exactly_one_of" || c.Kind == "at_least_one_of" {
+			if slices.ContainsFunc(c.Fields, func(peer string) bool {
+				return slices.ContainsFunc(a.Limits[prefix+peer], func(other Limit) bool {
+					return !other.Object && other.Kind == c.Kind && len(other.Fields) == len(c.Fields) && slices.Contains(other.Fields, subject) &&
+						!slices.ContainsFunc(other.Fields, func(n string) bool { return n != subject && !slices.Contains(c.Fields, n) })
+				})
+			}) {
+				continue
 			}
 		}
-		if !repeated && len(c.Fields) > 0 {
-			add(subjects[i], c)
-		}
+		add(prefix+subject, c)
 	}
 }

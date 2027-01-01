@@ -85,13 +85,14 @@ type block struct {
 	fields    map[string]field
 	sensitive bool
 	// deprecated applies to the resource type itself.
-	deprecated bool
-	required   []string
-	ty         cty.Type
-	identity   cty.Type
-	functions  map[string]function.Function
-	groups     map[string][]Constraint // From the source, by top-level argument.
-	rpc        func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
+	deprecated   bool
+	required     []string
+	ty           cty.Type
+	identity     cty.Type
+	functions    map[string]function.Function
+	groups       map[string][]Constraint // From the source, by argument in this object.
+	objectGroups []Constraint            // From validators on this object itself.
+	rpc          func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic
 }
 
 type field struct {
@@ -395,26 +396,7 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 	}
 	catalog := r.catalogKey(resource)
 	if b != nil {
-		present := attrs
-		if len(b.groups) > 0 {
-			present = b.withBlocks(attrs, blocks)
-		}
-		for name, groups := range b.groups {
-			var found diagnostics
-			for _, group := range groups {
-				if len(r.rules[catalog][name]) == 0 {
-					group.checkGroup(name, present, &found)
-				}
-			}
-			for _, d := range found {
-				if d.Severity == "error" { // Unknown members leave it open.
-					if b.fields[name].sensitive || b.fields[name].isBlock {
-						d.Actual = ""
-					}
-					ds = append(ds, d)
-				}
-			}
-		}
+		b.checkGroups("", attrs, blocks, r.rules[catalog], &ds)
 	}
 	if reason := r.blocked[catalog]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
@@ -770,7 +752,11 @@ func (f field) coerceBlocks(path string, group BlockGroup, outerMarks cty.ValueM
 	for i, item := range group.Instances {
 		start := len(*ds)
 		raw := item.Value.WithMarks(outerMarks)
-		v := f.nested.normalizeBlocks(path+".", blockAttributes(raw), item.Children, ds, build, unknown)
+		attrs := blockAttributes(raw)
+		v := f.nested.normalizeBlocks(path+".", attrs, item.Children, ds, build, unknown)
+		if !item.Sample {
+			f.nested.checkGroups(path+".", attrs, item.Children, nil, ds)
+		}
 		if build {
 			v = v.WithSameMarks(raw)
 		}
@@ -995,7 +981,9 @@ func blockAttributes(v cty.Value) map[string]cty.Value {
 }
 
 func (b *block) normalizeObject(path string, v cty.Value, ds *diagnostics) cty.Value {
-	return b.normalize(path+".", blockAttributes(v), ds, true).WithSameMarks(v)
+	attrs := blockAttributes(v)
+	b.checkGroups(path+".", attrs, nil, nil, ds)
+	return b.normalize(path+".", attrs, ds, true).WithSameMarks(v)
 }
 
 func (f field) coerce(path string, v cty.Value, ds *diagnostics) cty.Value {

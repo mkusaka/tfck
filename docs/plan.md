@@ -25,7 +25,7 @@ Two principles decide most trade-offs:
 | Validation by the real provider, discovered from an initialized root, verified against the lockfile and selected by source address | Done, opt-in | [Provider notes](../internal/provider/README.md) |
 | Cached schemas for static CLI and editor diagnostics, also without a lockfile | Done | [Provider notes](../internal/provider/README.md#schema-cache) |
 | Input validation that permits what the provider rejects, without a catalog | Done for integer endpoints and string enumerations | [Rules](rules.md) |
-| Limits, replacements and defaults from the source of a provider | Done; of the plugin framework only validators of one string or integer, of the number of blocks, and of top-level arguments that depend on each other | [Rules](rules.md#limits-from-provider-source) |
+| Limits, replacements and defaults from the source of a provider | Done; of the plugin framework only validators of one string or integer, of the number of blocks, and of argument combinations at the top level and inside nested objects | [Rules](rules.md#limits-from-provider-source) |
 | Finding, renaming, moving and deleting code with all references | Done | [Query](query.md) |
 | Support for coding agents: a skill, explanations by code, repairs in JSON | Done | [README](../README.md#coding-agents) |
 | Expected and actual values, suggestions and provider text in reports, with redaction | Done | [Report schema](diagnostics.schema.json) |

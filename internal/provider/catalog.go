@@ -27,6 +27,7 @@ type Constraint struct {
 	// IgnoreCase applies to Values.
 	IgnoreCase bool `json:"ignore_case,omitempty"`
 	pattern    *regexp.Regexp
+	object     bool
 }
 
 // Interval endpoints both matter to machine consumers, including zero.
@@ -174,6 +175,10 @@ func presence(x cty.Value) (definite, possible bool) {
 
 func (c Constraint) checkGroup(name string, attrs map[string]cty.Value, ds *diagnostics) {
 	definite, possible := presence(attrs[name])
+	if c.object {
+		// Object validators count the object itself, which is already present.
+		definite, possible = true, true
+	}
 	known, upper := 0, 0
 	for _, peer := range c.Fields {
 		a, b := presence(attrs[peer])
@@ -185,8 +190,10 @@ func (c Constraint) checkGroup(name string, attrs map[string]cty.Value, ds *diag
 		}
 	}
 	var bad, maybe bool
-	switch c.Kind {
-	case "conflicts_with", "required_with":
+	switch {
+	case c.object && c.Kind == "required_with":
+		bad, maybe = upper < len(c.Fields), known < len(c.Fields)
+	case c.Kind == "conflicts_with" || c.Kind == "required_with":
 		bad, maybe = conditionalPresence(definite, possible, known, upper, c.Kind == "required_with")
 	default:
 		if definite {
@@ -284,6 +291,9 @@ func (c Constraint) Expectation(name string) string {
 	case "conflicts_with":
 		return "do not set " + names[0] + " together with any of " + peers
 	case "required_with":
+		if c.object {
+			return "set " + peers + " when " + names[0] + " is set"
+		}
 		return "set " + names[0] + " when any of these are set: " + peers
 	}
 	return ""

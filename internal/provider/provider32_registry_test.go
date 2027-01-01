@@ -44,7 +44,8 @@ func TestProvider32FieldsAndSourcePriority(t *testing.T) {
 		},
 	}}})
 	root := []Field{{Name: "nested", Required: true, Block: true}, {Name: "size", Required: true, Type: "string", Values: []string{"LARGE"}}}
-	nested := []Field{{Name: "mode", Type: "string", Values: []string{"READ", "WRITE"}, Replaces: true, Default: `"read"`}, {Name: "peer", Type: "string"}}
+	const expectation = "set mode when any of these are set: peer"
+	nested := []Field{{Name: "mode", Type: "string", Values: []string{"READ", "WRITE"}, Limit: expectation, Replaces: true, Default: `"read"`}, {Name: "peer", Type: "string", Limit: expectation}}
 	if got := r.Fields(key, nil); !reflect.DeepEqual(got, root) || r.PlainAttribute(key, "nested") || !r.PlainAttribute(key, "size") {
 		t.Fatalf("root configuration fields: %+v", got)
 	}
@@ -53,8 +54,8 @@ func TestProvider32FieldsAndSourcePriority(t *testing.T) {
 	}
 	blocks := NestedBlocks{"nested": {Instances: []BlockInstance{{Value: cty.ObjectVal(map[string]cty.Value{"peer": cty.StringVal("value")})}}}}
 	attr := map[string]cty.Value{"size": cty.StringVal("LARGE"), "nested": cty.DynamicVal}
-	if got := r.ValidateBlocks(t.Context(), key, attr, blocks); len(got) != 0 {
-		t.Fatalf("nested peer inferred a non-existent root conflict: %v", got)
+	if got := r.ValidateBlocks(t.Context(), key, attr, blocks); len(got) != 1 || got[0].Code != "TFCK-V007" || got[0].Attribute != "nested.mode" {
+		t.Fatalf("nested peer did not require nested.mode: %v", got)
 	}
 	if got := r.Constraints(key, "size"); len(got) != 1 || !slices.Equal(got[0].Values, []string{"LARGE"}) {
 		t.Fatalf("lost source-owned permitted values: %v", got)

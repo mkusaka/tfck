@@ -49,6 +49,15 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 			}
 		}
 	}
+	if len(path) > 0 {
+		for _, c := range b.objectGroups {
+			if c.Kind != "at_least_one_of" { // The object itself satisfies this validator.
+				for _, member := range c.Fields {
+					related[member] = append(related[member], c.Expectation(path[len(path)-1]))
+				}
+			}
+		}
+	}
 	var out []Field
 	for name, f := range b.fields {
 		if f.readOnly || f.deprecated {
@@ -75,10 +84,7 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 		if f.isBlock && f.max > 0 {
 			texts = append(texts, fmt.Sprintf("at most %d", f.max))
 		}
-		if len(path) == 0 {
-			texts = append(texts, related[name]...)
-		}
-		field.Limit = strings.Join(texts, "; ")
+		field.Limit = strings.Join(append(texts, related[name]...), "; ")
 		out = append(out, field)
 	}
 	slices.SortFunc(out, func(a, b Field) int { return strings.Compare(a.Name, b.Name) })
