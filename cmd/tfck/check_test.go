@@ -66,6 +66,26 @@ func TestRootsShareModules(t *testing.T) {
 	}
 }
 
+func TestSharedModuleCase(t *testing.T) {
+	root := t.TempDir()
+	const input = "variable \"enabled\" { type = bool }\n"
+	const call = input + "module \"m\" {\n source = \"../../m\"\n enabled = var.enabled\n}\n"
+	fixFixture(t, root, map[string]string{
+		".git/HEAD": "", "envs/a/main.tf": call, "envs/b/main.tf": call,
+		"m/main.tf": input + "resource \"terraform_data\" \"a\" { count = var.enabled ? 1 : 0 }\noutput \"x\" { value = terraform_data.a[0].id }\n",
+	})
+	t.Chdir(root)
+	code, out, stderr := runAt(t, "envs --offline --format json")
+	var report analysis.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 || stderr != "" || len(report.Diagnostics) != 1 {
+		t.Fatal(code, out, stderr)
+	}
+	d := report.Diagnostics[0]
+	if !strings.HasSuffix(d.Message, ", when var.enabled is false") || len(d.Cases) != 1 || string(d.Cases[0].Inputs["enabled"]) != "false" || d.MoreCases != 0 {
+		t.Fatal(out)
+	}
+}
+
 func TestFindingOrderAndLevels(t *testing.T) {
 	root := t.TempDir()
 	fixFixture(t, root, map[string]string{

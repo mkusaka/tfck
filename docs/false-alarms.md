@@ -19,6 +19,7 @@ Most came from a second form of the same code that one check did not know. So fi
 | `delay_seconds = try(var.m["b"], 80, 70000)` | Warning: 70000 can reach the argument | Only the first argument of `try` was asked whether it can fail, but 80 always wins | Unnoticed mutations, later `TestTerraformCrosscheck` by itself | `TestReachableValues` |
 | `local.all["*"].port` behind a condition | Warning: the value of another entry can reach the argument | `*` was also the internal mark for any key | Unnoticed mutations | `TestReachableValues` |
 | `lookup(local.sizes, var.env, {}).label` where the validation of `env` permits only existing keys | Warning: this fails whenever the key is missing. True, but the key is never missing | The validation was not considered | Unnoticed mutations | `TestFindingsThatTerraformConfirms` |
+| `is_read_only` and `restricted_roles` together in `datadog_dashboard` 4.35.0 | Error: the two arguments exclude each other | The provider keeps the code of the resource that it replaced, and the limits were read from there. Only code that the registered function leads to counts now | `scripts/oracle.sh` on more providers | `TestRegisteredImplementation` |
 
 ## How to look for more
 

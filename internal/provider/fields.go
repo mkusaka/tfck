@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -40,12 +41,20 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 		return nil
 	}
 	source := r.facts(qualifiedResource(resource))
+	related := map[string][]string{} // What is said about a group concerns each member.
+	for _, subject := range slices.Sorted(maps.Keys(b.groups)) {
+		for _, c := range b.groups[subject] {
+			for _, member := range append([]string{subject}, c.Fields...) {
+				related[member] = append(related[member], c.Expectation(subject))
+			}
+		}
+	}
 	var out []Field
 	for name, f := range b.fields {
 		if f.readOnly || f.deprecated {
 			continue
 		}
-		field := Field{Name: name, Required: f.required || f.isBlock && f.min > 0, Block: f.isBlock}
+		field := Field{Name: name, Required: f.required || f.isBlock && f.min > 0 && !f.allowZero, Block: f.isBlock}
 		if !f.isBlock {
 			field.Type = TypeName(f.ty)
 		}
@@ -63,7 +72,13 @@ func (r *Registry) Fields(resource string, path []string) []Field {
 				texts = append(texts, c.Expectation(name))
 			}
 		}
-		field.Limit = strings.Join(texts, ", ")
+		if f.isBlock && f.max > 0 {
+			texts = append(texts, fmt.Sprintf("at most %d", f.max))
+		}
+		if len(path) == 0 {
+			texts = append(texts, related[name]...)
+		}
+		field.Limit = strings.Join(texts, "; ")
 		out = append(out, field)
 	}
 	slices.SortFunc(out, func(a, b Field) int { return strings.Compare(a.Name, b.Name) })

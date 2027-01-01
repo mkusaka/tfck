@@ -29,6 +29,8 @@ tfck --fix                    # apply them
 tfck --format json            # exact ranges, and the edits of a repair in "fix"
 ```
 
+Read `cases` for the inputs, files or omitted defaults named in a finding, and `more_cases` for the number not shown.
+
 Use the repair of tfck if there is one: a second analysis of its module and its callers found no new error. Run `tfck` again after it, since a repair can reveal a problem that depends on an input. `"safety": "unsafe"` marks a change that needs `--unsafe` and your judgement. Repair what is left by hand, and run `tfck` again: a repair can reveal the next problem. Do not hide a finding to get a clean result. If it is wrong or intended, put `# tfck:ignore CODE reason` above the line and tell the user.
 
 ## Find code
@@ -40,7 +42,7 @@ tfck -p 'instance_type = $TYPE'               # $X is one node, $$$ any number, 
 tfck -k 'aws_instance[instance_type="t3.micro"]'
 tfck -k 'variable#size'                       # with its type, default, docs and references
 tfck -k ':unused'                             # what nothing uses
-tfck --complete 'resource "aws_sqs_queue" "q" { '   # the arguments that can follow
+tfck --complete 'resource "aws_sqs_queue" "q" { '   # its arguments, with values, limits and defaults
 tfck type 'local.subnets' --root DIR          # the type of an expression
 ```
 

@@ -23,13 +23,13 @@ func (m *module) compareReplacements(base string) {
 	type finding struct {
 		details provider.Details
 		at      hcl.Range
-		labels  []string
+		cases   []*assumption
 		// prevent_destroy is set.
 		protected bool
 	}
 	found := map[[2]string]*finding{}
 	var order [][2]string
-	compare := func(label string, before, after map[string]*objectEntry) {
+	compare := func(a *assumption, before, after map[string]*objectEntry) {
 		for _, address := range sorted(after) {
 			if before[address] == nil || m.ctx.Err() != nil {
 				continue
@@ -41,18 +41,18 @@ func (m *module) compareReplacements(base string) {
 					f = &finding{details: c.details, at: c.at, protected: after[address].preventsDestroy()}
 					found[key] = f
 					order = append(order, key)
-				} else if len(f.labels) == 0 {
+				} else if len(f.cases) == 0 {
 					continue // It holds for every input.
 				}
-				if label != "" {
-					f.labels = append(f.labels, label)
+				if a != nil {
+					f.cases = append(f.cases, a)
 				}
 			}
 		}
 	}
 	old, now := m.revision(base), m.revision(m.rootDir)
 	before, after := old.resources(nil), now.resources(nil)
-	compare("", before, after)
+	compare(nil, before, after)
 	m.compareDefaults(before, after)
 	environments := map[string]*assumption{}
 	for _, a := range old.environments() {
@@ -60,7 +60,7 @@ func (m *module) compareReplacements(base string) {
 	}
 	for _, a := range now.environments() {
 		if was := environments[a.label]; was != nil {
-			compare(a.label, old.resources(was), now.resources(&a))
+			compare(&a, old.resources(was), now.resources(&a))
 		}
 	}
 	slices.SortFunc(order, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
@@ -70,13 +70,16 @@ func (m *module) compareReplacements(base string) {
 		if f.protected {
 			message = "Changing " + key[1] + " since the base revision replaces " + key[0] + ", but prevent_destroy makes such a plan fail"
 		}
-		if len(f.labels) > 0 {
-			message += ", when " + strings.Join(f.labels[:min(len(f.labels), 4)], ", or when ")
-			if n := len(f.labels) - 4; n > 0 {
-				message += fmt.Sprintf(" and in %d more cases", n)
+		text, details, more := describeCases(f.cases, 4)
+		if text != "" {
+			message += ", when " + text
+			if more > 0 {
+				message += fmt.Sprintf(" and in %d more cases", more)
 			}
 		}
-		m.addDetails(f.details, "TFCK_REPLACE", "warning", message, f.at)
+		if d := m.addDetails(f.details, "TFCK_REPLACE", "warning", message, f.at); d != nil {
+			d.Cases, d.MoreCases = details, more
+		}
 	}
 }
 
@@ -131,7 +134,7 @@ func (r revision) environments() []assumption {
 	}
 	files := top.variableFileAssumptions(defaults)
 	if len(files) == 0 && len(defaults) > 0 {
-		return []assumption{{label: "every input with a default is omitted", values: defaults}}
+		return []assumption{omittedDefaults(defaults)}
 	}
 	return files
 }

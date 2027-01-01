@@ -19,6 +19,7 @@ import (
 	"github.com/mkusaka/tfck/internal/graph"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
 // An assumption fixes some root inputs to values that their contract permits
@@ -33,9 +34,45 @@ type assumption struct {
 	sources  map[string][]byte
 	// unaffected holds the root declarations that do not depend on values. The
 	// general analysis has already checked them.
-	unaffected map[string]bool
-	test       *testRun
-	joint      bool // Two inputs at once.
+	unaffected      map[string]bool
+	test            *testRun
+	joint           bool // Two inputs at once.
+	files           []string
+	defaultsOmitted bool
+}
+
+func omittedDefaults(values map[string]input) assumption {
+	return assumption{label: "every input with a default is omitted", values: values, defaultsOmitted: true}
+}
+
+func (a *assumption) diagnosticCase() Case {
+	switch {
+	case a.test != nil:
+		return Case{Files: []string{a.test.file}}
+	case a.supplied:
+		return Case{Files: a.files}
+	case a.defaultsOmitted:
+		return Case{DefaultsOmitted: true, Omitted: sorted(a.values)}
+	}
+	inputs := make(map[string]json.RawMessage, len(a.values))
+	for name, in := range a.values {
+		if !in.v.ContainsMarked() {
+			if raw, err := ctyjson.Marshal(in.v, in.v.Type()); err == nil {
+				inputs[name] = raw
+			}
+		}
+	}
+	return Case{Inputs: inputs}
+}
+
+func describeCases(cases []*assumption, limit int) (string, []Case, int) {
+	var labels []string
+	var details []Case
+	for _, c := range cases[:min(len(cases), limit)] {
+		labels = append(labels, c.label)
+		details = append(details, c.diagnosticCase())
+	}
+	return strings.Join(labels, ", or when "), details, len(cases) - len(labels)
 }
 
 const maxAssumptions = 512
@@ -79,7 +116,7 @@ func (m *module) assumptions() []assumption {
 	// Published modules often declare an input as optional that they need. That
 	// is a contract to review rather than a failing plan.
 	if len(defaults) > 0 {
-		out = append(out, assumption{label: "every input with a default is omitted", values: defaults})
+		out = append(out, omittedDefaults(defaults))
 	}
 	return out
 }
@@ -184,23 +221,22 @@ func (m *module) variableFileAssumptions(defaults map[string]input) []assumption
 			auto = append(auto, name)
 		}
 	})
-	loaded := false
 	for _, name := range append([]string{"terraform.tfvars", "terraform.tfvars.json"}, auto...) {
-		next, ok := m.withVariableFile(base, name)
-		base, loaded = next, loaded || ok
+		if next, ok := m.withVariableFile(base, name); ok {
+			base = next
+			base.files = append(base.files, name)
+		}
 	}
 	var out []assumption
 	for _, name := range selected {
 		if next, ok := m.withVariableFile(base, name); ok {
-			next.label = "using " + name
+			next.label, next.files = "using "+name, []string{name}
 			out = append(out, next)
 		}
 	}
-	if loaded {
-		out = append(out, base)
-	}
 	automatic := map[string]input{}
-	if loaded {
+	if len(base.files) > 0 {
+		out = append(out, base)
 		automatic = base.values
 	}
 	m.testCases = m.testAssumptions(automatic)
@@ -445,25 +481,25 @@ func (m *module) checkAssumptions() {
 	if n := failed.Load(); n > 0 && m.ctx.Err() == nil {
 		m.add("TFCK_LIMIT", "deferred", fmt.Sprintf("%d of %d cases could not be analyzed", n, len(cases)), hcl.Range{Filename: sorted(m.sources)[0], Start: hcl.InitialPos, End: hcl.InitialPos})
 	}
-	labels := map[site][]string{}
+	bySite := map[site][]*assumption{}
 	first := map[site]Diagnostic{}
 	joint := map[site]bool{}
 	var order []site
 	for i, found := range results {
 		for _, d := range found {
 			k := site{d.Code, d.Message, d.Range}
-			if cases[i].joint && labels[k] != nil && !joint[k] {
+			if cases[i].joint && bySite[k] != nil && !joint[k] {
 				continue // One of the inputs is enough.
 			}
 			joint[k] = cases[i].joint
-			if labels[k] == nil {
+			if bySite[k] == nil {
 				order, first[k] = append(order, k), d
 			}
-			labels[k] = append(labels[k], cases[i].label)
+			bySite[k] = append(bySite[k], &cases[i])
 		}
 	}
 	for _, k := range order {
-		d, when := first[k], slices.Compact(labels[k])
+		d := first[k]
 		if testFileName(filepath.Base(d.Range.File)) {
 			m.report.Diagnostics = append(m.report.Diagnostics, d)
 			if d.Severity == "error" {
@@ -471,15 +507,18 @@ func (m *module) checkAssumptions() {
 			}
 			continue
 		}
-		text := strings.Join(when[:min(len(when), 3)], ", or when ")
-		if len(when) > 3 {
-			text += fmt.Sprintf(", and in %d more cases", len(when)-3)
+		when := slices.CompactFunc(bySite[k], func(a, b *assumption) bool { return a.label == b.label })
+		text, details, more := describeCases(when, 3)
+		if more > 0 {
+			text += fmt.Sprintf(", and in %d more cases", more)
 		}
 		d.Severity, d.Certainty = "warning", "possible"
 		d.Message = strings.TrimSuffix(d.Message, ".") + ", when " + text
+		// Keep case details out of the fingerprint.
 		d.ID = ""
 		raw, _ := json.Marshal(d)
 		d.ID = fmt.Sprintf("%x", sha256.Sum256(raw))[:24]
+		d.Cases, d.MoreCases = details, more
 		m.report.Diagnostics = append(m.report.Diagnostics, d)
 	}
 }

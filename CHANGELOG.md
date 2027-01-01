@@ -16,6 +16,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.
 - Analyze boolean inputs, permitted strings and every variable file in the root as separate cases, such as `when var.create is false` or `when using prod.tfvars`.
+- Include structured `cases` and `more_cases` in JSON diagnostics without changing messages or diagnostic IDs.
 - Accept the long form `resource.TYPE.NAME`, and evaluate `lookup` on objects as Terraform does: a default can have any type, and only the selected value passes on its sensitive mark.
 - Check `terraform test` files: references, variable types, run order and assertions that fail for the values in the file.
 - Compare with a base revision (`--base REV`): renames and new instance keys without `moved` blocks, and changes that break callers of a module.
@@ -70,5 +71,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Check the body of a called module without instances, as Terraform does, and do not warn about a value in an arm that the validations rule out.
 - Analyze two inputs together if one condition depends on both. Do not apply a repair that causes an error in a root that calls the module, for some of its inputs or for all.
 - Learn limits from validators and enumeration types of the plugin framework, and from helpers that compile a pattern later. Report missing and repeated blocks of the framework, whose schemas do not limit them, and arguments or blocks that exclude or require each other, such as `subnets` and `subnet_mapping` of `aws_lb`.
+- Show in suggestions which arguments exclude or need each other, and how many blocks are permitted.
+- Find the schemas of providers that name their types at run time, such as Cloudflare, and ignore code that a provider no longer registers.
 - Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.

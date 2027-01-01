@@ -51,7 +51,8 @@ func TestBlockCountsFromSource(t *testing.T) {
 		return &tfjson.SchemaBlock{Attributes: inner.Attributes, NestedBlocks: blocks}
 	}
 	compiled, err := compile(nested(map[string]*tfjson.SchemaBlockType{
-		"rule": {NestingMode: tfjson.SchemaNestingModeList, Block: nested(map[string]*tfjson.SchemaBlockType{"part": {NestingMode: tfjson.SchemaNestingModeList, Block: inner}})},
+		"rule":  {NestingMode: tfjson.SchemaNestingModeList, Block: nested(map[string]*tfjson.SchemaBlockType{"part": {NestingMode: tfjson.SchemaNestingModeList, Block: inner}})},
+		"entry": {NestingMode: tfjson.SchemaNestingModeList, Block: inner},
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +60,10 @@ func TestBlockCountsFromSource(t *testing.T) {
 	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_disk")
 	r := &Registry{types: map[string]*block{key: compiled}}
 	one := []source.Limit{{Kind: "block_count", Min: 1, Max: 1}}
-	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{"rule": one, "rule.part": one, "name": one}}}})
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{
+		"rule": one, "rule.part": one, "name": one,
+		"entry": {{Kind: "block_count", Min: 2, Max: 4, Optional: true}},
+	}}}})
 	b := r.schema(key)
 	rule := b.fields["rule"]
 	if rule.min != 1 || rule.max != 1 || !slices.Contains(b.required, "rule") || rule.nested.fields["part"].min != 1 || !slices.Contains(rule.nested.required, "part") {
@@ -67,6 +71,45 @@ func TestBlockCountsFromSource(t *testing.T) {
 	}
 	if slices.Contains(b.required, "name") || len(b.fields["name"].limits) != 0 || compiled.fields["rule"].max != 0 || len(compiled.required) != 0 {
 		t.Error("the count applies to an attribute or changes the shared schema")
+	}
+	value := cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("test")})
+	ruleValue := cty.ObjectVal(map[string]cty.Value{"part": cty.TupleVal([]cty.Value{value})})
+	attrs := map[string]cty.Value{"rule": cty.TupleVal([]cty.Value{ruleValue}), "entry": cty.DynamicVal}
+	blocks := NestedBlocks{}
+	tests := []struct {
+		name     string
+		count    int
+		unknown  bool
+		more     uint64
+		wantFail bool
+	}{
+		{"omitted", 0, false, 0, false},
+		{"below minimum", 1, false, 0, true},
+		{"at minimum", 2, false, 0, false},
+		{"at maximum", 4, false, 0, false},
+		{"above maximum", 5, false, 0, true},
+		{"possibly zero", 0, true, 1, false},
+		{"possibly enough", 1, true, 1, false},
+		{"unbounded", 1, true, 0, false},
+	}
+	check := func(t *testing.T, d []Diagnostic, fail bool) {
+		t.Helper()
+		if !fail && len(d) != 0 || fail && (len(d) != 1 || d[0].Code != "TFCK-V005" || d[0].Attribute != "entry" || d[0].Expected != "no blocks or between 2 and 4 blocks") {
+			t.Fatalf("got %+v, want count error: %t", d, fail)
+		}
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks["entry"] = BlockGroup{Instances: slices.Repeat([]BlockInstance{{Value: value}}, tc.count), UnknownCount: tc.unknown, AdditionalMax: tc.more}
+			check(t, r.ValidateBlocks(t.Context(), key, attrs, blocks), tc.wantFail)
+		})
+	}
+	delete(attrs, "entry")
+	delete(blocks, "entry")
+	check(t, r.ValidateBlocks(t.Context(), key, attrs, blocks), false)
+	for _, v := range []cty.Value{cty.EmptyTupleVal, cty.UnknownVal(b.fields["entry"].ty), cty.TupleVal([]cty.Value{value})} {
+		attrs["entry"] = v
+		check(t, r.ValidateBlocks(t.Context(), key, attrs, blocks), v.IsKnown() && v.LengthInt() == 1)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,14 @@ import (
 
 func TestFrameworkValidators(t *testing.T) {
 	const str, num = "schema.StringAttribute", "schema.Int64Attribute"
+	const contains = `slices.Contains(v.ValueEnum().Values(), v.ValueEnum())`
+	const reject = `resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", "")`
+	const loop = `vs := v.ValueString()
+		validValues := tfslices.AppendUnique(v.ValueEnum().Values(), "")
+		for _, enumVal := range validValues {
+			if vs == string(enumVal) { return }
+		}
+		` + reject
 	enum := func(values ...string) []Limit { return []Limit{{Kind: "enum", Values: values}} }
 	ranged := func(kind string, lower, upper int64) []Limit { return []Limit{{Kind: kind, Min: lower, Max: upper}} }
 	cases := []struct {
@@ -48,7 +57,16 @@ func TestFrameworkValidators(t *testing.T) {
 		{"schema.ListAttribute", "ElementType: types.StringType, Validators: []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtMost(1))}", nil},
 		{str, "CustomType: fwtypes.EnumType[awstypes.Mode]()", enum("ON", "OFF", "")},
 		{str, "CustomType: fwtypes.StrictType[awstypes.Mode]()", enum("ON", "OFF")},
+		{str, "CustomType: fwtypes.PositiveType[awstypes.Mode]()", enum("ON", "OFF", "auto")},
 		{str, "CustomType: fwtypes.OpenType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.IgnoredType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.WarningType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.AppendWarningType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.BackwardsType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.FallsThroughType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.WrongValueType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.WrongListType[awstypes.Mode]()", nil},
+		{str, "CustomType: fwtypes.ConditionalType[awstypes.Mode]()", nil},
 		{str, "CustomType: fwtypes.EnumType[awstypes.Unlisted]()", nil},
 		{str, "CustomType: fwtypes.ARNType, Validators: []validator.String{stringvalidator.LengthAtMost(1)}", nil},
 		{str, "CustomType: fwtypes.StrictType[awstypes.Mode](), Validators: []validator.String{stringvalidator.LengthAtMost(1)}", append(enum("ON", "OFF"), ranged("length_range", 0, 1)...)},
@@ -66,12 +84,26 @@ type xType[T any] struct{}
 func XType[T any]() xType[T] { return xType[T]{} }
 func (xType[T]) ValueType(ctx context.Context) attr.Value { return X[T]{} }
 type X[T any] struct{}
-func (v X[T]) ValidateAttribute(ctx context.Context) { ` + validate + " }\n")
+func (v X[T]) ValidateAttribute(ctx context.Context, req xattr.ValidateAttributeRequest, resp *xattr.ValidateAttributeResponse) {
+	if v.IsNull() || v.IsUnknown() { return }
+	` + validate + "\n}\n")
 	}
 	files := map[string]string{
 		"go.mod": "module example.com/provider\nrequire example.com/sdk v1.0.0\n",
 		"fwtypes/types.go": "package fwtypes\n" +
-			typ("Enum", `valid := append(v.Value().Values(), ""); check(valid)`) + typ("Strict", "check(v.Value().Values())") + typ("Open", "check(v)"),
+			typ("Enum", loop) +
+			typ("Strict", `if !`+contains+` { `+reject+` }`) +
+			typ("Positive", `values := v.ValueEnum().Values(); if slices.Contains(append(values, "auto"), v.ValueEnum()) { return }
+				resp.Diagnostics.Append(diag.NewAttributeErrorDiagnostic(req.Path, "Invalid value", ""))`) +
+			typ("Open", `_ = v.ValueEnum().Values()`) +
+			typ("Ignored", `_ = `+contains+`; `+reject) +
+			typ("Warning", strings.Replace(loop, "AddAttributeError", "AddAttributeWarning", 1)) +
+			typ("AppendWarning", `if !`+contains+` { resp.Diagnostics.Append(diag.NewAttributeWarningDiagnostic(req.Path, "Invalid value", "")) }`) +
+			typ("Backwards", `if `+contains+` { `+reject+` }`) +
+			typ("FallsThrough", strings.Replace(loop, "{ return }", "{ break }", 1)) +
+			typ("WrongValue", strings.Replace(loop, "v.ValueString()", `"ON"`, 1)) +
+			typ("WrongList", `_ = v.ValueEnum().Values(); if !slices.Contains([]string{"yes", "no"}, v.ValueString()) { `+reject+` }`) +
+			typ("Conditional", `if v.ValueString() == "other" { return }; `+loop),
 		"enum/enum.go": "package enum\nimport \"" + frameworkHelpers + "stringvalidator\"\n" + `
 func Values[T any]() []string { return nil }
 func Check[T any]() validator.String { return stringvalidator.OneOf(Values[T]()...) }
@@ -112,18 +144,20 @@ func TestFrameworkBlocks(t *testing.T) {
 	blocks := []struct {
 		text     string
 		min, max int64
+		optional bool
 	}{
-		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtMost(1)}"), 1, 1},
-		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(3), listvalidator.SizeAtMost(2)}"), 0, 2},
-		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4)}"), 0, 4}, // None at all is fine.
-		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4), listvalidator.IsRequired()}"), 2, 4},
-		{block("Set", "Validators: []validator.Set{setvalidator.IsRequired(), setvalidator.SizeAtLeast(3)}"), 3, 0},
-		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(1)}"), 0, 0},
-		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(unknown)}"), 0, 0},
-		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtLeast(3), listvalidator.SizeAtMost(2)}"), 0, 0},
-		{block("List", "Validators: []validator.List{listvalidator.UniqueValues()}"), 0, 0},
-		{block("Single", "Validators: []validator.List{listvalidator.IsRequired()}"), 0, 0},
-		{"schema.ListAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0},
+		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtMost(1)}"), 1, 1, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(3), listvalidator.SizeAtMost(2)}"), 0, 2, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4)}"), 2, 4, true},
+		{block("List", "Validators: []validator.List{listvalidator.SizeBetween(2, 4), listvalidator.IsRequired()}"), 2, 4, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(2)}"), 2, 0, true},
+		{block("Set", "Validators: []validator.Set{setvalidator.IsRequired(), setvalidator.SizeAtLeast(3)}"), 3, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtLeast(1)}"), 0, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.SizeAtMost(unknown)}"), 0, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtLeast(3), listvalidator.SizeAtMost(2)}"), 0, 0, false},
+		{block("List", "Validators: []validator.List{listvalidator.UniqueValues()}"), 0, 0, false},
+		{block("Single", "Validators: []validator.List{listvalidator.IsRequired()}"), 0, 0, false},
+		{"schema.ListAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0, false},
 	}
 	// The attributes alone are less than half of the names.
 	body := "func now() { _ = schema.Schema{Attributes: map[string]schema.Attribute{\"name\": schema.StringAttribute{Required: true}}, Blocks: map[string]schema.Block{\n"
@@ -147,7 +181,7 @@ func TestFrameworkBlocks(t *testing.T) {
 	for i, b := range blocks {
 		var want []Limit
 		if b.min != 0 || b.max != 0 {
-			want = []Limit{{Kind: "block_count", Min: b.min, Max: b.max}}
+			want = []Limit{{Kind: "block_count", Min: b.min, Max: b.max, Optional: b.optional}}
 		}
 		if limits := got["x_thing"].Limits[names[i+1]]; !reflect.DeepEqual(limits, want) {
 			t.Errorf("%s: got %+v, want %+v", b.text, limits, want)
@@ -188,6 +222,70 @@ func TestFrameworkGroups(t *testing.T) {
 		}), map[string][]string{"x_thing": {"a", "b", "c"}}, nil)
 		if err != nil || !reflect.DeepEqual(got["x_thing"].Limits, tc.want) {
 			t.Errorf("%s: got %+v, want %+v (%v)", tc.name, got["x_thing"].Limits, tc.want, err)
+		}
+	}
+}
+
+// A package for each resource, whose type is named only at run time.
+func TestTypesNamedAtRunTime(t *testing.T) {
+	schema := func(kind, limit string) string {
+		return "package queue\nimport \"" + frameworkHelpers + "stringvalidator\"\nfunc " + kind + "Schema() schema.Schema { return schema.Schema{Attributes: map[string]schema.Attribute{\n" +
+			`"name": schema.StringAttribute{Required: true, Validators: []validator.String{stringvalidator.LengthAtMost(` + limit + `)}},` + "\n" +
+			`"size": schema.Int64Attribute{Optional: true}}}` + "}\n"
+	}
+	named := func(kind, suffix string) string {
+		return "package queue\nfunc (r *" + kind + ") Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {\n\tresp.TypeName = req.ProviderTypeName + \"" + suffix + "\"\n}\n"
+	}
+	files := map[string]string{
+		"go.mod":                                "module example.com/provider\n",
+		"services/queue/schema.go":              schema("Resource", "1"),
+		"services/queue/resource.go":            named("Queue", "_queue"),
+		"services/queue/data_source_schema.go":  schema("DataSource", "2"),
+		"services/queue/data_source.go":         named("DataSource", "_queue"),
+		"services/other/schema.go":              schema("Resource", "3"),
+		"services/other/resource.go":            named("Other", "_other"),
+		"services/unrelated/data_source_any.go": schema("DataSource", "4"),
+	}
+	names := []string{"name", "size"}
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_queue": names, "data.x_queue": names, "x_other": names, "data.x_other": names, "x_missing": names}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typ, limit := range map[string]int64{"x_queue": 1, "data.x_queue": 2, "x_other": 3} {
+		if !reflect.DeepEqual(got[typ].Limits["name"], []Limit{{Kind: "length_range", Max: limit}}) {
+			t.Errorf("%s: %+v, want at most %d", typ, got[typ], limit)
+		}
+	}
+	if len(got["data.x_other"].Limits)+len(got["x_missing"].Limits) != 0 {
+		t.Errorf("limits without a schema: %+v", got)
+	}
+}
+
+// The old code of a resource stays in the source after its replacement.
+func TestRegisteredImplementation(t *testing.T) {
+	resource := func(name, fields string) string {
+		return "func " + name + "() *schema.Resource { return &schema.Resource{SchemaFunc: func() map[string]*schema.Schema { return map[string]*schema.Schema{" + fields + "} }} }\n"
+	}
+	const old = `"name": {Type: schema.TypeString, Optional: true, ForceNew: true}, "size": {Type: schema.TypeInt, Optional: true, ForceNew: true}`
+	const now = `"name": {Type: schema.TypeString, Optional: true, ForceNew: true}, "size": {Type: schema.TypeInt, Optional: true}`
+	for _, tc := range []struct {
+		name, register string
+		want           []string
+	}{
+		{"the old one only", `"x_queue": resourceQueue()`, []string{"name", "size"}},
+		{"the new one", `"x_queue": resourceQueueV2()`, []string{"name"}},
+		{"through a helper", `"x_queue": wrapped()`, []string{"name"}},
+		{"built without a literal", `"x_queue": generated()`, nil},
+		{"as a function value", `"x_queue": resourceQueueV2`, []string{"name"}},
+		{"another kind of table", `"x_queue": convert()`, []string{"name"}}, // Where the two agree.
+	} {
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+			"go.mod":              "module example.com/provider\n",
+			"x/provider.go":       "package x\nvar all = map[string]any{" + tc.register + "}\nfunc wrapped() *schema.Resource { return adjust(resourceQueueV2()) }\nfunc generated() *schema.Resource { return build(specs) }\nfunc convert() Converter { return Converter{} }\n",
+			"x/resource_queue.go": "package x\n" + resource("resourceQueue", old) + resource("resourceQueueV2", now),
+		}), map[string][]string{"x_queue": {"name", "size"}}, nil)
+		if err != nil || !slices.Equal(got["x_queue"].Replace, tc.want) {
+			t.Errorf("%s: %v, want %v (%v)", tc.name, got["x_queue"].Replace, tc.want, err)
 		}
 	}
 }

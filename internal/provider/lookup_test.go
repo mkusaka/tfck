@@ -225,7 +225,7 @@ func TestSourceLimitsInRegistry(t *testing.T) {
 		t.Fatal(names)
 	}
 	name, size := byName["name"], byName["size"]
-	if name.Default != `"d"` || !slices.Equal(name.Values, []string{"A"}) || name.Limit != "" || name.Required || name.Block || name.Replaces ||
+	if name.Default != `"d"` || !slices.Equal(name.Values, []string{"A"}) || name.Limit != "do not set secret together with any of name" || byName["rule"].Limit != "do not set other together with any of rule" || name.Required || name.Block || name.Replaces ||
 		size.Limit == "" || !byName["rule"].Block || byName["rule"].Required || !byName["req"].Required {
 		t.Fatalf("%+v %+v %+v", name, size, byName)
 	}

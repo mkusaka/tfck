@@ -48,7 +48,8 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 			if limit.Kind == "block_count" {
 				if f.isBlock && (f.mode == "list" || f.mode == "set") && f.min == 0 && f.max == 0 {
 					f.min, f.max = uint64(max(limit.Min, 0)), uint64(max(limit.Max, 0))
-					if f.min > 0 {
+					f.allowZero = limit.Optional
+					if f.min > 0 && !f.allowZero {
 						out.required = append(slices.Clip(out.required), name)
 					}
 				}

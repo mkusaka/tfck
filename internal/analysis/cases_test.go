@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,5 +109,81 @@ output "port" { value = local.ports[var.env] }
 		return strings.HasSuffix(d.Message, "when every input with a default is omitted")
 	}) {
 		t.Fatal("strict does not check omitted inputs")
+	}
+}
+
+func TestCaseJSON(t *testing.T) {
+	const create = "variable \"create\" { type = bool }\n"
+	const resource = "resource \"terraform_data\" \"a\" { count = CONDITION ? 1 : 0 }\noutput \"x\" { value = terraform_data.a[0].id }"
+	const defaults = `variable "create" {
+  type = bool
+  default = true
+}
+variable "names" { default = [] }
+output "x" { value = var.names[0] }
+`
+	const environments = `variable "env" {
+  type = string
+  validation {
+    condition = contains(["dev", "prod"], var.env)
+    error_message = "Choose an environment."
+  }
+}
+`
+	for _, tc := range []struct {
+		name, source, condition string
+		files                   map[string]string
+		message, cases, more    string
+	}{
+		{"boolean", create + resource, "var.create", nil,
+			"when var.create is false", `[{"inputs":{"create":false}}]`, ""},
+		{"joint", create + "variable \"keep\" { type = bool }\n" + resource, "var.create || var.keep", nil,
+			"when var.create is false and var.keep is false", `[{"inputs":{"create":false,"keep":false}}]`, ""},
+		{"string", environments + resource, `var.env == "dev"`, nil,
+			`when var.env is "prod"`, `[{"inputs":{"env":"prod"}}]`, ""},
+		{"file", indexedModule, "", map[string]string{"envs/prod.tfvars": "n = 9"},
+			"when using envs/prod.tfvars", `[{"files":["envs/prod.tfvars"]}]`, ""},
+		{"automatic files", indexedModule, "", map[string]string{"terraform.tfvars": "n = 9", "a.auto.tfvars": `name = "b"`, "prod.tfvars": `name = "c"`},
+			"when using prod.tfvars, or when Terraform loads its automatic variable files", `[{"files":["prod.tfvars"]},{"files":["terraform.tfvars","a.auto.tfvars"]}]`, ""},
+		{"defaults", defaults, "", nil,
+			"when every input with a default is omitted", `[{"defaults_omitted":true,"omitted":["create","names"]}]`, ""},
+		{"sensitive", strings.Replace(environments, "type = string", "type = string\n  sensitive = true", 1) + resource, `var.env == "dev"`, nil,
+			"", "", ""},
+		{"ephemeral", strings.Replace(environments, "type = string", "type = string\n  ephemeral = true", 1) + resource, `var.env == "dev"`, nil,
+			"", "", ""},
+		{"test run", `variable "names" { type = list(string) }
+output "x" { value = var.names[0] }`, "", map[string]string{"a.tftest.hcl": "run \"empty\" {\n variables { names = [] }\n}"},
+			`when run "empty" in a.tftest.hcl executes`, `[{"files":["a.tftest.hcl"]}]`, ""},
+		{"more cases", indexedModule, "", map[string]string{"a.tfvars": "n = 9", "b.tfvars": "n = 9", "c.tfvars": "n = 9", "d.tfvars": "n = 9", "e.tfvars": "n = 9"},
+			"when using a.tfvars, or when using b.tfvars, or when using c.tfvars, and in 2 more cases", `[{"files":["a.tfvars"]},{"files":["b.tfvars"]},{"files":["c.tfvars"]}]`, "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := withFiles(t, snapshot(t, strings.Replace(tc.source, "CONDITION", tc.condition, 1)), tc.files)
+			opt.Cases = true
+			raw, err := json.Marshal(check(t, opt).Diagnostics)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ds []struct {
+				Message   string
+				Cases     json.RawMessage `json:"cases"`
+				MoreCases json.RawMessage `json:"more_cases"`
+			}
+			if err := json.Unmarshal(raw, &ds); err != nil {
+				t.Fatal(err)
+			}
+			var message, cases, more string
+			for _, d := range ds {
+				if _, when, ok := strings.Cut(d.Message, ", when "); ok || d.Cases != nil || d.MoreCases != nil {
+					if message != "" || !ok {
+						t.Fatalf("unexpected case finding: %s", raw)
+					}
+					message, cases, more = "when "+when, string(d.Cases), string(d.MoreCases)
+				}
+			}
+			if message != tc.message || cases != tc.cases || more != tc.more {
+				t.Fatalf("got %q, %s, %q; want %q, %s, %q", message, cases, more, tc.message, tc.cases, tc.more)
+			}
+		})
 	}
 }
