@@ -276,3 +276,47 @@ func TestLiveSDK(t *testing.T) {
 		t.Fatal("SDKv2 client did not detach")
 	}
 }
+
+// The path of a provider diagnostic selects the value to show, and keys of
+// collections never appear.
+func TestRPCDiagnosticPaths(t *testing.T) {
+	s := cty.StringVal
+	config := cty.ObjectVal(map[string]cty.Value{
+		"list": cty.ListVal([]cty.Value{s("a"), s("b")}), "map": cty.MapVal(map[string]cty.Value{"private": s("m")}),
+		"unknown": cty.UnknownVal(cty.List(cty.String)),
+	})
+	root := tftypes.NewAttributePath()
+	list := root.WithAttributeName("list")
+	for _, tc := range []struct {
+		path      *tftypes.AttributePath
+		attribute string
+		actual    string
+		top       bool
+	}{
+		{list.WithElementKeyInt(1), "list", `"b"`, false},
+		{root.WithAttributeName("map").WithElementKeyString("private"), "map", `"m"`, false},
+		{root.WithAttributeName("unknown").WithElementKeyInt(0), "unknown", "", false},
+		{list.WithElementKeyInt(7).WithAttributeName("x"), "list.x", "", false},
+		// A placeholder that is not a name, so no message repeats it.
+		{root.WithAttributeName("a b"), "\x00", "", false},
+		{root.WithAttributeName("list"), "list", "", true},
+	} {
+		d := rpcDiagnostic(false, tc.path, "s", "d", config)
+		if d.Attribute != tc.attribute || tc.actual != "" && d.Actual != tc.actual || d.topLevel != tc.top || strings.Contains(d.Attribute+d.Message, "private") {
+			t.Errorf("%v: %q %q %v", tc.path, d.Attribute, d.Actual, d.topLevel)
+		}
+		if tc.actual == "" && (strings.Contains(d.Actual, "private") || d.Actual == `"a"`) {
+			t.Error(tc.path, d.Actual)
+		}
+		if w := rpcDiagnostic(true, tc.path, "s", "d", config); w.topLevel || w.Severity != "warning" {
+			t.Error(w)
+		}
+	}
+	if got := printable("a\u200bb\tc\x07"); got != "ab c" {
+		t.Fatalf("%q", got)
+	}
+	long := strings.Repeat("é", 1025)
+	if got := boundedProviderText(long); got != strings.Repeat("é", 1021)+"..." || boundedProviderText(long[:2048]) != long[:2048] {
+		t.Fatal(len(got))
+	}
+}

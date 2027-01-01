@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"io"
 	"maps"
+	"math"
 	"path"
 	"reflect"
 	"regexp"
@@ -380,8 +382,8 @@ func (s *providerSource) defaultValue(f *sourceFile, e ast.Expr) string {
 				return strconv.Quote(text)
 			}
 		case token.INT, token.FLOAT:
-			if n, err := strconv.ParseFloat(strings.ReplaceAll(x.Value, "_", ""), 64); err == nil {
-				return strconv.FormatFloat(n, 'g', -1, 64)
+			if n, _ := constant.Float64Val(constant.ToFloat(constant.MakeFromLiteral(x.Value, x.Kind, 0))); !math.IsInf(n, 0) {
+				return strconv.FormatFloat(n, 'f', -1, 64)
 			}
 		}
 	case *ast.UnaryExpr:

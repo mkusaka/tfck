@@ -69,3 +69,31 @@ func TestProbeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeFilters(t *testing.T) {
+	calls := 0
+	b := &block{ty: cty.Object(map[string]cty.Type{"a": cty.Number, "s": cty.Number}), fields: map[string]field{"a": {ty: cty.Number}, "s": {ty: cty.Number, sensitive: true}}}
+	b.rpc = func(context.Context, string, cty.Value, cty.Type, bool) []Diagnostic {
+		calls++
+		return []Diagnostic{rpcDiagnostic(false, tftypes.NewAttributePath().WithAttributeName("a"), "", "", cty.NilVal)}
+	}
+	r := &Registry{types: map[string]*block{"x": b, "plain": {}}}
+	unknown, one := cty.UnknownVal(cty.Number), cty.NumberIntVal(1)
+	probe := func(resource, name string, value, witness cty.Value) bool {
+		_, ok := r.Probe(t.Context(), resource, name, map[string]cty.Value{name: value}, nil, nil, witness)
+		return ok
+	}
+	if !probe("x", "a", unknown, one) || calls != 1 {
+		t.Fatal("expected a probe")
+	}
+	for i, got := range []bool{
+		probe("plain", "a", unknown, one), probe("none", "a", unknown, one),
+		probe("x", "nope", unknown, one), probe("x", "s", unknown, one),
+		probe("x", "a", one, one), probe("x", "a", cty.NilVal, one), probe("x", "a", unknown.Mark("m"), one),
+		probe("x", "a", unknown, cty.NilVal), probe("x", "a", unknown, one.Mark("m")), probe("x", "a", unknown, unknown), probe("x", "a", unknown, cty.NullVal(cty.Number)),
+	} {
+		if got || calls != 1 {
+			t.Fatal("probed", i)
+		}
+	}
+}

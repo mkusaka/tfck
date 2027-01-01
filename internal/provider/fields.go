@@ -102,7 +102,7 @@ func (r *Registry) TypeNames(kind string) []string {
 		}
 	}
 	for key := range r.types {
-		_, name, _ := strings.CutLast(key, "/")
+		_, name := resourceParts(key)
 		add(name)
 	}
 	if r.cached != nil {

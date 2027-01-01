@@ -132,3 +132,106 @@ func TestExpiredProviderRPC(t *testing.T) {
 		}
 	}
 }
+
+// answer5 and answer6 give the same reply to every kind of validation.
+type answer5 struct {
+	mock5
+	diagnostics []*v5.Diagnostic
+	err         error
+	empty       bool
+	calls       *[]string
+}
+
+type answer6 struct {
+	mock6
+	diagnostics []*v6.Diagnostic
+	err         error
+	empty       bool
+	calls       *[]string
+}
+
+func reply[T any](calls *[]string, call string, empty bool, err error, v T) (*T, error) {
+	*calls = append(*calls, call)
+	if empty {
+		return nil, err
+	}
+	return &v, err
+}
+
+func (a answer5) PrepareProviderConfig(context.Context, *v5.PrepareProviderConfigRequest) (*v5.PrepareProviderConfigResponse, error) {
+	return reply(a.calls, "config", a.empty, a.err, v5.PrepareProviderConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer5) ValidateDataSourceConfig(_ context.Context, r *v5.ValidateDataSourceConfigRequest) (*v5.ValidateDataSourceConfigResponse, error) {
+	return reply(a.calls, "data "+r.TypeName, a.empty, a.err, v5.ValidateDataSourceConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer5) ValidateEphemeralResourceConfig(_ context.Context, r *v5.ValidateEphemeralResourceConfigRequest) (*v5.ValidateEphemeralResourceConfigResponse, error) {
+	return reply(a.calls, "ephemeral "+r.TypeName, a.empty, a.err, v5.ValidateEphemeralResourceConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer5) ValidateResourceTypeConfig(_ context.Context, r *v5.ValidateResourceTypeConfigRequest) (*v5.ValidateResourceTypeConfigResponse, error) {
+	return reply(a.calls, "resource "+r.TypeName, a.empty, a.err, v5.ValidateResourceTypeConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer6) ValidateProviderConfig(context.Context, *v6.ValidateProviderConfigRequest) (*v6.ValidateProviderConfigResponse, error) {
+	return reply(a.calls, "config", a.empty, a.err, v6.ValidateProviderConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer6) ValidateDataResourceConfig(_ context.Context, r *v6.ValidateDataResourceConfigRequest) (*v6.ValidateDataResourceConfigResponse, error) {
+	return reply(a.calls, "data "+r.TypeName, a.empty, a.err, v6.ValidateDataResourceConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer6) ValidateEphemeralResourceConfig(_ context.Context, r *v6.ValidateEphemeralResourceConfigRequest) (*v6.ValidateEphemeralResourceConfigResponse, error) {
+	return reply(a.calls, "ephemeral "+r.TypeName, a.empty, a.err, v6.ValidateEphemeralResourceConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func (a answer6) ValidateResourceConfig(_ context.Context, r *v6.ValidateResourceConfigRequest) (*v6.ValidateResourceConfigResponse, error) {
+	return reply(a.calls, "resource "+r.TypeName, a.empty, a.err, v6.ValidateResourceConfigResponse{Diagnostics: a.diagnostics})
+}
+
+func TestProtocolReplies(t *testing.T) {
+	canceled, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, tc := range []struct {
+		name, call string
+		data       bool
+	}{
+		{configName, "config", false}, {"x", "data x", true}, {"ephemeral.x", "ephemeral x", false}, {"x", "resource x", false},
+	} {
+		// An unusable reply defers the check instead of passing it.
+		for _, reply := range []struct {
+			empty   bool
+			err     error
+			ctx     context.Context
+			entries int
+			want    []string
+		}{
+			{false, nil, t.Context(), 0, nil},
+			{true, nil, t.Context(), 0, []string{"deferred"}},
+			{false, errors.New("private"), t.Context(), 0, []string{"deferred"}},
+			{false, nil, canceled, 0, []string{"deferred"}},
+			{false, nil, t.Context(), 1, []string{"warning", "error", "deferred", "deferred"}},
+		} {
+			var calls []string
+			a := answer5{err: reply.err, empty: reply.empty, calls: &calls}
+			b := answer6{err: reply.err, empty: reply.empty, calls: &calls}
+			if reply.entries > 0 {
+				a.diagnostics = []*v5.Diagnostic{{Severity: v5.DiagnosticSeverityWarning}, {Severity: v5.DiagnosticSeverityError}, {}, nil}
+				b.diagnostics = []*v6.Diagnostic{{Severity: v6.DiagnosticSeverityWarning}, {Severity: v6.DiagnosticSeverityError}, {}, nil}
+			}
+			for _, got := range [][]Diagnostic{validate5(reply.ctx, a, tc.name, tc.data, nil, cty.NilVal), validate6(reply.ctx, b, tc.name, tc.data, nil, cty.NilVal)} {
+				var severities []string
+				for _, d := range got {
+					severities = append(severities, d.Severity)
+				}
+				if !slices.Equal(severities, reply.want) {
+					t.Error(tc.call, severities, reply.want)
+				}
+			}
+			if !slices.Equal(calls, []string{tc.call, tc.call}) {
+				t.Error(calls, tc.call)
+			}
+		}
+	}
+}

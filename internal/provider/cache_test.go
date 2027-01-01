@@ -3,6 +3,7 @@ package provider
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -244,5 +245,59 @@ func seedSchemaCacheFuzz(f *testing.F) func(string) {
 		}
 		_ = decodeCachedEntry("sample_item", []byte(input))
 		_ = decodeCachedEntry(configName, []byte(input))
+	}
+}
+
+func TestCachedEntriesAreChecked(t *testing.T) {
+	t.Setenv("TFCK_CACHE_DIR", filepath.Join(t.TempDir(), "schemas"))
+	id := cacheIdentity{cacheTestAddress, "1.2.3", cacheTestHash, schemaCacheFormat}
+	block := tfjson.Schema{Block: &tfjson.SchemaBlock{}}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx    context.Context
+		schema *typ.GetProviderSchemaResponse
+		id     cacheIdentity
+	}{
+		"canceled":  {canceled, &typ.GetProviderSchemaResponse{}, id},
+		"type name": {t.Context(), &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{"a b": block}}, id}, "large header": {t.Context(), &typ.GetProviderSchemaResponse{}, cacheIdentity{strings.Repeat("a", maxCacheIdentity), "1.2.3", cacheTestHash, schemaCacheFormat}},
+	} {
+		if err := writeSchemaCache(tc.ctx, tc.id, tc.schema); err != errSchemaCacheWrite {
+			t.Error(name, err)
+		}
+	}
+	if err := writeSchemaCache(t.Context(), id, &typ.GetProviderSchemaResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"x_item": true, "data.x": true, "ephemeral.x": true, "action.x": true, configName: true,
+		"other.x": false, "data.": false, "data.a b": false, "a b": false, "": false, "../x": false,
+	} {
+		if validCachedEntry(name) != want {
+			t.Error(name)
+		}
+		data := testCacheArchive(t, id, map[string]string{name: "{}"})
+		if name != "" && (decodeSchemaArchive(bytes.NewReader(data), int64(len(data)), id) != nil) != want {
+			t.Error("archive", name)
+		}
+	}
+	empty := testCacheArchive(t, id, nil)
+	for _, size := range []int64{0, -1} {
+		if decodeSchemaArchive(bytes.NewReader(empty), size, id) != nil {
+			t.Error(size)
+		}
+	}
+	for _, entry := range []string{`{"block":{},"functions":{}}`, `{"block":{},"identity":{"attributes":{"a b":{"type":"string"}}}}`, `{"block":{},"identity":{"attributes":{"id":{}}}}`} {
+		if b := decodeCachedEntry("x_item", []byte(entry)); b != nil {
+			t.Error(entry)
+		}
+	}
+	if decodeCachedEntry("data.x", []byte(`{"block":{},"identity":{"attributes":{}}}`)) != nil || decodeCachedEntry(configName, []byte(`{"identity":{"attributes":{}}}`)) != nil {
+		t.Error("only resources have an identity")
+	}
+	for hash, want := range map[string]bool{cacheTestHash: true, "h2:" + cacheTestHash[3:]: false, cacheTestHash[:len(cacheTestHash)-1]: false, "h1:" + strings.Repeat("!", 44): false, "h1:" + strings.Repeat("A", 44): false} {
+		if validH1(hash) != want {
+			t.Error(hash)
+		}
 	}
 }
