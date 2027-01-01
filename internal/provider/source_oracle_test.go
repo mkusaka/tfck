@@ -176,7 +176,7 @@ func outside(c source.Limit) (cty.Value, bool) {
 	switch c.Kind {
 	case "enum":
 		return cty.StringVal("no such value"), true
-	case "integer_range":
+	case "integer_range", "number_range":
 		if c.Max < math.MaxInt32 {
 			return cty.NumberIntVal(c.Max + 1), true
 		}
@@ -217,6 +217,18 @@ func only(ty cty.Type, path []string, v cty.Value) (cty.Value, bool) {
 				return cty.SetVal([]cty.Value{empty}), true
 			}
 			return cty.NilVal, false // A set drops equal blocks.
+		}
+		if ty.IsCollectionType() && ty.ElementType().IsPrimitiveType() { // One element.
+			element, ok := only(ty.ElementType(), nil, v)
+			switch {
+			case !ok:
+				return cty.NilVal, false
+			case ty.IsListType():
+				return cty.ListVal([]cty.Value{element}), true
+			case ty.IsSetType():
+				return cty.SetVal([]cty.Value{element}), true
+			}
+			return cty.MapVal(map[string]cty.Value{"k": element}), true
 		}
 		if v.Type() == ty {
 			return v, true

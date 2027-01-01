@@ -11,6 +11,32 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+func TestLimitsOfElements(t *testing.T) {
+	compiled := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"kinds": {AttributeType: cty.Set(cty.String), Optional: true}}})
+	key := ResourceKey("registry.terraform.io/hashicorp/x", "x_rule")
+	r := &Registry{types: map[string]*block{key: compiled}}
+	r.WithSource(SourceFacts{Types: map[string]source.Facts{key: {Limits: map[string][]source.Limit{"kinds": {{Kind: "enum", Values: []string{"A", "B"}, Each: true}}}}}})
+	text := cty.StringVal
+	for _, tc := range []struct {
+		value cty.Value
+		want  string // The element that is shown.
+	}{
+		{cty.SetVal([]cty.Value{text("A"), text("B")}), ""},
+		{cty.SetVal([]cty.Value{text("A"), text("C")}), `"C"`},
+		{cty.TupleVal([]cty.Value{text("A"), text("C")}), `"C"`},
+		{cty.TupleVal([]cty.Value{cty.UnknownVal(cty.String), text("C")}), `"C"`},
+		{cty.TupleVal([]cty.Value{cty.UnknownVal(cty.String), text("A")}), ""},
+		{cty.SetValEmpty(cty.String), ""},
+		{cty.NullVal(cty.Set(cty.String)), ""},
+		{cty.UnknownVal(cty.Set(cty.String)), ""},
+	} {
+		ds := r.Validate(t.Context(), key, map[string]cty.Value{"kinds": tc.value})
+		if tc.want == "" && len(ds) != 0 || tc.want != "" && (len(ds) != 1 || ds[0].Code != "TFCK-V007" || ds[0].Actual != tc.want) {
+			t.Errorf("%#v: %+v", tc.value, ds)
+		}
+	}
+}
+
 func TestGroupsWithBlocks(t *testing.T) {
 	inner := &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}
 	compiled := mustCompile(t, &tfjson.SchemaBlock{
@@ -114,7 +140,7 @@ func TestBlockCountsFromSource(t *testing.T) {
 }
 
 func TestLimitsFromSource(t *testing.T) {
-	names := []string{"size", "kind", "odd", "local", "any", "name", "prefix", "port", "days", "image", "snapshot"}
+	names := []string{"size", "kind", "odd", "local", "any", "name", "prefix", "port", "days", "image", "snapshot", "share"}
 	limits := map[string][]source.Limit{
 		"size":   {{Kind: "enum", Values: []string{"s", "m"}}},
 		"kind":   {{Kind: "enum", Values: []string{"A", "B"}, IgnoreCase: true}, {Kind: "required_with", Fields: []string{"days"}}},
@@ -122,13 +148,14 @@ func TestLimitsFromSource(t *testing.T) {
 		"prefix": {{Kind: "conflicts_with", Fields: []string{"name"}}},
 		"port":   {{Kind: "integer_range", Min: 1, Max: 65535}},
 		"days":   {{Kind: "integer_range", Min: -1, Max: math.MaxInt64}},
+		"share":  {{Kind: "number_range", Min: 0, Max: 1}},
 		"image":  {{Kind: "exactly_one_of", Fields: []string{"snapshot"}}},
 	}
 	attrs := map[string]*tfjson.SchemaAttribute{}
 	for _, name := range names {
 		attrs[name] = &tfjson.SchemaAttribute{AttributeType: cty.String, Optional: true}
 	}
-	attrs["port"].AttributeType, attrs["days"].AttributeType = cty.Number, cty.Number
+	attrs["port"].AttributeType, attrs["days"].AttributeType, attrs["share"].AttributeType = cty.Number, cty.Number, cty.Number
 	compiled, err := compile(&tfjson.SchemaBlock{Attributes: attrs})
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +173,8 @@ func TestLimitsFromSource(t *testing.T) {
 		{map[string]cty.Value{"image": image, "size": cty.StringVal("M")}, "size"},
 		{map[string]cty.Value{"image": image, "name": cty.StringVal("b")}, "name"},
 		{map[string]cty.Value{"image": image, "port": cty.NumberIntVal(0)}, "port"},
+		{map[string]cty.Value{"image": image, "share": cty.NumberFloatVal(0.5)}, ""},
+		{map[string]cty.Value{"image": image, "share": cty.NumberFloatVal(1.5)}, "share"},
 		{map[string]cty.Value{"image": image, "days": cty.NumberIntVal(1)}, "kind"},
 		{map[string]cty.Value{"image": image, "size": cty.UnknownVal(cty.String)}, ""},
 		{map[string]cty.Value{"image": cty.UnknownVal(cty.String)}, ""},

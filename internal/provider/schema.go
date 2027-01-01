@@ -103,6 +103,7 @@ type field struct {
 	allowZero                                                               bool // A source validator applies the minimum only to nonempty blocks.
 	documented                                                              *Constraint
 	limits                                                                  []Constraint // From the source of the provider.
+	elements                                                                []Constraint // The same for the elements of a collection.
 	dynamic                                                                 bool         // Some part has no fixed type.
 	fills                                                                   bool         // The provider can compute some part of a configured value.
 }

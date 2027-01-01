@@ -89,6 +89,25 @@ func (f field) checkDocumented(path string, v cty.Value, ds *diagnostics) {
 			}
 		}
 	}
+	if t := v.Type(); len(f.elements) > 0 && (t.IsCollectionType() || t.IsTupleType()) && v.IsKnown() && !v.IsNull() {
+		raw, outer := v.Unmark()
+		for it := raw.ElementIterator(); it.Next(); {
+			_, element := it.Element()
+			if !element.IsKnown() {
+				continue
+			}
+			for _, c := range f.elements {
+				start := len(*ds)
+				c.check(path, map[string]cty.Value{path: element.WithMarks(outer)}, ds)
+				if len(*ds) > start {
+					if f.sensitive {
+						(*ds)[start].Actual = ""
+					}
+					return
+				}
+			}
+		}
+	}
 	c := f.documented
 	if c == nil || !v.IsKnown() || v.IsNull() {
 		return
@@ -109,7 +128,7 @@ func (c Constraint) Permits(v cty.Value) bool {
 			valid = valid || strings.EqualFold(value, v.AsString())
 		}
 		return valid
-	case c.Kind == "integer_range" && v.Type() == cty.Number:
+	case (c.Kind == "integer_range" || c.Kind == "number_range") && v.Type() == cty.Number:
 		// Fractions between the endpoints are not this check's concern.
 		return v.GreaterThanOrEqualTo(cty.NumberIntVal(c.Min)).True() && v.LessThanOrEqualTo(cty.NumberIntVal(c.Max)).True()
 	case c.Kind == "regex" && c.pattern != nil && v.Type() == cty.String:
