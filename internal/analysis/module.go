@@ -97,8 +97,11 @@ func (opt Options) withShared() Options {
 	if opt.Cache == nil {
 		opt.Cache = new(SyntaxCache)
 	}
-	if opt.disk == nil {
-		opt.disk, opt.syntaxMemo = new(diskFiles), new(syntaxMemo)
+	if opt.Disk == nil {
+		opt.Disk = new(Disk)
+	}
+	if opt.syntaxMemo == nil {
+		opt.syntaxMemo = new(syntaxMemo)
 	}
 	return opt
 }
@@ -204,7 +207,7 @@ func (s *session) newModule(parent *module, dir, prefix string, inputs map[strin
 		"terraform": cty.ObjectVal(map[string]cty.Value{
 			"workspace": cty.UnknownVal(cty.String),
 			"applying":  cty.UnknownVal(cty.Bool).RefineNotNull().Mark("ephemeral"),
-		})}, Functions: builtin.ModuleScope(s.rootDir, dir)}
+		})}, Functions: builtin.ModuleScope(s.rootDir, dir, &s.Disk.functions)}
 	return &module{session: s, dir: dir, prefix: prefix, parent: parent, base: base, inputs: inputs}
 }
 func (s *session) parse(name string, b []byte) parsed {
@@ -235,7 +238,7 @@ var top = hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 
 func (m *module) read() error {
 	files := map[string][]byte{}
-	entries, err := m.disk.readDir(filepath.Join(m.rootDir, m.dir))
+	entries, err := m.Disk.ReadDir(filepath.Join(m.rootDir, m.dir))
 	if err != nil && (m.Files == nil || !errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
@@ -270,7 +273,7 @@ func (m *module) read() error {
 		b := files[name]
 		if b == nil {
 			var err error
-			b, err = m.disk.readFile(filepath.Join(m.rootDir, name))
+			b, err = m.Disk.ReadFile(filepath.Join(m.rootDir, name))
 			if err != nil {
 				return err
 			}
@@ -625,7 +628,7 @@ func (m *module) loadChild(b *hcl.Block, attrs hcl.Attributes, args map[string]i
 			return nil
 		}
 	}
-	real, err := filepath.EvalSymlinks(filepath.Join(root, dir))
+	real, err := m.Disk.evalSymlinks(filepath.Join(root, dir))
 	if err != nil && errors.Is(err, os.ErrNotExist) && m.hasVirtualDir(root, dir) {
 		real = filepath.Join(root, dir)
 		err = nil

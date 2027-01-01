@@ -4,22 +4,28 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/mkusaka/tfck/internal/builtin"
 )
 
-// diskFiles is one view of the files that an analysis reads. The analyses of
-// its cases share the view, so they agree on the source and read it once.
-type diskFiles struct {
-	mu    sync.Mutex
-	files map[string][]byte
-	dirs  map[string][]os.DirEntry
+// Disk is one view of the files that a command reads. The analyses of several
+// roots and of their cases share it, so they agree on the source and read it
+// once. The zero value is ready to use.
+type Disk struct {
+	files, dirs, links, manifests, locks memo
+	functions                            builtin.Reads
 }
 
-func (d *diskFiles) readFile(path string) ([]byte, error) {
-	return readOnce(d, func() *map[string][]byte { return &d.files }, path, os.ReadFile)
+func (d *Disk) ReadFile(path string) ([]byte, error) {
+	return once(&d.files, path, func() ([]byte, error) { return os.ReadFile(path) })
 }
 
-func (d *diskFiles) readDir(path string) ([]os.DirEntry, error) {
-	return readOnce(d, func() *map[string][]os.DirEntry { return &d.dirs }, path, os.ReadDir)
+func (d *Disk) ReadDir(path string) ([]os.DirEntry, error) {
+	return once(&d.dirs, path, func() ([]os.DirEntry, error) { return os.ReadDir(path) })
+}
+
+func (d *Disk) evalSymlinks(path string) (string, error) {
+	return once(&d.links, path, func() (string, error) { return filepath.EvalSymlinks(path) })
 }
 
 // source prefers an open editor buffer to the file.
@@ -30,26 +36,25 @@ func (m *module) source(name string) ([]byte, error) {
 		}
 		return b, nil
 	}
-	return m.disk.readFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
+	return m.Disk.ReadFile(filepath.Join(m.rootDir, filepath.FromSlash(name)))
 }
 
-func readOnce[T any](d *diskFiles, files func() *map[string]T, path string, read func(string) (T, error)) (T, error) {
-	known := files()
-	d.mu.Lock()
-	v, ok := (*known)[path]
-	d.mu.Unlock()
-	if ok {
-		return v, nil
+// memo keeps the first result for each key. Callers that ask at the same time
+// wait for it.
+type memo struct{ entries sync.Map }
+
+func once[T any](m *memo, key string, read func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
 	}
-	v, err := read(path)
-	if err != nil {
-		return v, err
+	entry, ok := m.entries.Load(key)
+	if !ok {
+		entry, _ = m.entries.LoadOrStore(key, sync.OnceValue(func() any {
+			v, err := read()
+			return result{v, err}
+		}))
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if *known == nil {
-		*known = map[string]T{}
-	}
-	(*known)[path] = v
-	return v, nil
+	r := entry.(func() any)().(result)
+	return r.value, r.err
 }

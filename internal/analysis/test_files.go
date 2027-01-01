@@ -45,7 +45,7 @@ func testFileName(name string) bool {
 func (m *module) ownFiles(visit func(dir string, depth int, entry os.DirEntry)) {
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
-		entries, err := m.disk.readDir(filepath.Join(m.rootDir, dir))
+		entries, err := m.Disk.ReadDir(filepath.Join(m.rootDir, dir))
 		if err != nil || depth > 0 && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) }) {
 			return
 		}
@@ -66,7 +66,7 @@ func (m *module) ownFiles(visit func(dir string, depth int, entry os.DirEntry)) 
 // configuration of its own. Its files then test the parent module.
 func (m *module) testAssumptions(automatic map[string]input) []assumption {
 	configured := func(dir string) bool {
-		entries, _ := m.disk.readDir(dir)
+		entries, _ := m.Disk.ReadDir(dir)
 		return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return configName(e.Name()) })
 	}
 	if filepath.Base(m.rootDir) == "tests" && configured(filepath.Dir(m.rootDir)) {
@@ -88,7 +88,7 @@ func (m *module) testAssumptions(automatic map[string]input) []assumption {
 	}
 	m.ownFiles(visit)
 	if configured(filepath.Join(m.rootDir, "tests")) {
-		entries, _ := m.disk.readDir(filepath.Join(m.rootDir, "tests"))
+		entries, _ := m.Disk.ReadDir(filepath.Join(m.rootDir, "tests"))
 		for _, entry := range entries {
 			visit("tests", 1, entry)
 		}
@@ -175,7 +175,7 @@ func (m *module) testModuleRoot(b *hcl.Block) (string, bool) {
 		return "", false
 	}
 	dir := filepath.Join(m.rootDir, filepath.FromSlash(v.AsString()))
-	entries, err := m.disk.readDir(dir)
+	entries, err := m.Disk.ReadDir(dir)
 	if os.IsNotExist(err) {
 		m.add("TFCK_MODULE", "error", "Module directory does not exist", a.Expr.Range())
 	}

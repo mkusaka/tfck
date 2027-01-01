@@ -53,6 +53,7 @@ func check(args []string, out, errOut io.Writer) int {
 		if exit, done := r.fix(ctx, open(), where); done {
 			return exit
 		}
+		where.disk = new(analysis.Disk) // The files have changed.
 	}
 	return r.report(ctx, open(), where)
 }
@@ -297,6 +298,8 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		}
 		return out
 	})
+	// Roots share modules, and with that their files and syntax trees.
+	syntax := new(analysis.SyntaxCache)
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0))))
 	if r.rpc() {
@@ -317,7 +320,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				return
 			}
 			defer release()
-			opt.Cases = true
+			opt.Cases, opt.Disk, opt.Cache = true, where.disk, syntax
 			if wanted := opt.Rules["TFCK_UNUSED"]; wanted != "off" && (wanted != "" || level == "info") {
 				opt.Unused = unused()
 			}
@@ -333,6 +336,24 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 			}
 		})
 	}
+	var between analysis.Report
+	var betweenErr error
+	if len(roots) > 1 {
+		var names []string
+		for _, root := range roots {
+			if rel, err := filepath.Rel(where.top, root); err == nil {
+				names = append(names, filepath.ToSlash(rel))
+			}
+		}
+		wg.Go(func() {
+			defer func() {
+				if recover() != nil {
+					betweenErr = errors.New("internal failure")
+				}
+			}()
+			between, betweenErr = analysis.CheckRepository(ctx, where.top, names, where.disk)
+		})
+	}
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
@@ -343,14 +364,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		}
 	}
 	if len(roots) > 1 {
-		var names []string
-		for _, root := range roots {
-			if rel, err := filepath.Rel(where.top, root); err == nil {
-				names = append(names, filepath.ToSlash(rel))
-			}
-		}
-		between, err := analysis.CheckRepository(ctx, where.top, names)
-		if err != nil {
+		if betweenErr != nil {
 			return fail(errors.New("Analysis unavailable. Check input files."))
 		}
 		roots, reports = append(roots, where.top), append(reports, between)

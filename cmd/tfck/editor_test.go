@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"github.com/mkusaka/tfck/internal/provider"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -198,5 +201,58 @@ func TestEditorExplicitProvidersStartOnceAndCancelStartup(t *testing.T) {
 	stop()
 	if len(calls) != 0 || len(closed) != 2 {
 		t.Fatalf("unexpected startup or cleanup count: %d, %d", len(calls), len(closed))
+	}
+}
+
+func TestEditorNotices(t *testing.T) {
+	root := t.TempDir()
+	fixFixture(t, root, map[string]string{".tfck.hcl": "rules {"})
+	files := map[string][]byte{
+		"main.tf": []byte("locals {}\n"), "other.tf": []byte(""), "gone.tf": nil,
+		"v.tfvars": []byte(""), "sub/x.tf": []byte(""),
+	}
+	var got []string
+	for _, d := range editorCaseFindings(t.Context(), t, root, files) {
+		if d.Code == "TFCK_CONFIG" {
+			got = append(got, d.File)
+		}
+	}
+	// One notice for each open file of the module's own configuration.
+	if !slices.Equal(got, []string{"main.tf", "other.tf"}) {
+		t.Fatal(got)
+	}
+}
+
+func editorCaseFindings(ctx context.Context, t *testing.T, root string, files map[string][]byte) []lsp.Diagnostic {
+	t.Helper()
+	reg, err := provider.Load("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reg.Close)
+	analyze, stop := editorCases(analysis.Options{Provider: reg})(ctx, func(string) {})
+	defer stop()
+	return analyze(ctx, root, files)
+}
+
+// A preview of an unselected variable file reports on that file only.
+func TestEditorPreviewsOnlyTheirInput(t *testing.T) {
+	root := t.TempDir()
+	files := map[string][]byte{
+		"main.tf":      []byte("variable \"n\" { type = number }\noutput \"o\" { value = var.missing }\n"),
+		"x.tfvars":     []byte("n = \"wrong\"\n"),
+		"sub/y.tfvars": []byte("n = \"wrong\"\n"),
+		"gone.tfvars":  nil,
+		// Terraform reads this one by itself, so its preview is a pass of its own.
+		"terraform.tfvars": []byte("n = \"wrong\"\n"),
+	}
+	count := map[string]int{}
+	for _, d := range editorCaseFindings(t.Context(), t, root, files) {
+		if d.Severity == "error" {
+			count[d.File]++
+		}
+	}
+	if !maps.Equal(count, map[string]int{"main.tf": 1, "x.tfvars": 1, "terraform.tfvars": 1}) {
+		t.Fatal(count)
 	}
 }

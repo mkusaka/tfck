@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -178,7 +179,25 @@ func writeSchemaCache(ctx context.Context, id cacheIdentity, schema *typ.GetProv
 type providerSchemaCache struct {
 	file  *os.File
 	types map[string]*zip.File
+	id    archiveVersion
 }
+
+// archiveVersion tells versions of a file apart, as long as it is replaced and
+// not edited.
+type archiveVersion struct {
+	path     string
+	size     int64
+	modified time.Time
+}
+
+type decodedType struct {
+	archive archiveVersion
+	name    string
+}
+
+// decodedBlocks keeps the types that some root asked for. Roots of one
+// repository use the same ones, and compiling a large type takes milliseconds.
+var decodedBlocks sync.Map // decodedType: *block
 
 func openSchemaCache(dir string, id cacheIdentity) *providerSchemaCache {
 	path := id.path(dir)
@@ -192,7 +211,7 @@ func openSchemaCache(dir string, id cacheIdentity) *providerSchemaCache {
 	}
 	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
 		if archive := decodeSchemaArchive(f, info.Size(), id); archive != nil {
-			archive.file = f
+			archive.file, archive.id = f, archiveVersion{path, info.Size(), info.ModTime()}
 			return archive
 		}
 	}
@@ -259,6 +278,18 @@ func (a *providerSchemaCache) block(name string) *block {
 	if f == nil {
 		return nil
 	}
+	key := decodedType{a.id, name}
+	if b, ok := decodedBlocks.Load(key); ok && a.id.path != "" {
+		return b.(*block)
+	}
+	b := readCachedEntry(f, name)
+	if b != nil && a.id.path != "" {
+		decodedBlocks.Store(key, b)
+	}
+	return b
+}
+
+func readCachedEntry(f *zip.File, name string) *block {
 	r, err := f.Open()
 	if err != nil {
 		return nil

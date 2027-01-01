@@ -69,6 +69,9 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 		return rules[d.Code] == "off" || limit.Keep != nil && !limit.Keep(d)
 	}
 	opt.Rules = nil
+	if opt.Disk == nil {
+		opt.Disk = new(analysis.Disk)
+	}
 	if opt.Cache == nil {
 		opt.Cache = new(analysis.SyntaxCache)
 	}

@@ -234,7 +234,7 @@ func parseRequest(args []string) (*request, error) {
 // correction names the option that a wrong one was probably meant to be.
 func correction(err error) string {
 	wrong, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -")
-	if !ok {
+	if !ok || len(wrong) < 3 {
 		return ""
 	}
 	var names []string

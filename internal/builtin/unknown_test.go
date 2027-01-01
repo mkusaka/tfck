@@ -128,7 +128,7 @@ func TestExternalModuleFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(mod, "a.txt"), []byte("A"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	m := ModuleScope(root, "../mod")
+	m := ModuleScope(root, "../mod", nil)
 	for _, path := range []string{"../mod/a.txt", "./../mod/a.txt"} {
 		got, err := m["file"].Call([]value{cty.StringVal(path)})
 		if err != nil || !got.RawEquals(cty.StringVal("A")) {
@@ -157,7 +157,7 @@ func TestExternalModuleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{".", mod} {
-		got, err := ModuleScope(root, dir)["file"].Call([]value{cty.StringVal(filepath.Join(mod, "a.txt"))})
+		got, err := ModuleScope(root, dir, new(Reads))["file"].Call([]value{cty.StringVal(filepath.Join(mod, "a.txt"))})
 		if err != nil || got.IsKnown() {
 			t.Errorf("module %q: %#v %v, want unknown", dir, got, err)
 		}

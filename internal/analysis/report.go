@@ -21,7 +21,8 @@ import (
 )
 
 type Options struct {
-	Cache             *SyntaxCache
+	Cache             *SyntaxCache // Parsed files, for as long as they do not change.
+	Disk              *Disk        // Files as they were at the first read, for one command.
 	Trace             bool
 	FixSources        bool
 	Root              string
@@ -43,7 +44,6 @@ type Options struct {
 	assume     *assumption
 	settled    bool // Use no schema that the lockfile does not select.
 	wholeCases bool // Tests compare this with skipping unaffected declarations.
-	disk       *diskFiles
 	*syntaxMemo
 }
 type Location struct {

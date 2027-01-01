@@ -18,7 +18,121 @@ import (
 
 const maxFile = 4 << 20
 
-func files(m map[string]fn, root, dir string, aliases bool) {
+// Reads remembers what file functions found, for callers that evaluate the same
+// expressions many times. Without one, every call looks at the disk.
+type Reads struct{ results sync.Map }
+
+// access is one look at the disk, below a directory that links cannot leave.
+type access struct{ name, base, file, pattern string }
+
+type found struct {
+	value    value // Unset for a template, which still needs its variables.
+	template []byte
+	err      error
+}
+
+func (r *Reads) get(at access) found {
+	read := func() any {
+		v, template, err := at.read()
+		return found{v, template, err}
+	}
+	if r == nil {
+		return read().(found)
+	}
+	entry, ok := r.results.Load(at)
+	if !ok {
+		entry, _ = r.results.LoadOrStore(at, sync.OnceValue(read))
+	}
+	return entry.(func() any)().(found)
+}
+
+func (at access) read() (value, []byte, error) {
+	unknownOf := str
+	switch at.name {
+	case "fileexists":
+		unknownOf = boolean
+	case "fileset":
+		unknownOf = cty.Set(str)
+	case "templatefile":
+		unknownOf = dyn
+	}
+	r, e := os.OpenRoot(at.base)
+	if e != nil {
+		return cty.UnknownVal(unknownOf), nil, nil
+	}
+	defer r.Close()
+	if at.name == "fileset" {
+		d, e := r.OpenRoot(at.file)
+		if e != nil {
+			// Globbing below an absent directory or a regular file
+			// has no matches. Preserve unknown on access errors.
+			info, statErr := r.Stat(at.file)
+			if os.IsNotExist(statErr) || (statErr == nil && info.Mode().IsRegular()) {
+				return cty.SetValEmpty(str), nil, nil
+			}
+			return cty.UnknownVal(unknownOf), nil, nil
+		}
+		defer d.Close()
+		paths, e := doublestar.Glob(d.FS(), at.pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
+		if e != nil {
+			return cty.NilVal, nil, invalid
+		}
+		var vals []value
+		for _, p := range paths {
+			info, e := d.Stat(p)
+			if e != nil {
+				return cty.UnknownVal(unknownOf), nil, nil // A link that is broken or leads outside.
+			}
+			if info.Mode().IsRegular() {
+				vals = append(vals, cty.StringVal(p))
+			}
+		}
+		if len(vals) == 0 {
+			return cty.SetValEmpty(str), nil, nil
+		}
+		return cty.SetVal(vals), nil, nil
+	}
+	info, e := r.Stat(at.file)
+	if os.IsNotExist(e) {
+		if at.name == "fileexists" {
+			return cty.False, nil, nil
+		}
+		return cty.NilVal, nil, invalid
+	}
+	if e != nil {
+		return cty.UnknownVal(unknownOf), nil, nil
+	}
+	if !info.Mode().IsRegular() {
+		return cty.NilVal, nil, invalid
+	}
+	if at.name == "fileexists" {
+		return cty.True, nil, nil
+	}
+	if info.Size() > maxFile {
+		return cty.UnknownVal(unknownOf), nil, nil
+	}
+	f, e := r.Open(at.file)
+	if e != nil {
+		return cty.UnknownVal(unknownOf), nil, nil
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if e != nil || len(b) > maxFile {
+		return cty.UnknownVal(unknownOf), nil, nil
+	}
+	if at.name == "templatefile" {
+		return cty.NilVal, b, nil
+	}
+	if at.name == "file" {
+		if !utf8.Valid(b) {
+			return cty.NilVal, nil, invalid
+		}
+		return cty.StringVal(string(b)), nil, nil
+	}
+	return cty.StringVal(digest(at.name[4:], b)), nil, nil
+}
+
+func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {
 	modulePath := filepath.ToSlash(dir)
 	// Avoid constructing a second complete scope unless rendering a template.
 	local := make(map[string]fn, 11)
@@ -84,80 +198,15 @@ func files(m map[string]fn, root, dir string, aliases bool) {
 				}
 				base = filepath.Join(root, dir)
 			}
-			r, e := os.OpenRoot(base)
-			if e != nil {
-				return cty.UnknownVal(rt), nil
-			}
-			defer r.Close()
+			at := access{name: name, base: base, file: file}
 			if name == "fileset" {
-				d, e := r.OpenRoot(file)
-				if e != nil {
-					// Globbing below an absent directory or a regular file
-					// has no matches. Preserve unknown on access errors.
-					info, statErr := r.Stat(file)
-					if os.IsNotExist(statErr) || (statErr == nil && info.Mode().IsRegular()) {
-						return cty.SetValEmpty(str), nil
-					}
-					return cty.UnknownVal(rt), nil
-				}
-				defer d.Close()
-				paths, e := doublestar.Glob(d.FS(), strings.TrimLeft(a[1].AsString(), "/"), doublestar.WithFilesOnly(), doublestar.WithNoFollow())
-				if e != nil {
-					return cty.NilVal, invalid
-				}
-				var vals []value
-				for _, p := range paths {
-					info, e := d.Stat(p)
-					if e != nil {
-						return cty.UnknownVal(rt), nil // A link that is broken or leads outside.
-					}
-					if info.Mode().IsRegular() {
-						vals = append(vals, cty.StringVal(p))
-					}
-				}
-				if len(vals) == 0 {
-					return cty.SetValEmpty(str), nil
-				}
-				return cty.SetVal(vals), nil
+				at.pattern = strings.TrimLeft(a[1].AsString(), "/")
 			}
-			info, e := r.Stat(file)
-			if os.IsNotExist(e) {
-				if name == "fileexists" {
-					return cty.False, nil
-				}
-				return cty.NilVal, invalid
+			got := reads.get(at)
+			if got.err != nil || got.value != cty.NilVal {
+				return got.value, got.err
 			}
-			if e != nil {
-				return cty.UnknownVal(rt), nil
-			}
-			if !info.Mode().IsRegular() {
-				return cty.NilVal, invalid
-			}
-			if name == "fileexists" {
-				return cty.True, nil
-			}
-			if info.Size() > maxFile {
-				return cty.UnknownVal(rt), nil
-			}
-			f, e := r.Open(file)
-			if e != nil {
-				return cty.UnknownVal(rt), nil
-			}
-			defer f.Close()
-			b, e := io.ReadAll(io.LimitReader(f, maxFile+1))
-			if e != nil || len(b) > maxFile {
-				return cty.UnknownVal(rt), nil
-			}
-			if name == "templatefile" {
-				return render(templateScope(), b, a[1])
-			}
-			if name == "file" {
-				if !utf8.Valid(b) {
-					return cty.NilVal, invalid
-				}
-				return cty.StringVal(string(b)), nil
-			}
-			return cty.StringVal(digest(name[4:], b)), nil
+			return render(templateScope(), got.template, a[1])
 		}, types...)
 		if aliases {
 			m["core::"+name] = m[name]
