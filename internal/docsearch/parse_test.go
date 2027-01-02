@@ -213,6 +213,14 @@ func TestSynonyms(t *testing.T) {
 	}
 }
 
+// Scores add up in the order of the terms, which must not follow that of a map.
+func TestTermsAreSorted(t *testing.T) {
+	terms := new(Index).queryTerms("nine eight seven six five four three two one zero")
+	if len(terms) != 10 || !slices.IsSorted(terms) {
+		t.Fatal(terms)
+	}
+}
+
 func TestSuggest(t *testing.T) {
 	index := load(t, map[string]string{"a.md": "# A\n## Xa\n## Xb\n## Xc\n## Xd\nkiwi\n"}, "a.md")
 	for id, want := range map[string][]string{"a/x": {"a/xa", "a/xb", "a/xc"}, "kiwi": {"a/xd"}, "nothing": {}} {

@@ -712,13 +712,13 @@ func (f field) checkFlags(path string, v cty.Value, ds *diagnostics) {
 	if !f.readOnly && !f.deprecated {
 		return
 	}
-	if configured, _ := presence(v); v != cty.NilVal && !configured {
-		return
-	}
-	if f.readOnly {
+	configured, possible := presence(v)
+	// Terraform takes an unknown value for a configured one, even if it turns
+	// out to be null. It looks into dynamic blocks later, when it knows more.
+	if f.readOnly && (configured || v == cty.NilVal || possible && !strings.Contains(path, ".")) {
 		ds.fail("TFCK-V003", path, "Computed provider attribute cannot be configured.", Details{Expected: "omit this argument", Actual: Display(v)})
 	}
-	if f.deprecated {
+	if f.deprecated && (configured || v == cty.NilVal) {
 		*ds = append(*ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Attribute: path, Message: "Deprecated provider attribute.", Expected: "non-deprecated argument", Actual: Display(v)})
 	}
 }

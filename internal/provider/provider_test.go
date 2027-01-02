@@ -129,7 +129,16 @@ func TestPossiblyNullProviderArguments(t *testing.T) {
 			return reg.ValidateBlocks(t.Context(), "example", attrs, blocks)
 		}
 		for _, v := range []cty.Value{cty.UnknownVal(cty.String), cty.DynamicVal, cty.NullVal(cty.String), cty.UnknownVal(cty.String).Mark("ephemeral")} {
-			if ds := validate(v, true); len(ds) != 1 || ds[0].Code != "TFCK-V001" || !strings.Contains(ds[0].Message, prefix+"unknown") || ds[0].Actual != Display(v) {
+			// Terraform rejects an unknown value of a computed argument, but looks into blocks later.
+			readOnly := !nested && !v.IsNull()
+			rest := func(ds []Diagnostic) []Diagnostic {
+				kept := slices.DeleteFunc(slices.Clone(ds), func(d Diagnostic) bool { return d.Code == "TFCK-V003" && d.Attribute == "computed" })
+				if readOnly != (len(kept) < len(ds)) {
+					t.Fatal(readOnly, ds)
+				}
+				return kept
+			}
+			if ds := rest(validate(v, true)); len(ds) != 1 || ds[0].Code != "TFCK-V001" || !strings.Contains(ds[0].Message, prefix+"unknown") || ds[0].Actual != Display(v) {
 				t.Fatal(ds)
 			}
 			called := false
@@ -143,7 +152,7 @@ func TestPossiblyNullProviderArguments(t *testing.T) {
 				}
 				return nil
 			}
-			if ds := validate(v, false); len(ds) != 0 || !called {
+			if ds := rest(validate(v, false)); len(ds) != 0 || called == readOnly { // A provider is not asked about what has an error already.
 				t.Fatal(called, ds)
 			}
 			b.rpc = nil
