@@ -479,7 +479,7 @@ type findingPlace struct {
 
 // addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
 // each finding. Like --fix it looks at the module that contains the finding, not
-// at the root that led there.
+// at the root that led there, and only at the selected places.
 func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic) error {
 	wanted := map[string]map[findingPlace]*analysis.Diagnostic{}
 	for i := range ds {
@@ -488,7 +488,7 @@ func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Dia
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(where.cwd, filepath.FromSlash(path))
 		}
-		if dir := filepath.Dir(path); fix.Repairable(*d, true) && where.dirs[dir] != nil {
+		if dir := filepath.Dir(path); fix.Repairable(*d, true) && where.covers(path) && where.dirs[dir] != nil {
 			if wanted[dir] == nil {
 				wanted[dir] = map[findingPlace]*analysis.Diagnostic{}
 			}

@@ -372,10 +372,17 @@ func (m *module) evalExpansion(e hcl.Expression) cty.Value {
 	if !ok {
 		return v
 	}
-	if answer := m.certain(x.Condition); answer == cty.True {
-		return m.eval(x.TrueResult, nil)
-	} else if answer == cty.False {
-		return m.eval(x.FalseResult, nil)
+	arm := x.TrueResult
+	switch m.certain(x.Condition) {
+	case cty.True:
+	case cty.False:
+		arm = x.FalseResult
+	default:
+		return v
+	}
+	// The other arm still takes part in the type: [] becomes a set with toset(...).
+	if out, err := convert.Convert(m.eval(arm, nil), v.Type()); err == nil {
+		return out
 	}
 	return v
 }
@@ -901,8 +908,8 @@ func (m *module) addProviderDiagnostics(resource string, root providerSource, sc
 		if d.Source != 0 {
 			source = sources[d.Source-1]
 		}
-		if name := d.Attribute[strings.LastIndex(d.Attribute, ".")+1:]; d.Code == "TFCK-V002" && m.possible > 0 && source.attrs[name] != nil {
-			d.Severity = "warning" // A null that arrives is no mistake if the instance is never created.
+		if a := source.attrs[d.Attribute[strings.LastIndex(d.Attribute, ".")+1:]]; a != nil && m.possible > 0 && (d.Code == "TFCK-V002" || d.Code == "TFCK-V007") && d.Severity == "error" && len(m.syntaxOf(a.Expr).variables) > 0 {
+			d.Severity = "warning" // What arrives there is no mistake if the instance is never created.
 		}
 		r, rel := m.providerLocation(source, &d)
 		if m.environment != nil && d.Attribute != "" {
