@@ -85,6 +85,14 @@ func withAliases(m map[string]fn) map[string]fn {
 // cty functions are immutable. Only file and template operations close over
 // the individual module root.
 var base = sync.OnceValue(func() map[string]fn {
+	m := maps.Clone(unchecked())
+	for name, f := range m {
+		m[name] = partial(name, f)
+	}
+	return m
+})
+
+var unchecked = sync.OnceValue(func() map[string]fn {
 	m := map[string]fn{
 		"abs":             s.AbsoluteFunc,
 		"ceil":            s.CeilFunc,

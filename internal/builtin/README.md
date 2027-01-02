@@ -11,7 +11,11 @@ The canonical function inventory is that of Terraform 1.15 to 1.17. Registration
 - Negative new bits in `cidrsubnet`, which Terraform accepts, give an unknown result. CIDR functions accept zero-padded IPv4 octets and prefix lengths as decimal. Oracle fixtures cover IPv4-mapped IPv6 networks and negative subnet numbers. Terraform 1.15.0 can return a subnet outside the starting network for a negative number. For example, `cidrsubnet("10.0.1.192/26", 2, -3)` evaluates to `"0.0.0.48/28"`.
 - The evaluator is intended for static analysis of ordinary configuration. It is not a sandbox. Use external resource limits when accepting untrusted inputs, particularly for collection products and format expansions.
 
+- Cty does not evaluate a call with an unknown argument. [Checks](partial.go) for such calls report those that fail for every value of it, such as `timeadd(timestamp(), "7d")` or `concat(var.list, var.text)`. They look only at the known arguments and at types, never at a sample for the unknown value: a sample can fail by itself.
+
 ## Validation
+
+`TestPartialCalls` calls each function with combinations of sample arguments, and again with some of them unknown. An error about the partial call must mean that all complete calls fail. With `-v` it lists calls that might always fail without an error, as candidates for a check.
 
 Run `go test ./internal/builtin` from the repository root. The suite compares results with values that the Terraform 1.15.0 console printed, and checks the function inventory, type propagation, generated inputs for set idempotence and fuzz seeds for base64 round trips and property checks for gzip framing. Run `sh scripts/differential.sh` to compare expression results against Terraform 1.15.0 in isolated console processes. Set `TFCK_TERRAFORM` to override the executable. This comparison uses JSON, so tests for type fidelity run separately.
 

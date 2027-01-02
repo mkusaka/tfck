@@ -411,7 +411,11 @@ func typeDetails(expr hcl.Expression, d *hcl.Diagnostic) provider.Details {
 	default:
 		return provider.Details{}
 	}
-	return provider.Details{Expected: expected, Actual: diagnosticType(diagnosticValue(actual, d.EvalContext))}
+	value := diagnosticValue(actual, d.EvalContext)
+	if found := diagnosticType(value); found != expected {
+		return provider.Details{Expected: expected, Actual: found}
+	}
+	return provider.Details{Actual: provider.Display(value)} // The type is right, but not the value.
 }
 
 // traversalDetails finds the step with a missing key, as in var.rules[0]["port"].

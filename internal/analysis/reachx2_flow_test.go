@@ -394,6 +394,27 @@ func TestReachX2FlowBadOperandsDoNotPanic(t *testing.T) {
 	}
 }
 
+// The verbs are those of the function itself.
+func TestUnsupportedFormatVerbs(t *testing.T) {
+	fn := builtin.Functions("")["format"]
+	for c := byte('!'); c <= '~'; c++ {
+		if c == '[' || c == '*' || c == '%' || formatFlag(c) {
+			continue
+		}
+		verb := "%" + string(c)
+		_, number := fn.Call([]cty.Value{cty.StringVal(verb), cty.NumberIntVal(1)})
+		_, flag := fn.Call([]cty.Value{cty.StringVal(verb), cty.True})
+		m := reachx2Module(t)
+		src := "format(var.format, var.value)"
+		m.sources = map[string][]byte{"x.tf": []byte(src)}
+		ctx := &hcl.EvalContext{Variables: bindings{"var": cty.ObjectVal(bindings{"format": cty.StringVal(verb), "value": cty.UnknownVal(cty.String)})}, Functions: map[string]function.Function{"format": fn}}
+		m.checkFormat(valuesExpr(t, src).(*hclsyntax.FunctionCallExpr), ctx)
+		if got, want := len(m.report.Diagnostics) > 0, number != nil && flag != nil; got != want {
+			t.Errorf("%s: reported %v, want %v", verb, got, want)
+		}
+	}
+}
+
 func FuzzReachX2ReplacePattern(f *testing.F) {
 	for _, seed := range []string{`/[a-z]/`, `/[/`, `a[/`, `/[a`, `//`, `/`, `/a`, `a/`, "\n"} {
 		f.Add(seed)

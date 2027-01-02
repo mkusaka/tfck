@@ -161,7 +161,7 @@ func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {
 			}
 			types = append(types, dyn)
 		}
-		m[name] = fixed(rt, func(a []value) (value, error) {
+		m[name] = partial(name, fixed(rt, func(a []value) (value, error) {
 			file := a[0].AsString()
 			if name == "templatestring" {
 				// String templates cannot read the filesystem.
@@ -210,7 +210,7 @@ func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {
 				return got.value, got.err
 			}
 			return render(templateScope(), got.template, a[1])
-		}, types...)
+		}, types...))
 		if aliases {
 			m["core::"+name] = m[name]
 		}

@@ -34,6 +34,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Follow values through conditionals, maps, locals, input defaults and module arguments, and warn when one that can arrive is outside the provider's limits (`TFCK_VALUE`).
 - Warn when a null written by a caller, or an omitted optional attribute, reaches an operation that fails on null.
 - With `--base`, warn about changed arguments that force a replacement (`TFCK_REPLACE`). `tfck init --provider-source` learns them from the providers' source.
+- Report calls of functions that fail for every value of an unknown argument, such as `timeadd(timestamp(), "7d")`, `concat(var.list, var.text)` or `cidrsubnet(var.cidr, 2, 4)`. Most of them pass `terraform validate`.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.

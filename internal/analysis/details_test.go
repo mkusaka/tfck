@@ -36,6 +36,8 @@ data "sample_item" "worker" {}
 		{"sample_itm.worker.id", "Undeclared reference", "sample_item.worker", "", "", false},
 		{"length(local.config.port)", "Error in function call", "", "string, list, tuple, set, map or object", "number", false},
 		{"upper(local.config)", "Invalid function argument", "", "string", "object({name=string, port=number})", false},
+		{`timeadd(timestamp(), "7d")`, "Invalid function argument", "", "", `"7d"`, false},
+		{`format("%s-%y", timestamp(), 1)`, "Unsupported format verb", "", "a verb such as %s, %d or %v", "%y", false},
 		{`cidrsubnets("10.0.0.0/16", local.config)`, "Invalid function argument", "", "number", "object({name=string, port=number})", false},
 		{"local.config + 1", "Invalid operand", "", "number", "object({name=string, port=number})", false},
 		{"var.enabled ? local.config : 1", "Inconsistent conditional result types", "", "object({name=string, port=number})", "number", false},

@@ -585,6 +585,8 @@ func nonNullArguments(x *hclsyntax.FunctionCallExpr) []hclsyntax.Expression {
 	return nil
 }
 
+var formatVerb = regexp.MustCompile(`(?s)%[-+# .0-9]*(.)`)
+
 // checkFormat compares the verbs of a constant format with the arguments, and
 // compiles a constant pattern. An unknown argument otherwise hides both until
 // the plan.
@@ -608,7 +610,17 @@ func (m *module) checkFormat(x *hclsyntax.FunctionCallExpr, ctx *hcl.EvalContext
 		if !ok {
 			return
 		}
-		if verbs, ok := formatVerbs([]byte(text)); ok && verbs != len(x.Args)-1 {
+		verbs, ok := formatVerbs([]byte(text))
+		if !ok {
+			return
+		}
+		for _, verb := range formatVerb.FindAllStringSubmatch(text, -1) {
+			if !strings.Contains("vtbdoxXeEfgGsq%", verb[1]) {
+				m.addDetails(provider.Details{Expected: "a verb such as %s, %d or %v", Actual: verb[0]}, "TFCK_EXPRESSION", "error", "Unsupported format verb", x.Args[0].Range())
+				return
+			}
+		}
+		if verbs != len(x.Args)-1 {
 			m.addDetails(provider.Details{Expected: fmt.Sprint(verbs, " values"), Actual: fmt.Sprint(len(x.Args)-1, " values")}, "TFCK_EXPRESSION", "error",
 				"The number of values does not match the format", x.Range())
 		}
