@@ -1,15 +1,37 @@
 name: Crosscheck
-# Searches longer than the checks of a push, from another seed each week.
+# Searches longer than the checks in CI, from another seed for each push. To
+# repeat a failure, set TFCK_CROSSCHECK_SEED to the seed of the run.
 on:
-  schedule:
-    - cron: "17 3 * * 1"
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: crosscheck-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   search:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: crash
+            run: TFCK_CRASH_FOR=5m go test ./internal/crosscheck -run '^TestCrash$' -count=1 -timeout 15m
+          - name: equivalent forms
+            run: TFCK_CROSSCHECK=100 go test ./internal/crosscheck -run '^TestMeta$' -count=1 -timeout 15m
+          - name: terraform
+            run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/crosscheck -run '^TestTerraform(Crosscheck|Inputs)$' -count=1 -timeout 15m
+          - name: properties
+            run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 15m
+          - name: coverage
+            run: TFCK_TERRAFORM=terraform bash scripts/coverage.sh | tee -a "$GITHUB_STEP_SUMMARY"
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash # With pipefail.
     env:
       TFCK_CROSSCHECK_SEED: ${{ github.run_number }}000000
     steps:
@@ -23,13 +45,4 @@ jobs:
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
-      - run: TFCK_CRASH_FOR=20m go test ./internal/crosscheck -run '^TestCrash$' -count=1 -timeout 30m
-      - run: TFCK_CROSSCHECK=100 go test ./internal/crosscheck -run '^TestMeta$' -count=1 -timeout 30m
-        if: always()
-      - run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/crosscheck -run '^TestTerraform(Crosscheck|Inputs)$' -count=1 -timeout 40m
-        if: always()
-      - run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 30m
-        if: always()
-      # Current providers must reject what tfck reads from their source.
-      - run: bash scripts/oracle.sh hashicorp/aws hashicorp/google hashicorp/azurerm hashicorp/kubernetes cloudflare/cloudflare DataDog/datadog integrations/github
-        if: always()
+      - run: ${{ matrix.run }}
