@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -66,6 +67,8 @@ func TestConstraintChecks(t *testing.T) {
 		{Constraint{Kind: "integer_range", Min: 1, Max: 2}, s("x"), "error"},
 		{Constraint{Kind: "integer_range", Min: 1, Max: 2}, s("2"), ""},
 		{Constraint{Kind: "length_range", Min: 2, Max: 3}, s("abcd"), "error"},
+		{Constraint{Kind: "not_regex", Pattern: "-$", pattern: regexp.MustCompile("-$")}, s("a-"), "error"},
+		{Constraint{Kind: "not_regex", Pattern: "-$", pattern: regexp.MustCompile("-$")}, s("a"), ""},
 	} {
 		var ds diagnostics
 		tc.c.check("a", map[string]cty.Value{"a": tc.v}, &ds)

@@ -112,7 +112,7 @@ func (doc catalog) validate() error {
 					if c.Min > c.Max || len(c.Fields) != 0 {
 						return invalidCatalog
 					}
-				case "regex":
+				case "regex", "not_regex":
 					c.pattern, err = regexp.Compile(c.Pattern)
 					if err != nil || c.Pattern == "" || len(c.Fields) != 0 {
 						return invalidCatalog
@@ -246,6 +246,8 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 		valid = c.formatted(x.AsString())
 	case "regex":
 		valid = c.pattern.MatchString(x.AsString())
+	case "not_regex":
+		valid = !c.pattern.MatchString(x.AsString())
 	case "enum":
 		valid = c.lists(x.AsString())
 	case "length_range":
@@ -277,6 +279,8 @@ func (c Constraint) Expectation(name string) string {
 		return c.formatName()
 	case "regex":
 		return "string matching " + Display(cty.StringVal(c.Pattern))
+	case "not_regex":
+		return "string not matching " + Display(cty.StringVal(c.Pattern))
 	case "enum":
 		values := make([]string, len(c.Values))
 		for i, v := range c.Values {

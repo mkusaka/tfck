@@ -10,6 +10,7 @@ import (
 
 func TestWrittenOutValidators(t *testing.T) {
 	pattern := func(p string) Limit { return Limit{Kind: "regex", Pattern: p} }
+	not := func(p string) Limit { return Limit{Kind: "not_regex", Pattern: p} }
 	length := func(lower, upper int64) Limit { return Limit{Kind: "length_range", Min: lower, Max: upper} }
 	const fail = "errors = append(errors, fmt.Errorf(\"no\"))"
 	for _, tc := range []struct {
@@ -29,13 +30,15 @@ func TestWrittenOutValidators(t *testing.T) {
 		{"only a warning", `value := v.(string); if !name.MatchString(value) { ws = append(ws, "old") }`, nil},
 		{"only sometimes", `value := v.(string); if !name.MatchString(value) { if strict { ` + fail + ` } }`, nil},
 		{"and", `value := v.(string); if strict && !name.MatchString(value) { ` + fail + ` }`, nil},
-		{"match is wrong", `value := v.(string); if name.MatchString(value) { ` + fail + ` }`, nil},
+		{"match is wrong", `value := v.(string); if name.MatchString(value) { ` + fail + ` }`, []Limit{not("^n")}},
+		{"match is wrong, and empty passes", `value := v.(string); if value == "" { return }; if name.MatchString(value) || regexp.MustCompile("x*").MatchString(value) { ` + fail + ` }`, []Limit{not("^n")}},
+		{"match is wrong sometimes", `value := v.(string); if strict && name.MatchString(value) { ` + fail + ` }`, nil},
 		{"unknown pattern", `value := v.(string); if !build(k).MatchString(value) { ` + fail + ` }`, nil},
 		{"parser", `value := v.(string); if value == "" { return }; _, err := arn.Parse(value); if err != nil { ` + fail + `; return }`, []Limit{{Kind: "format", Pattern: "ARN", Optional: true}}},
 		{"parser in a condition", `if _, _, err := net.ParseCIDR(v.(string)); err != nil { ` + fail + ` }`, []Limit{{Kind: "format", Pattern: "CIDR block"}}},
 		{"another error", `value := v.(string); _, err := net.ParseCIDR(value); err = other(); if err != nil { ` + fail + ` }`, nil},
 		{"parser must fail", `value := v.(string); _, _, err := net.ParseCIDR(value); if err == nil { ` + fail + ` }`, nil},
-		{"match with an error", `value := v.(string); if bad, err := regexp.MatchString("^x", value); err != nil { return nil, []error{err} } else if bad { return nil, []error{fmt.Errorf("no")} }; if matched, err := regexp.MatchString("^a", value); err != nil { return nil, []error{err} } else if !matched { return nil, []error{fmt.Errorf("no")} }`, []Limit{pattern("^a")}},
+		{"match with an error", `value := v.(string); if bad, err := regexp.MatchString("^x", value); err != nil { return nil, []error{err} } else if bad { return nil, []error{fmt.Errorf("no")} }; if matched, err := regexp.MatchString("^a", value); err != nil { return nil, []error{err} } else if !matched { return nil, []error{fmt.Errorf("no")} }`, []Limit{not("^x"), pattern("^a")}},
 		{"compiled by the provider", `value := v.(string); if !compile("^a").MatchString(value) { ` + fail + ` }`, []Limit{pattern("^a")}},
 		{"joined constants", `value := v.(string); if !regexp.MustCompile("^" + joined + "$").MatchString(value) { ` + fail + ` }`, []Limit{pattern("^^nx$")}},
 		{"trimmed", `value := v.(string); value = strings.TrimSpace(value); if len(value) < 1 { ` + fail + `; return }; if len(value) > 9 { ` + fail + ` }; if first := value[:1]; first != "{" { switch first { case "[": ` + fail + `; default: ` + fail + ` }; return }; if _, err := structure.NormalizeJsonString(v); err != nil { ` + fail + ` }`, []Limit{length(1, math.MaxInt64), {Kind: "format", Pattern: "JSON"}}},
@@ -43,13 +46,16 @@ func TestWrittenOutValidators(t *testing.T) {
 		{"predicate", `value := v.(string); if !isName(value) { ` + fail + ` }`, []Limit{pattern("^n")}},
 		{"passed on", `return validation.StringLenBetween(1, 3)(v, k)`, []Limit{length(1, 3)}},
 		{"passed on by name", `return validation.IsUUID(v, k)`, []Limit{pattern("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")}},
+		{"passed on through helpers", `return allOf(matches(name, "no"), validation.StringDoesNotMatch(regexp.MustCompile("-$"), "no"), validation.StringLenBetween(1, 3))(v, k)`, []Limit{pattern("^n"), not("-$"), length(1, 3)}},
+		{"helper that takes only some", `return someOf(validation.StringLenBetween(1, 3))(v, k)`, nil},
+		{"text in a variable", `value := v.(string); if !regexp.MustCompile(varText).MatchString(value) { ` + fail + ` }`, []Limit{pattern("^v")}},
 		{"with other arguments", `return validation.StringLenBetween(1, 3)(k, k)`, nil},
 	} {
 		for _, form := range []string{"check", "made()"} {
 			signature := "(v interface{}, k string) (ws []string, errors []error) { " + tc.body + "; return }\n"
 			got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
 				"go.mod": "module example.com/provider\n",
-				"s/thing.go": "package s\nimport (\"net\"; \"strings\"; \"github.com/hashicorp/terraform-plugin-sdk/v2/helper/structure\"; \"github.com/aws/aws-sdk-go-v2/aws/arn\"; \"regexp\"; \"" + validationPackage + "\")\nvar _ = \"x_thing\"\nvar name = regexp.MustCompile(\"^n\")\nconst nameText = \"^n\"\nconst joined = nameText + \"x\"\nfunc compile(text string) *regexp.Regexp { return cache[text] }\nfunc isName(s string) bool { return regexp.MustCompile(nameText).MatchString(s) }\nfunc check" + signature +
+				"s/thing.go": "package s\nimport (\"net\"; \"strings\"; \"github.com/hashicorp/terraform-plugin-sdk/v2/helper/structure\"; \"github.com/aws/aws-sdk-go-v2/aws/arn\"; \"regexp\"; \"" + validationPackage + "\")\nvar _ = \"x_thing\"\nvar name = regexp.MustCompile(\"^n\")\nconst nameText = \"^n\"\nconst joined = nameText + \"x\"\nvar varText = \"^v\"\nfunc allOf(list ...schema.SchemaValidateFunc) schema.SchemaValidateFunc { return validation.All(list...) }\nfunc someOf(list ...schema.SchemaValidateFunc) schema.SchemaValidateFunc { return validation.All(list[1:]...) }\nfunc matches(r *regexp.Regexp, message string) schema.SchemaValidateFunc { return validation.StringMatch(r, message) }\nfunc compile(text string) *regexp.Regexp { return cache[text] }\nfunc isName(s string) bool { return regexp.MustCompile(nameText).MatchString(s) }\nfunc check" + signature +
 					"func made() schema.SchemaValidateFunc { return func" + signature + "}\nvar _ = map[string]*schema.Schema{\"name\": {Type: schema.TypeString, Optional: true, ValidateFunc: " + form + "}}\n",
 			}), map[string][]string{"x_thing": {"name"}}, nil)
 			if err != nil || !reflect.DeepEqual(got["x_thing"].Limits["name"], tc.want) {

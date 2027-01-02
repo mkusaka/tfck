@@ -187,7 +187,7 @@ func TestLimitsMatchProvider(t *testing.T) {
 					continue
 				}
 				tries := []cty.Value{}
-				if bad, ok := outside(c); ok {
+				if bad, ok := outside(c, limits); ok {
 					tries = append(tries, bad)
 				}
 				if bad, ok := otherCase(c); ok {
@@ -309,7 +309,7 @@ func otherCase(c source.Limit) (cty.Value, bool) {
 }
 
 // outside returns a value that a limit rules out.
-func outside(c source.Limit) (cty.Value, bool) {
+func outside(c source.Limit, all []source.Limit) (cty.Value, bool) {
 	switch c.Kind {
 	case "enum", "format":
 		return cty.StringVal("no such value"), true
@@ -323,6 +323,24 @@ func outside(c source.Limit) (cty.Value, bool) {
 			return cty.StringVal(strings.Repeat("a", int(c.Max)+1)), true
 		}
 		return cty.StringVal(strings.Repeat("a", int(max(c.Min, 1)-1))), c.Min > 0
+	case "not_regex":
+		pattern := regexp.MustCompile(c.Pattern)
+		for _, text := range []string{"abc-", "-abc", "ab--cd", "abc.", ".abc", "_abc", "abc_", "ABC", "Abc", "123", "0abc", "aws/abc", "sg-abc", "d-abc", "xn--abc", "default", "deleted:user:a@example.com", "169.254.0.0/30", "   ", "...", "-", "a", "abc/", "/abc", "a//b"} {
+			// Only this limit may be the reason for an error.
+			if pattern.MatchString(text) && !slices.ContainsFunc(all, func(other source.Limit) bool {
+				switch other.Kind {
+				case "regex":
+					return !regexp.MustCompile(other.Pattern).MatchString(text)
+				case "length_range":
+					return int64(len(text)) < other.Min || int64(len(text)) > other.Max
+				case "not_regex":
+					return other.Pattern != c.Pattern && regexp.MustCompile(other.Pattern).MatchString(text)
+				}
+				return false
+			}) {
+				return cty.StringVal(text), true
+			}
+		}
 	case "regex":
 		pattern := regexp.MustCompile(c.Pattern)
 		for _, text := range []string{"", "\x01", "!", "a", "0", " a b "} {

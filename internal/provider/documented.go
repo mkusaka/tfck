@@ -135,6 +135,8 @@ func (c Constraint) Permits(v cty.Value) bool {
 		return v.AsString() == "" || c.formatted(v.AsString())
 	case c.Kind == "regex" && c.pattern != nil && v.Type() == cty.String:
 		return v.AsString() == "" || c.pattern.MatchString(v.AsString())
+	case c.Kind == "not_regex" && c.pattern != nil && v.Type() == cty.String:
+		return v.AsString() == "" || !c.pattern.MatchString(v.AsString())
 	case c.Kind == "length_range" && v.Type() == cty.String:
 		return v.AsString() == "" || inRange(int64(len(v.AsString())), c.Min, c.Max)
 	}

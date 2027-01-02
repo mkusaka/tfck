@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"math"
+	"regexp"
 	"strconv"
 )
 
@@ -270,6 +271,10 @@ func (c *checks) add(limits []Limit) {
 				if l.Min = 0; l.Max == math.MaxInt64 {
 					continue
 				}
+			case "not_regex":
+				if re, err := regexp.Compile(l.Pattern); err != nil || re.MatchString("") {
+					continue
+				}
 			case "format":
 				l.Optional = true
 			case "enum":
@@ -285,16 +290,11 @@ func (c *checks) add(limits []Limit) {
 // rejects returns the limits of a value for which a condition is false.
 func (c *checks) rejects(e ast.Expr) []Limit {
 	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident, *ast.CallExpr:
+		return c.matched(x, true)
 	case *ast.UnaryExpr:
-		if x.Op != token.NOT {
-			return nil
-		}
-		matched := c.matches[identName(x.X)]
-		if matched == nil {
-			matched = x.X
-		}
-		if pattern := c.match(matched); pattern != nil {
-			return c.s.pattern(c.in, pattern)
+		if x.Op == token.NOT {
+			return c.matched(x.X, false)
 		}
 	case *ast.BinaryExpr:
 		if x.Op == token.LOR {
@@ -324,6 +324,18 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 		case token.LEQ:
 			return []Limit{{Kind: "length_range", Min: n + 1, Max: math.MaxInt64}}
 		}
+	}
+	return nil
+}
+
+// matched returns the limit of a value that must match, or must not if a match
+// is what leads to an error.
+func (c *checks) matched(e ast.Expr, rejects bool) []Limit {
+	if local := c.matches[identName(e)]; local != nil {
+		e = local
+	}
+	if pattern := c.match(e); pattern != nil {
+		return c.s.pattern(c.in, pattern, rejects)
 	}
 	return nil
 }

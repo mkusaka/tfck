@@ -161,7 +161,7 @@ func TestSourceValidators(t *testing.T) {
 		{str, "validation.StringMatch(regexp.MustCompile(\"a\", \"b\"), \"\")", nil},
 		{str, "validation.StringMatch(pattern, \"\")", nil},
 		{str, "validation.StringMatch(regexp.MustCompile(\"a\"))", nil},
-		{str, "validation.StringDoesNotMatch(regexp.MustCompile(\"a\"), \"\")", nil},
+		{str, "validation.StringDoesNotMatch(regexp.MustCompile(\"a\"), \"\")", []Limit{{Kind: "not_regex", Pattern: "a"}}},
 		{num, "validation.ToDiagFunc(validation.IntAtLeast(1))", between(1, math.MaxInt64)},
 		{num, "validation.ToDiagFunc()", nil},
 		{num, "validation.AllDiag(validation.IntAtLeast(1))", between(1, math.MaxInt64)},
