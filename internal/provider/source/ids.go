@@ -40,7 +40,7 @@ func (s *reader) idPattern(f *goFunc, params map[string]literalValue) string {
 			return true
 		}
 		if sel.Sel.Name == "NewParserFromResourceIdType" && len(call.Args) == 1 && f.file.imports[identName(sel.X)] == idPackage {
-			in, arg := scope{f.file, params}, call.Args[0]
+			in, arg := scope{file: f.file, params: params}, call.Args[0]
 			for range 6 {
 				v, ok := s.variable(in, arg)
 				if !ok {

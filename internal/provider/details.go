@@ -131,10 +131,18 @@ func Display(v cty.Value) string {
 // Text converts a value to a string as Terraform does, except for numbers such
 // as 1e9999999, whose digits would take seconds to write.
 func Text(v cty.Value) (cty.Value, error) {
-	if raw, _ := v.Unmark(); raw.Type() == cty.Number && raw.IsKnown() && !raw.IsNull() {
-		if exp := raw.AsBigFloat().MantExp(nil); exp > 1<<16 || exp < -1<<16 {
-			return cty.NilVal, errors.New("number out of range")
-		}
+	if Huge(v) {
+		return cty.NilVal, errors.New("number out of range")
 	}
 	return convert.Convert(v, cty.String)
+}
+
+// Huge reports whether a number has so many digits that no one means it.
+func Huge(v cty.Value) bool {
+	raw, _ := v.Unmark()
+	if raw.Type() != cty.Number || !raw.IsKnown() || raw.IsNull() {
+		return false
+	}
+	exp := raw.AsBigFloat().MantExp(nil)
+	return exp > 1<<16 || exp < -1<<16
 }

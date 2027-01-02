@@ -33,7 +33,10 @@ func TestReadProviderSources(t *testing.T) {
 	}
 	item := tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
 		"mode": attribute(), "name": attribute(), "arn": {AttributeType: cty.String, Computed: true}}}}
-	if err := writeSchemaCache(t.Context(), cacheIdentity{address, "1.0.0", cacheTestHash, schemaCacheFormat}, &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{"sample_item": item}}); err != nil {
+	config := tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"region": attribute(), "label": attribute()}}}
+	if err := writeSchemaCache(t.Context(), cacheIdentity{address, "1.0.0", cacheTestHash, schemaCacheFormat}, &typ.GetProviderSchemaResponse{
+		Provider: config, ResourceTypes: map[string]tfjson.Schema{"sample_item": item},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var module bytes.Buffer
@@ -62,6 +65,13 @@ import "github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 type valueser[T any] interface { ~string; Values() []T }
 func Values[T valueser[T]]() []string { var t T; return nil }
 func Validate[T valueser[T]]() schema.SchemaValidateFunc { return validation.StringInSlice(Values[T](), false) }
+`,
+		"provider.go": `package provider
+import "github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+func provider() *schema.Provider { return &schema.Provider{Schema: map[string]*schema.Schema{
+	"region": {Type: schema.TypeString, Optional: true, ConflictsWith: []string{"label"}},
+	"label": {Type: schema.TypeString, Optional: true, ValidateFunc: unknown},
+}} }
 `,
 		"item.go": `package provider
 import ("example.com/provider/enum"; "example.com/sdk/types")
@@ -124,6 +134,11 @@ func item() *schema.Resource { return &schema.Resource{Schema: map[string]*schem
 	if !reflect.DeepEqual(facts.Replace, []string{"name"}) || facts.Defaults["name"] != `"x"` ||
 		len(facts.Limits["mode"]) != 1 || !reflect.DeepEqual(facts.Limits["mode"][0].Values, []string{"fast", "slow"}) {
 		t.Errorf("%+v", facts)
+	}
+	providerFacts := LockedSourceFacts(t.Context(), root).Types[ConfigurationKey(address)]
+	if !providerFacts.Config || !reflect.DeepEqual(providerFacts.Unread, []string{"label"}) ||
+		!reflect.DeepEqual(providerFacts.Limits["region"], []source.Limit{{Kind: "conflicts_with", Fields: []string{"label"}}}) {
+		t.Errorf("configuration facts not cached: %+v", providerFacts)
 	}
 	asked = nil
 	if log, _ := read(); !strings.HasPrefix(log, "Provider source already read: ") || asked != nil {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A validator of the SDK is often written out in the provider:
@@ -41,6 +42,7 @@ type checks struct {
 	emptyPasses             bool
 	request, response       string // Parameters of a validator of the framework.
 	trimmed                 bool   // value lacks the surrounding white space.
+	typeOK, duration        string // The results of a string assertion and of parsing a duration.
 	out                     []Limit
 }
 
@@ -73,7 +75,7 @@ func (s *reader) checks(in scope, t *ast.FuncType, body *ast.BlockStmt, depth in
 
 // validatorLimits reads a validator of the framework that the provider defines,
 // for func Name() validator.String { return name{} } with name.ValidateString.
-func (s *reader) validatorLimits(f *goFunc, depth int) []Limit {
+func (s *reader) validatorLimits(f *goFunc, depth int, unread *bool) []Limit {
 	if f == nil || f.decl.Body == nil || len(f.decl.Body.List) != 1 || depth > 6 {
 		return nil
 	}
@@ -94,7 +96,7 @@ func (s *reader) validatorLimits(f *goFunc, depth int) []Limit {
 	if d == nil || d.Body == nil || len(d.Type.Params.List) != 3 || len(d.Type.Params.List[1].Names) != 1 || len(d.Type.Params.List[2].Names) != 1 {
 		return nil
 	}
-	c := checks{s: s, in: scope{file: p.origin[d]}, depth: depth, request: d.Type.Params.List[1].Names[0].Name, response: d.Type.Params.List[2].Names[0].Name, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
+	c := checks{s: s, in: scope{file: p.origin[d], unread: unread}, depth: depth, request: d.Type.Params.List[1].Names[0].Name, response: d.Type.Params.List[2].Names[0].Name, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
 	for _, stmt := range d.Body.List {
 		if !c.statement(stmt) {
 			break
@@ -172,7 +174,10 @@ func (c *checks) statement(stmt ast.Stmt) bool {
 	switch x := stmt.(type) {
 	case *ast.AssignStmt:
 		return c.assign(x)
-	case *ast.DeclStmt, *ast.ExprStmt, *ast.EmptyStmt:
+	case *ast.DeclStmt, *ast.EmptyStmt:
+		return true
+	case *ast.ExprStmt:
+		c.in.markUnread()
 		return true
 	case *ast.IfStmt:
 		return c.condition(x)
@@ -183,7 +188,9 @@ func (c *checks) statement(stmt ast.Stmt) bool {
 				c.add(c.s.limits(c.in, call.Fun, c.depth+1))
 			}
 		}
+		return false
 	}
+	c.in.markUnread()
 	return false
 }
 
@@ -198,27 +205,36 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 			continue
 		}
 		if name == c.value || name == c.argument {
+			c.in.markUnread()
 			return false // Later conditions are about another text.
 		}
 		delete(c.patterns, name)
 		delete(c.matches, name)
 		delete(c.parsed, name)
 		if _, known := c.in.params[name]; known {
-			c.in = scope{c.in.file, maps.Clone(c.in.params)}
+			c.in.params = maps.Clone(c.in.params)
 			delete(c.in.params, name)
 		}
+		if name == c.duration {
+			c.duration = ""
+		}
 		if len(x.Lhs) == len(x.Rhs) {
+			probe := c.in
+			probe.unread = nil
 			if c.pattern(x.Rhs[i]) != nil {
 				c.patterns[name] = x.Rhs[i]
 			} else if c.match(x.Rhs[i]) != nil {
 				c.matches[name] = x.Rhs[i]
-			} else if _, ok := c.s.text(c.in, x.Rhs[i]); ok || len(c.s.limits(c.in, x.Rhs[i], c.depth+1)) > 0 { // A pattern, or a whole validator.
+			} else if _, ok := c.s.text(c.in, x.Rhs[i]); ok || len(c.s.limits(probe, x.Rhs[i], c.depth+1)) > 0 { // A pattern, or a whole validator.
 				c.in = c.in.with(name, x.Rhs[i])
 			}
 		}
 	}
 	if assertion, ok := x.Rhs[0].(*ast.TypeAssertExpr); ok && len(x.Rhs) == 1 && identName(assertion.X) == c.argument && identName(assertion.Type) == "string" {
 		c.value = identName(x.Lhs[0])
+		if len(x.Lhs) == 2 {
+			c.typeOK = identName(x.Lhs[1])
+		}
 	}
 	if len(x.Lhs) == 1 && len(x.Rhs) == 1 && c.requestValue(x.Rhs[0], "ValueString") {
 		c.value = identName(x.Lhs[0])
@@ -237,6 +253,8 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 			c.parsed[last] = limits
 			switch {
 			case len(limits) != 1 || len(x.Lhs) < 2:
+			case limits[0].Pattern == "duration" && c.in.unread != nil:
+				c.duration = identName(x.Lhs[0])
 			case limits[0].Pattern == "ARN":
 				c.arn, c.parts = identName(x.Lhs[0]), map[string]string{}
 			case limits[0].Pattern == "CIDR block" && len(x.Lhs) == 3:
@@ -307,7 +325,7 @@ func (c *checks) errorLimits(f *goFunc, params map[string]literalValue, at int) 
 		return nil
 	}
 	delete(params, value)
-	inner := checks{s: c.s, in: scope{f.file, params}, depth: c.depth + 1, value: value, onlyError: true, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
+	inner := checks{s: c.s, in: scope{file: f.file, params: params, unread: c.in.unread}, depth: c.depth + 1, value: value, onlyError: true, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
 	for _, stmt := range f.decl.Body.List {
 		if !inner.statement(stmt) {
 			break
@@ -345,14 +363,24 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 	switch {
 	case c.fails(x.Body.List):
 		if !c.partOfARN(x.Cond) {
-			c.add(c.rejects(x.Cond))
+			limits := c.rejects(x.Cond)
+			if len(limits) == 0 {
+				if not, ok := x.Cond.(*ast.UnaryExpr); !ok || not.Op != token.NOT || c.typeOK == "" || identName(not.X) != c.typeOK {
+					c.in.markUnread()
+				}
+			}
+			c.add(limits)
 		}
 	case !returns(x.Body):
-	case c.isMissing(x.Cond):
+		if c.in.unread != nil && len(x.Body.List) > 0 {
+			c.in.markUnread()
+		}
+	case c.isMissing(x.Cond), c.nilArgument(x.Cond):
 	case c.hasErrors(x.Cond): // It only returns what was found before.
 	case c.isEmpty(x.Cond):
 		c.emptyPasses = true
 	default:
+		c.in.markUnread()
 		return false
 	}
 	// The other branch runs only for values that did not fail here.
@@ -363,6 +391,7 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 	case *ast.BlockStmt:
 		for _, stmt := range other.List {
 			if _, ok := stmt.(*ast.ReturnStmt); ok {
+				c.in.markUnread()
 				return false
 			}
 			if !c.statement(stmt) {
@@ -468,6 +497,16 @@ func (c *checks) add(limits []Limit) {
 				continue
 			}
 		}
+		if l.Pattern == "duration" && (l.Min != 0 || l.Max != 0) {
+			if i := slices.IndexFunc(c.out, func(other Limit) bool { return other.Pattern == l.Pattern && other.Optional == l.Optional }); i >= 0 {
+				previous := c.out[i]
+				if previous.Min != 0 || previous.Max != 0 {
+					l.Min, l.Max = max(previous.Min, l.Min), min(previous.Max, l.Max)
+				}
+				c.out[i] = l
+				continue
+			}
+		}
 		if l.Pattern == cidrNetwork { // It says more than that the value is a CIDR block.
 			c.out = slices.DeleteFunc(c.out, func(x Limit) bool { return x.Pattern == "CIDR block" })
 		}
@@ -486,7 +525,11 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 		}
 	case *ast.BinaryExpr:
 		if x.Op == token.LOR {
-			return append(c.rejects(x.X), c.rejects(x.Y)...)
+			a, b := c.rejects(x.X), c.rejects(x.Y)
+			if len(a) == 0 || len(b) == 0 {
+				c.in.markUnread()
+			}
+			return append(a, b...)
 		}
 		if c.isEmpty(x) {
 			return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
@@ -496,6 +539,11 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 		}
 		if x.Op == token.NEQ && c.sameNetwork(x.X, x.Y) {
 			return []Limit{{Kind: "format", Pattern: cidrNetwork}}
+		}
+		if c.duration != "" {
+			if l, ok := c.durationBound(x); ok {
+				return []Limit{l}
+			}
 		}
 		call, ok := x.X.(*ast.CallExpr)
 		if !ok || identName(call.Fun) != "len" || len(call.Args) != 1 || !c.isValue(call.Args[0]) {
@@ -517,6 +565,45 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 		}
 	}
 	return nil
+}
+
+// durationBound reads a comparison of a parsed duration with a constant.
+func (c *checks) durationBound(x *ast.BinaryExpr) (Limit, bool) {
+	unit := time.Nanosecond
+	if call, ok := x.X.(*ast.CallExpr); ok && len(call.Args) == 0 {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || identName(sel.X) != c.duration {
+			return Limit{}, false
+		}
+		unit = map[string]time.Duration{"Seconds": time.Second, "Minutes": time.Minute, "Hours": time.Hour}[sel.Sel.Name]
+	} else if identName(x.X) != c.duration {
+		return Limit{}, false
+	}
+	n, ok := c.s.integer(c.in, x.Y)
+	// At these magnitudes the float64 methods distinguish adjacent nanoseconds.
+	if !ok || unit == 0 || n < -int64(24*time.Hour/unit) || n > int64(24*time.Hour/unit) {
+		return Limit{}, false
+	}
+	n *= int64(unit)
+	l := Limit{Kind: "format", Pattern: "duration", Min: math.MinInt64, Max: math.MaxInt64}
+	switch x.Op {
+	case token.LSS:
+		l.Min = n
+	case token.LEQ:
+		l.Min = n + 1
+	case token.GTR:
+		l.Max = n
+	case token.GEQ:
+		l.Max = n - 1
+	default:
+		return Limit{}, false
+	}
+	return l, true
+}
+
+func (c *checks) nilArgument(e ast.Expr) bool {
+	x, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	return c.in.unread != nil && ok && x.Op == token.EQL && c.argument != "" && identName(x.X) == c.argument && identName(x.Y) == "nil"
 }
 
 // matched returns the limit of a value that must match, or must not if a match
@@ -603,7 +690,11 @@ func (c *checks) partOfARN(e ast.Expr) bool {
 		}
 		e, optional = x.Y, "?"
 	}
-	for _, l := range c.rejects(e) {
+	limits := c.rejects(e)
+	if len(limits) == 0 {
+		c.in.markUnread()
+	}
+	for _, l := range limits {
 		if text, ok := strings.CutPrefix(l.Pattern, "^"); l.Kind == "regex" && ok && strings.HasSuffix(text, "$") {
 			c.parts[c.part] = "(?:" + strings.TrimSuffix(text, "$") + ")" + optional
 		} else if l.Kind == "length_range" && l.Min == 1 && before == "" {

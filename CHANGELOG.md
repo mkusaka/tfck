@@ -8,6 +8,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Report language-level errors: sensitive or ephemeral values in outputs and arguments, unsupported or missing arguments in language blocks, unknown `ignore_changes` paths and references where a constant is required.
 - Report conflicts that otherwise appear first in `terraform plan`: a `moved` or `removed` object that is still declared, and an `import` target that is not.
 - Validate provider blocks, provider functions, data sources in checks, provisioners, connections and provider action configurations. Check lifecycle action references.
+- Check recognized provider configuration limits offline using cached source facts, and name configured arguments with unread validators.
 - Apply Terraform override files before diagnostics and fixes. Accept escaping blocks and newer syntax such as `lifecycle.destroy`, const provider requirements and `state_store` without treating the 1.15 compatibility target as a syntax ceiling.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
 - Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, unguarded reads of optional objects, and defaults that fail their own validation.
@@ -37,6 +38,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Report calls of functions that fail for every value of an unknown argument, such as `timeadd(timestamp(), "7d")`, `concat(var.list, var.text)` or `cidrsubnet(var.cidr, 2, 4)`. Most of them pass `terraform validate`.
 - Evaluate unusual patterns of `fileset`, and `coalesce` with a set and a list, as Terraform does instead of reporting an error.
 - Warn about a probably misspelled attribute of a value with the type `any`, such as `try(var.subnets.endoints.name, "x")`, and defer checks of dynamic blocks with such values only where an attribute may be missing.
+- Do not spend seconds on writing out numbers such as `1e9999999`.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.

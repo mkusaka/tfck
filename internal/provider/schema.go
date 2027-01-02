@@ -413,9 +413,9 @@ func (r *Registry) Validate(ctx context.Context, resource string, attrs map[stri
 func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs map[string]cty.Value, blocks NestedBlocks) []Diagnostic {
 	var ds diagnostics
 	b := r.schema(resource)
+	_, typ := resourceParts(resource)
 	if b != nil {
-		_, name := resourceParts(resource)
-		ds = b.validate(ctx, name, attrs, blocks)
+		ds = b.validate(ctx, typ, attrs, blocks)
 		if b.deprecated && b.rpc == nil { // A live provider explains it in a warning.
 			ds = append(ds, Diagnostic{Code: "TFCK-V004", Severity: "warning", Message: "Deprecated provider type."})
 		}
@@ -423,6 +423,14 @@ func (r *Registry) ValidateBlocks(ctx context.Context, resource string, attrs ma
 	catalog := r.catalogKey(resource)
 	if b != nil {
 		b.checkGroups("", attrs, blocks, r.rules[catalog], &ds)
+	}
+	if typ == configName && b != nil && b.rpc == nil {
+		facts := r.facts(qualifiedResource(resource))
+		if facts.Config || !slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
+			if message := configurationDeferred(facts, attrs, blocks); message != "" {
+				ds = append(ds, Diagnostic{Code: "TFCK_SCOPE", Severity: "deferred", Message: message})
+			}
+		}
 	}
 	if reason := r.blocked[catalog]; reason != "" {
 		ds = append(ds, Diagnostic{Code: "TFCK-V011", Severity: "deferred", Message: reason})
@@ -549,9 +557,6 @@ func (b *block) validate(ctx context.Context, resource string, attrs map[string]
 	config := b.normalizeBlocks("", attrs, blocks, &ds, b.rpc != nil, unknown)
 	if slices.ContainsFunc(ds, func(d Diagnostic) bool { return d.Severity == "error" }) {
 		return ds
-	}
-	if b.rpc == nil && resource == configName {
-		return append(ds, Diagnostic{Code: "TFCK_SCOPE", Severity: "deferred", Message: "Provider-specific configuration constraints require live validation."})
 	}
 	if b.rpc != nil {
 		// Normalization adds schema marks but can replace marked nulls and labels.
