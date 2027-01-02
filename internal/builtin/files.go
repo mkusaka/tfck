@@ -49,6 +49,8 @@ type Reads struct {
 	results sync.Map
 	parent  *Reads // Holds the results instead.
 	note    func(Look, func() [sha256.Size]byte)
+	// Excerpt leaves what an absent file holds open.
+	Excerpt bool
 }
 
 // Watch returns a view that shares the results, and passes each look with a
@@ -70,17 +72,19 @@ type found struct {
 }
 
 func (f found) digest() [sha256.Size]byte {
-	text := "unknown"
-	if f.value != cty.NilVal && f.value.IsWhollyKnown() {
-		data, _ := ctyjson.Marshal(f.value, f.value.Type())
-		text = string(data)
-	}
-	return sha256.Sum256(fmt.Appendf(nil, "%t %s\x00%s", f.err != nil, text, f.template))
+	data, _ := ctyjson.Marshal(f.value, f.value.Type()) // Nothing for a template or an unknown value.
+	return sha256.Sum256(fmt.Appendf(nil, "%t %s\x00%s", f.err != nil, data, f.template))
 }
 
 func (r *Reads) get(at Look) found {
 	read := func() any {
 		v, template, err := at.read()
+		if r != nil && r.Excerpt && err != nil {
+			v, template, err = cty.UnknownVal(str), nil, nil
+			if at.Name == "templatefile" {
+				v = cty.DynamicVal
+			}
+		}
 		return found{v, template, err}
 	}
 	if r == nil {

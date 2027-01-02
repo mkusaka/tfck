@@ -582,6 +582,12 @@ func (m *module) resolve(k string) cty.Value {
 			v = m.outputValue(b, d)
 		default:
 			v = m.instances(k, b)
+			if m.Assumed[k] && m.parent == nil {
+				v = cty.DynamicVal
+				if attrs := m.attributesOf(b.Body); attrs["count"] == nil && attrs["for_each"] == nil {
+					v = cty.UnknownVal(m.Provider.Type(m.resourceSchema(b, attrs)))
+				}
+			}
 			if b.Type == "ephemeral" && d.virtual {
 				v = v.Mark("ephemeral")
 			}

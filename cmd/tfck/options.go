@@ -26,7 +26,8 @@ func (f *files) Set(s string) error { *f = append(*f, s); return nil }
 type settings struct {
 	format, mode, profile, schema, catalog, validation, failOn string
 	offline, requireComplete                                   bool
-	vars, binaries                                             files
+	vars, binaries, releases                                   files
+	documents                                                  bool // The places are Markdown pages.
 }
 
 func (s *settings) register(fs *flag.FlagSet) {
@@ -42,6 +43,7 @@ func (s *settings) register(fs *flag.FlagSet) {
 	fs.BoolVar(&s.requireComplete, "require-complete", false, "")
 	fs.Var(&s.vars, "var-file", "")
 	fs.Var(&s.binaries, "provider-bin", "")
+	fs.Var(&s.releases, "provider", "")
 }
 
 func (s *settings) rpc() bool { return s.validation == "rpc" }
@@ -56,8 +58,11 @@ func (s *settings) check(formats string) error {
 	err := errors.Join(
 		oneOf("format", s.format, formats), oneOf("mode", s.mode, "symbolic concrete"), oneOf("profile", s.profile, "compatible strict"),
 		oneOf("provider-validation", s.validation, "static rpc"), oneOf("fail-on", s.failOn, "warn error"))
-	if err == nil && (!s.rpc() && len(s.binaries) > 0 || s.rpc() && s.offline) {
+	if err == nil && (!s.rpc() && !s.documents && len(s.binaries) > 0 || s.rpc() && s.offline) {
 		err = errors.New("RPC requires explicit --provider-validation rpc without --offline")
+	}
+	if err == nil && !s.documents && len(s.releases) > 0 {
+		err = errors.New("--provider names the provider of Markdown pages. A configuration has a lockfile")
 	}
 	return err
 }
@@ -166,6 +171,7 @@ func parseRequest(args []string) (*request, error) {
 	for short, name := range map[string]string{"p": "pattern", "k": "kind", "r": "rewrite"} {
 		given[name] = given[name] || given[short]
 	}
+	r.documents = slices.ContainsFunc(r.places, isDocument) || len(r.places) == 0 && len(r.releases) > 0
 	if err := r.check("text json sarif github"); err != nil {
 		return nil, err
 	}

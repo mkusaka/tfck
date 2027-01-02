@@ -54,6 +54,7 @@ Usage
 Places (default: the current directory)
   modules/app  main.tf  'modules/**'  A directory with all below it, a file, or a pattern
   modules/app/main.tf:12:9           The declaration of the name there, or the block around it
+  docs/queue.md  'docs/**/*.md'       The Terraform examples in Markdown, each by itself
   The root modules that call a place are analyzed as well.
 
 Code in these places
@@ -89,6 +90,8 @@ Analysis
   --catalog FILE                     Reviewed constraint catalog
   --provider-validation rpc          Run trusted providers with process permissions
   --provider-bin [ADDRESS=]FILE      Use an explicit executable instead of discovery (repeatable)
+  --provider ADDRESS[@VERSION]       With Markdown: check against this published provider (repeatable).
+                                     Without a place: check its published documentation
   --offline                          Forbid provider execution
   --suppress FILE                    Apply reviewed diagnostic IDs
   --fail-on error|warn               Select the blocking severity
