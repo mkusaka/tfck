@@ -13,7 +13,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Apply Terraform override files before diagnostics and fixes. Accept escaping blocks and newer syntax such as `lifecycle.destroy`, const provider requirements and `state_store` without treating the 1.15 compatibility target as a syntax ceiling.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
 - Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, unguarded reads of optional objects, and defaults that fail their own validation.
-- Install modules and providers with `tfck init`, which reads no state.
+- Install modules and read provider schemas with `tfck init`, which reads no state and needs no `terraform` command, except for private registries and modules outside Git.
 - Report provider aliases that are not configured, or not passed to a module that requires them.
 - Report provider version constraints that conflict between modules or with the lockfile.
 - List the root modules that a change affects with `tfck affected`, and check them in a pull request with the GitHub action.

@@ -18,13 +18,13 @@ func TestInitReadsNoState(t *testing.T) {
 printf '%s|' "$@" "$TF_DATA_DIR" "$TF_WORKSPACE" "$TF_CLI_ARGS_init" > "$RECORD"
 mkdir -p "terraform.tfstate.d/$TF_WORKSPACE" "$TF_DATA_DIR/modules/label"
 echo 'output "x" { value = local.missing }' > "$TF_DATA_DIR/modules/label/main.tf"
-echo '{"Modules":[{"Key":"label","Source":"registry.terraform.io/example/label/null","Version":"1.0.0","Dir":".terraform/tfck/modules/label"}]}' > "$TF_DATA_DIR/modules/modules.json"
+echo '{"Modules":[{"Key":"label","Source":"s3::https://example.com/label.zip","Dir":".terraform/tfck/modules/label"}]}' > "$TF_DATA_DIR/modules/modules.json"
 test -z "$FAIL" || exit 1
 echo '# created' > .terraform.lock.hcl
 `
 	for path, text := range map[string]string{
 		filepath.Join(bin, "terraform"): script,
-		filepath.Join(root, "main.tf"):  "module \"label\" { source = \"example/label/null\" }\n",
+		filepath.Join(root, "main.tf"):  "module \"label\" { source = \"s3::https://example.com/label.zip\" }\n",
 	} {
 		if err := os.WriteFile(path, []byte(text), 0700); err != nil {
 			t.Fatal(err)
@@ -51,13 +51,23 @@ echo '# created' > .terraform.lock.hcl
 	if exit := runIn([]string{root}, &out, &stderr); exit != 1 || !strings.Contains(out.String(), ".terraform/tfck/modules/label/main.tf:1:") {
 		t.Fatal(exit, out.String())
 	}
+	// Nothing is missing now, so this needs neither Terraform nor the network.
+	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 0 {
+		t.Fatal(exit, stderr.String())
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".terraform")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FAIL", "1")
 	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 2 {
 		t.Fatal(exit)
 	}
+	if err := os.RemoveAll(filepath.Join(root, ".terraform")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", t.TempDir())
 	stderr.Reset()
-	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 2 || !strings.Contains(stderr.String(), "needs terraform") {
+	if exit := runIn([]string{"init", root}, &out, &stderr); exit != 2 || !strings.Contains(stderr.String(), "needs the terraform command") {
 		t.Fatal(exit, stderr.String())
 	}
 }

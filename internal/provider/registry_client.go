@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashicorp/go-version"
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
@@ -62,21 +61,24 @@ func resolve(base, link string) (string, error) {
 	return to.String(), nil
 }
 
-// endpoint finds the provider API of the host in an address.
-func endpoint(ctx context.Context, address string) (string, error) {
-	host, name, _ := strings.Cut(address, "/")
+// endpoint finds an API of a registry host, and the path of a package in it.
+func endpoint(ctx context.Context, host, service, name string) (string, error) {
 	discovery := "https://" + host + "/.well-known/terraform.json"
-	var services struct {
-		Providers string `json:"providers.v1"`
-	}
+	var services map[string]any
 	if err := getJSON(ctx, discovery, &services); err != nil {
 		return "", err
 	}
-	if services.Providers == "" {
-		return "", errors.New(host + " has no provider registry")
+	base, _ := services[service].(string)
+	if base == "" {
+		return "", errors.New(host + " has no such registry")
 	}
-	base, err := resolve(discovery, strings.TrimSuffix(services.Providers, "/")+"/")
+	base, err := resolve(discovery, strings.TrimSuffix(base, "/")+"/")
 	return base + name, err
+}
+
+func providerEndpoint(ctx context.Context, address string) (string, error) {
+	host, name, _ := strings.Cut(address, "/")
+	return endpoint(ctx, host, "providers.v1", name)
 }
 
 // FindRelease selects the newest version that a constraint permits, or the
@@ -85,11 +87,7 @@ func FindRelease(ctx context.Context, address, constraint string) (Release, erro
 	if exactVersion.MatchString(constraint) {
 		return Release{address, constraint}, nil
 	}
-	permitted, err := version.NewConstraint(cmpOr(constraint, ">= 0"))
-	if err != nil {
-		return Release{}, errors.New("invalid version")
-	}
-	api, err := endpoint(ctx, address)
+	api, err := providerEndpoint(ctx, address)
 	if err != nil {
 		return Release{}, err
 	}
@@ -102,18 +100,14 @@ func FindRelease(ctx context.Context, address, constraint string) (Release, erro
 	if err := getJSON(ctx, api+"/versions", &list); err != nil {
 		return Release{}, err
 	}
-	var best *version.Version
+	var here []string
 	for _, v := range list.Versions {
-		parsed, err := version.NewVersion(v.Version)
-		here := slices.ContainsFunc(v.Platforms, func(p struct{ OS, Arch string }) bool { return p.OS == runtime.GOOS && p.Arch == runtime.GOARCH })
-		if err == nil && here && parsed.Prerelease() == "" && exactVersion.MatchString(v.Version) && permitted.Check(parsed) && (best == nil || parsed.GreaterThan(best)) {
-			best = parsed
+		if slices.ContainsFunc(v.Platforms, func(p struct{ OS, Arch string }) bool { return p.OS == runtime.GOOS && p.Arch == runtime.GOARCH }) {
+			here = append(here, v.Version)
 		}
 	}
-	if best == nil {
-		return Release{}, errors.New("no version for this platform matches")
-	}
-	return Release{address, best.String()}, nil
+	best, err := newest(here, constraint)
+	return Release{address, best}, err
 }
 
 func cmpOr(text, fallback string) string {
@@ -123,6 +117,21 @@ func cmpOr(text, fallback string) string {
 	return text
 }
 
+// packageInfo is what a registry says about the package for this platform.
+type packageInfo struct {
+	about      string
+	Shasum     string
+	URL        string `json:"download_url"`
+	ShasumsURL string `json:"shasums_url"`
+}
+
+func (p Release) describe(ctx context.Context, api string) (packageInfo, error) {
+	d := packageInfo{about: api + "/" + p.Version + "/download/" + runtime.GOOS + "/" + runtime.GOARCH}
+	err := getJSON(ctx, d.about, &d)
+	d.Shasum = strings.ToLower(d.Shasum)
+	return d, err
+}
+
 // CacheSchemas makes sure that the schemas of a release are cached, and returns
 // the hash of its package. It downloads the package if they are not, compares
 // it with the checksum in the registry, and starts it once.
@@ -130,37 +139,12 @@ func (p Release) CacheSchemas(ctx context.Context) (hash string, err error) {
 	if hash, ok := CachedRelease(p.Address, p.Version); ok {
 		return hash, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	api, err := endpoint(ctx, p.Address)
-	if err != nil {
-		return "", err
-	}
-	about := api + "/" + p.Version + "/download/" + runtime.GOOS + "/" + runtime.GOARCH
-	var found struct {
-		Shasum string
-		URL    string `json:"download_url"`
-	}
-	if err := getJSON(ctx, about, &found); err != nil {
-		return "", err
-	}
-	link, err := resolve(about, found.URL)
-	if err != nil {
-		return "", err
-	}
 	dir, err := os.MkdirTemp("", "tfck-provider-")
 	if err != nil {
 		return "", errors.New("cannot create a temporary directory")
 	}
 	defer os.RemoveAll(dir)
-	archive := filepath.Join(dir, "package.zip")
-	if err := fetchPackage(ctx, link, archive, found.Shasum); err != nil {
-		return "", err
-	}
-	if hash, err = dirhash.HashZip(archive, dirhash.Hash1); err != nil {
-		return "", errors.New("invalid provider package")
-	}
-	binary, err := unpackProvider(archive, filepath.Join(dir, "package"), path.Base(p.Address))
+	hash, binary, err := p.fetch(ctx, filepath.Join(dir, "package"))
 	if err != nil {
 		return "", err
 	}
@@ -170,22 +154,48 @@ func (p Release) CacheSchemas(ctx context.Context) (hash string, err error) {
 	return hash, failures[0]
 }
 
-func fetchPackage(ctx context.Context, link, to, shasum string) error {
+// fetch unpacks the package of a release into a directory.
+func (p Release) fetch(ctx context.Context, dir string) (hash, binary string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	api, err := providerEndpoint(ctx, p.Address)
+	if err != nil {
+		return "", "", err
+	}
+	found, err := p.describe(ctx, api)
+	if err != nil {
+		return "", "", err
+	}
+	link, err := resolve(found.about, found.URL)
+	if err != nil {
+		return "", "", err
+	}
+	f, err := os.CreateTemp("", "tfck-package-*.zip")
+	if err != nil {
+		return "", "", errors.New("cannot write the provider package")
+	}
+	defer os.Remove(f.Name())
+	if err := errors.Join(fetchPackage(ctx, link, f, found.Shasum), f.Close()); err != nil {
+		return "", "", err
+	}
+	if hash, err = dirhash.HashZip(f.Name(), dirhash.Hash1); err != nil {
+		return "", "", errors.New("invalid provider package")
+	}
+	binary, err = unpackProvider(f.Name(), dir, path.Base(p.Address))
+	return hash, binary, err
+}
+
+func fetchPackage(ctx context.Context, link string, to io.Writer, shasum string) error {
 	body, err := download(ctx, link)
 	if err != nil {
 		return err
 	}
 	defer body.Close()
-	f, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return errors.New("cannot write the provider package")
-	}
 	digest := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, digest), io.LimitReader(body, maxPackage))
-	if errors.Join(err, f.Close()) != nil {
+	if _, err := io.Copy(io.MultiWriter(to, digest), io.LimitReader(body, maxPackage)); err != nil {
 		return errors.New("download failed")
 	}
-	if got := hex.EncodeToString(digest.Sum(nil)); !strings.EqualFold(got, shasum) {
+	if got := hex.EncodeToString(digest.Sum(nil)); got != shasum {
 		return errors.New("the provider package does not match its checksum in the registry")
 	}
 	return nil

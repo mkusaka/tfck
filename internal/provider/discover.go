@@ -22,7 +22,7 @@ import (
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
-const initProvider = "; run tfck init or pass --provider-bin"
+const initProvider = "; run tfck init --keep-providers or pass --provider-bin"
 
 // OwnDataDir holds what tfck init installs, relative to the root. It is inside
 // .terraform so that existing ignore rules cover it.
