@@ -45,6 +45,8 @@ Most came from a second form of the same code that one check did not know. So fi
 
 ## How to look for more
 
+[Ways to find mistakes](methods.md) compares the methods and says when each fits.
+
 - `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A workflow runs it for longer on each push to main, from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
 - `scripts/rewrites.sh` applies the same equivalent forms to published modules, which have combinations that the generator lacks. It needs no judge: two forms of one module must get the same findings. Crosscheck runs it on other directories for each push.
 - `terraform validate` cannot prove a false alarm. It takes each variable for unknown and does not look at the types in `each.value`, so it accepts code that fails in every plan.

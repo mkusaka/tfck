@@ -21,7 +21,7 @@ func TestMetaModules(t *testing.T) {
 	if len(dirs) == 0 {
 		t.Skip("set TFCK_META_MODULES to directories of modules")
 	}
-	for _, name := range []string{"parens", "operand", "long", "json", "split", "join", "reverse", "strings", "comments"} {
+	for _, name := range []string{"parens", "operand", "long", "json", "split", "join", "reverse", "strings", "comments", "locals"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			compared := 0

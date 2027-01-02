@@ -224,6 +224,9 @@ func metaRewrites(src metaTree, how, target, fresh string) metaRewrite {
 				}
 			}
 		})
+		if how == "locals" && strings.HasSuffix(name, ".tf") && !strings.HasSuffix(name, "override.tf") {
+			edits = metaLocals(b, name, text, resources)
+		}
 		if how == "defaults" && strings.HasSuffix(name, ".tftest.hcl") && !slices.ContainsFunc(b.Blocks, func(b *hclsyntax.Block) bool { return b.Type == "test" }) {
 			edits = append(edits, metaEdit{len(text), len(text), "\ntest { parallel = false }\n"})
 		}
@@ -459,4 +462,51 @@ func (j *metaJSON) expr(e hclsyntax.Expression, name, parent string) string {
 		j.bad = true // shortcut: leave interpolated heredocs native until their JSON template text can be mapped.
 	}
 	return metaJSONQuote("${" + raw + "}")
+}
+
+// metaLocals moves the values of arguments to local values. What depends on an
+// instance or an iterator stays.
+func metaLocals(b *hclsyntax.Body, name, text string, resources map[string]bool) (edits []metaEdit) {
+	var moved strings.Builder
+	n := 0
+	known := func(tr hcl.Traversal) bool {
+		if slices.Contains([]string{"var", "local", "module", "data"}, tr.RootName()) {
+			return true
+		}
+		if len(tr) < 2 {
+			return false
+		}
+		step, ok := tr[1].(hcl.TraverseAttr)
+		return ok && resources[path.Dir(name)+":"+tr.RootName()+"."+step.Name]
+	}
+	for _, block := range b.Blocks {
+		if block.Type != "resource" && block.Type != "data" && block.Type != "module" {
+			continue
+		}
+		if block.Body.Attributes["count"] != nil || block.Body.Attributes["for_each"] != nil {
+			continue // A local value is evaluated even if there is no instance.
+		}
+		own := strings.Join(block.Labels, ".")
+		metaWalk(&hclsyntax.Body{Blocks: hclsyntax.Blocks{block}}, func(a *hclsyntax.Attribute, parent *hclsyntax.Block) {
+			kind := metaParent(parent)
+			refs := a.Expr.Variables()
+			if metaStatic(a.Name, kind) || len(refs) == 0 || slices.Contains([]string{"lifecycle", "provisioner", "connection", "precondition", "postcondition", "action_trigger", "condition", "dynamic", "content"}, kind) {
+				return
+			}
+			for _, tr := range refs {
+				if !known(tr) || strings.HasPrefix(text[tr.SourceRange().Start.Byte:tr.SourceRange().End.Byte], own) {
+					return
+				}
+			}
+			r := a.Expr.Range()
+			fresh := fmt.Sprintf("meta_%s_%d", strings.NewReplacer(".", "_", "-", "_").Replace(name), n)
+			n++
+			edits = append(edits, metaWriteEdit(r, "local."+fresh))
+			fmt.Fprintf(&moved, "\nlocals {\n  %s = %s\n}\n", fresh, text[r.Start.Byte:r.End.Byte])
+		}, func(*hclsyntax.Block) {})
+	}
+	if moved.Len() > 0 {
+		edits = append(edits, metaEdit{len(text), len(text), moved.String()})
+	}
+	return edits
 }
