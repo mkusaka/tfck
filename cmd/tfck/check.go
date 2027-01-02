@@ -299,6 +299,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		base = dir
 	}
 	reports, errs := make([]analysis.Report, len(roots)), make([]error, len(roots))
+	before := new(fix.Before)
 	unused := sync.OnceValue(func() map[string]map[string]string {
 		out := map[string]map[string]string{}
 		for dir, found := range w.Unused() {
@@ -338,6 +339,9 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				opt.Source, opt.BaseSource = provider.LockedSourceFacts(ctx, root), provider.LockedSourceFacts(ctx, opt.Base)
 			}
 			reports[i], errs[i] = analysis.Analyze(ctx, opt)
+			if errs[i] == nil && len(opt.Rules) == 0 && opt.Base == "" && opt.Unused == nil {
+				before.Add(root, reports[i])
+			}
 			if errs[i] != nil && !errors.Is(errs[i], provider.ErrDuplicateProvider) {
 				errs[i] = errors.New("Analysis unavailable. Check input files.")
 			} else if errs[i] != nil {
@@ -440,7 +444,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		return !showFinding(d.Severity, level)
 	})
 	if r.format == "json" {
-		if err := r.addRepairs(ctx, where, merged.Diagnostics); err != nil {
+		if err := r.addRepairs(ctx, where, merged.Diagnostics, before); err != nil {
 			return fail(err)
 		}
 	}
@@ -485,7 +489,7 @@ type findingPlace struct {
 // addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
 // each finding. Like --fix it looks at the module that contains the finding, not
 // at the root that led there, and only at the selected places.
-func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic) error {
+func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic, before *fix.Before) error {
 	wanted := map[string]map[findingPlace]*analysis.Diagnostic{}
 	for i := range ds {
 		d := &ds[i]
@@ -510,14 +514,14 @@ func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Dia
 				_ = recover() // The findings stand without a repair.
 				<-slots
 			}()
-			r.planRepairs(ctx, where, dir, found)
+			r.planRepairs(ctx, where, dir, found, before)
 		})
 	}
 	wg.Wait()
 	return ctx.Err()
 }
 
-func (r *request) planRepairs(ctx context.Context, where *area, dir string, found map[findingPlace]*analysis.Diagnostic) {
+func (r *request) planRepairs(ctx context.Context, where *area, dir string, found map[findingPlace]*analysis.Diagnostic, before *fix.Before) {
 	opt, release, err := r.options(ctx, dir, io.Discard)
 	if err != nil {
 		return
@@ -526,7 +530,7 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 	opt.Disk = where.disk
 	byID := map[string]*analysis.Diagnostic{}
 	name := func(file string) string { return where.display(filepath.Join(dir, filepath.FromSlash(file))) }
-	limit := fix.Limit{Name: name, Once: true, Keep: func(d analysis.Diagnostic) bool {
+	limit := fix.Limit{Name: name, Once: true, Before: before, Keep: func(d analysis.Diagnostic) bool {
 		same := found[findingPlace{filepath.Join(dir, filepath.FromSlash(d.Range.File)), d.Code, d.Range.Line, d.Range.Column}]
 		if same != nil {
 			byID[d.ID] = same

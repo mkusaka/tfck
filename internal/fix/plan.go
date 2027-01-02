@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/rule"
@@ -64,6 +65,26 @@ type Limit struct {
 	Callers []analysis.Options
 	// Unread are such roots whose options cannot be determined.
 	Unread []string
+	// Before optionally shares what the callers report without any repair
+	// between plans, as long as no file changes.
+	Before *Before
+}
+
+// Before holds the analysis of each root as it is. The zero value is ready.
+type Before struct{ reports sync.Map }
+
+// Add takes the report of a root that was analyzed with its cases, and without
+// rules or a base revision.
+func (b *Before) Add(root string, report analysis.Report) {
+	b.reports.Store(root, func() (analysis.Report, error) { return report, nil })
+}
+
+func (b *Before) analyze(ctx context.Context, opt analysis.Options) (analysis.Report, error) {
+	if b == nil {
+		return analysis.Analyze(ctx, opt)
+	}
+	once, _ := b.reports.LoadOrStore(opt.Root, sync.OnceValues(func() (analysis.Report, error) { return analysis.Analyze(ctx, opt) }))
+	return once.(func() (analysis.Report, error))()
 }
 
 // Plan only returns edits in the original snapshot, never in intermediate overlays.
@@ -164,7 +185,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 		}
 		opt.Files, baseline = overlays, after
 	}
-	accepted, err = keepsCallers(ctx, module, limit.Callers, limit.Unread, accepted, result.original, notes)
+	accepted, err = keepsCallers(ctx, module, limit, accepted, result.original, notes)
 	if err != nil {
 		return result, err
 	}

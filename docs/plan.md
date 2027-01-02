@@ -50,6 +50,8 @@ Two principles decide most trade-offs:
 
 Before building a check, count how often its pattern occurs: in 390 distinct public modules, 336 conditions depend on two or more boolean inputs, which led to the cases of two inputs, and 9 expressions calculate with a number input, seven of them copies of one line, so ranges are not carried through arithmetic. Of generated expressions that fail for some combination of up to three inputs, tfck finds 95%. Cases of three inputs, also across locals, found nothing new in 392 public modules.
 
+An SMT solver was measured against the same question in 348 modules. Of 23,796 conditions of conditional expressions, 93% compare single inputs or paths with constants, which a finite number of cases decides. Of 32 warnings that depend on the path to a value, four were false: the value was ruled out by the `count` of the resource, by the other arms of the conditional, or, twice, by the same `can(...)` on both sides of a module call. Z3 refutes all four, and so does trying the few values of the inputs involved with all conditions on the path. Inputs fixed to each constant that the module compares them with, and to another value, added nine findings, few of them mistakes. Null and empty values added about 14,000, nearly all of them inputs that nobody means to pass. So carry the conditions on the path first, and consider a solver only for findings that this leaves wrong.
+
 Provisioners other than the built-in ones stay deferred: whether their plugin is installed depends on the machine, not on the configuration.
 
 ### Wider checks that need no state

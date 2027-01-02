@@ -20,19 +20,19 @@ var errUnavailable = errors.New("analysis unavailable")
 // keepsCallers drops repairs that cause an error in a root that calls the
 // module, also one that only some inputs of the root lead to. All changes
 // address the original files.
-func keepsCallers(ctx context.Context, module analysis.Options, callers []analysis.Options, unread []string, accepted []repair, original map[string][]byte, notes *skipNotes) ([]repair, error) {
+func keepsCallers(ctx context.Context, module analysis.Options, limit Limit, accepted []repair, original map[string][]byte, notes *skipNotes) ([]repair, error) {
 	if len(accepted) == 0 {
 		return accepted, nil
 	}
-	root := module.Root
+	root, callers, unread := module.Root, limit.Callers, limit.Unread
 	cache := new(analysis.SyntaxCache)
 	// trial analyzes one caller and returns how to check repairs in it.
-	trial := func(opt analysis.Options) (func([]repair) bool, error) {
+	trial := func(opt analysis.Options, shared *Before) (func([]repair) bool, error) {
 		opt.FixSources, opt.Rules, opt.Cases = true, nil, true
 		if opt.Cache == nil {
 			opt.Cache = cache
 		}
-		before, err := analysis.Analyze(ctx, opt)
+		before, err := shared.analyze(ctx, opt)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +82,7 @@ func keepsCallers(ctx context.Context, module analysis.Options, callers []analys
 				<-slots
 			}()
 			a := &answers[i]
-			if a.fine, a.err = trial(opt); a.err == nil {
+			if a.fine, a.err = trial(opt, limit.Before); a.err == nil {
 				a.all = a.fine(accepted)
 			}
 		})
@@ -100,7 +100,7 @@ func keepsCallers(ctx context.Context, module analysis.Options, callers []analys
 		checks = append(checks, check{answers[i].fine, answers[i].all, "it causes an error in " + notes.display(filepath.ToSlash(relativeRoot(root, opt.Root))) + ", which calls this module"})
 	}
 	// The module accepted all repairs together, but not yet a part of them.
-	alone := sync.OnceValues(func() (func([]repair) bool, error) { return trial(module) })
+	alone := sync.OnceValues(func() (func([]repair) bool, error) { return trial(module, nil) })
 	checks = append(checks, check{func(repairs []repair) bool {
 		fine, err := alone()
 		return err == nil && fine(repairs)
