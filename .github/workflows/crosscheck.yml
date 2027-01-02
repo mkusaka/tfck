@@ -21,6 +21,8 @@ jobs:
             run: TFCK_CRASH_FOR=5m go test ./internal/crosscheck -run '^TestCrash$' -count=1 -timeout 15m
           - name: equivalent forms
             run: TFCK_CROSSCHECK=100 go test ./internal/crosscheck -run '^TestMeta$' -count=1 -timeout 15m
+          - name: rewritten modules
+            run: bash scripts/rewrites.sh 25 "$TFCK_CROSSCHECK_SEED"
           - name: terraform
             run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/builtin ./internal/crosscheck -run '^TestTerraform(Samples|Crosscheck|Inputs)$' -count=1 -timeout 15m
           - name: properties

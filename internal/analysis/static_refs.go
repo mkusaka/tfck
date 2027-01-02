@@ -162,7 +162,10 @@ func simplifySyntax(n hclsyntax.Node) {
 	_ = hclsyntax.Walk(n, &syntaxSimplifier{})
 }
 
-type syntaxSimplifier struct{ hidden int }
+type syntaxSimplifier struct {
+	hidden int
+	json   map[*hclsyntax.ObjectConsExpr]bool // Dynamic blocks in JSON whose iterator is named resource.
+}
 
 func bareOperand(e *hclsyntax.Expression) {
 	for {
@@ -221,6 +224,8 @@ func (w *syntaxSimplifier) hides(n hclsyntax.Node) bool {
 	case hclsyntax.ChildScope: // Of a for expression, without its collection.
 		_, hidden := x.LocalNames["resource"]
 		return hidden
+	case *hclsyntax.ObjectConsExpr:
+		return w.json[x]
 	case *hclsyntax.Block:
 		return x.Type == "dynamic" && len(x.Labels) == 1 && dynamicIterator(x.Labels[0], attributes(x.Body)) == "resource"
 	}
@@ -246,6 +251,9 @@ func (w *syntaxSimplifier) Enter(n hclsyntax.Node) hcl.Diagnostics {
 			steps[i] = step
 		}
 	}
+	if x, ok := n.(*hclsyntax.ObjectConsExpr); ok {
+		w.markJSON(x)
+	}
 	if w.hides(n) {
 		w.hidden++
 	}
@@ -256,6 +264,43 @@ func (w *syntaxSimplifier) Enter(n hclsyntax.Node) hcl.Diagnostics {
 		}
 	}
 	return nil
+}
+
+// markJSON looks below the key dynamic of an object.
+func (w *syntaxSimplifier) markJSON(x *hclsyntax.ObjectConsExpr) {
+	for _, item := range x.Items {
+		if name, _ := jsonKey(item); name != "dynamic" {
+			continue
+		}
+		blocks, _ := labelItems(item.ValueExpr)
+		for _, of := range blocks {
+			label, _ := jsonKey(of)
+			objects := []hclsyntax.Expression{of.ValueExpr}
+			if list, ok := of.ValueExpr.(*hclsyntax.TupleConsExpr); ok {
+				objects = list.Exprs
+			}
+			for _, e := range objects {
+				object, ok := e.(*hclsyntax.ObjectConsExpr)
+				if !ok {
+					continue
+				}
+				iterator := label
+				for _, own := range object.Items {
+					if name, _ := jsonKey(own); name == "iterator" {
+						if text := literal(own.ValueExpr); text != nil && text.Val.Type() == cty.String && !text.Val.IsNull() {
+							iterator = text.Val.AsString()
+						}
+					}
+				}
+				if iterator == "resource" {
+					if w.json == nil {
+						w.json = map[*hclsyntax.ObjectConsExpr]bool{}
+					}
+					w.json[object] = true
+				}
+			}
+		}
+	}
 }
 
 func (w *syntaxSimplifier) Exit(n hclsyntax.Node) hcl.Diagnostics {

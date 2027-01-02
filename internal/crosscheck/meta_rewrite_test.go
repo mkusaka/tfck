@@ -87,8 +87,28 @@ func metaWalk(body *hclsyntax.Body, attr func(*hclsyntax.Attribute, *hclsyntax.B
 	walk(body, nil)
 }
 
-func metaStatic(name string) bool {
-	return slices.Contains(strings.Fields("type source version provider providers configuration_aliases depends_on ignore_changes replace_triggered_by from to iterator command mode target replace expect_failures actions"), name)
+// metaStatic tells whether the language takes an argument as written. The same
+// names are common in the blocks of providers, where they are ordinary values.
+func metaStatic(name, parent string) bool {
+	names := map[string]string{
+		"": "", "variable": "type", "output": "depends_on", "module": "source version providers depends_on",
+		"resource": "provider depends_on", "data": "provider depends_on", "ephemeral": "provider depends_on", "action": "provider",
+		"lifecycle": "ignore_changes replace_triggered_by", "action_trigger": "events actions on_failure", "provisioner": "when on_failure",
+		"moved": "from to", "removed": "from", "import": "to provider", "provider": "version", "dynamic": "iterator",
+		"run": "command expect_failures providers", "plan_options": "mode target replace refresh",
+	}
+	own, known := names[parent]
+	if slices.Contains([]string{"terraform", "required_providers", "mock_provider", "override_resource", "override_data", "override_module"}, parent) {
+		return true
+	}
+	return known && slices.Contains(strings.Fields(own), name)
+}
+
+func metaParent(b *hclsyntax.Block) string {
+	if b == nil {
+		return ""
+	}
+	return b.Type
 }
 
 func metaRewrites(src metaTree, how, target, fresh string) metaRewrite {
@@ -144,7 +164,7 @@ func metaRewrites(src metaTree, how, target, fresh string) metaRewrite {
 					}
 				}
 			case "long":
-				if metaStatic(a.Name) || !strings.HasSuffix(name, ".tf") {
+				if metaStatic(a.Name, metaParent(parent)) || !strings.HasSuffix(name, ".tf") {
 					return
 				}
 				for _, tr := range a.Expr.Variables() {
@@ -156,7 +176,7 @@ func metaRewrites(src metaTree, how, target, fresh string) metaRewrite {
 					}
 				}
 			case "parens", "operand":
-				if !metaStatic(a.Name) {
+				if !metaStatic(a.Name, metaParent(parent)) {
 					if how == "parens" {
 						edits = append(edits, metaParen(a.Expr, text)...)
 					} else {
@@ -167,7 +187,7 @@ func metaRewrites(src metaTree, how, target, fresh string) metaRewrite {
 				i := a.NameRange.Start.Byte
 				edits = append(edits, metaEdit{i, i, "  /* layout */ "})
 			case "strings":
-				if !metaStatic(a.Name) {
+				if !metaStatic(a.Name, metaParent(parent)) {
 					if s, ok := metaString(text, a.Expr); ok {
 						edits = append(edits, metaWriteEdit(a.Expr.Range(), s))
 					}
@@ -386,18 +406,25 @@ func (j *metaJSON) body(b *hclsyntax.Body, parent string, start int) {
 func (j *metaJSON) expr(e hclsyntax.Expression, name, parent string) string {
 	r := e.Range()
 	raw := j.src[r.Start.Byte:r.End.Byte]
-	if metaStatic(name) {
-		if name == "source" || name == "version" {
-			if v, ds := e.Value(nil); !ds.HasErrors() && v.Type() == cty.String && !v.IsNull() {
-				return metaJSONQuote(v.AsString())
+	if metaStatic(name, parent) {
+		if v, ds := e.Value(nil); !ds.HasErrors() && !v.IsNull() && name != "depends_on" {
+			if encoded, err := ctyjson.Marshal(v, v.Type()); err == nil {
+				return string(encoded)
 			}
 		}
-		if name == "depends_on" || name == "ignore_changes" || name == "replace_triggered_by" || name == "expect_failures" || name == "target" || name == "replace" || name == "actions" || name == "configuration_aliases" {
+		if _, object := e.(*hclsyntax.ObjectConsExpr); object {
+			j.bad = true // configuration_aliases, next to the source of a provider.
+		}
+		if name == "depends_on" || name == "ignore_changes" || name == "replace_triggered_by" || name == "expect_failures" || name == "events" || name == "target" || name == "replace" || name == "actions" || name == "configuration_aliases" {
 			if x, ok := e.(*hclsyntax.TupleConsExpr); ok {
 				var items []string
 				for _, item := range x.Exprs {
 					r := item.Range()
-					items = append(items, metaJSONQuote(j.src[r.Start.Byte:r.End.Byte]))
+					text := j.src[r.Start.Byte:r.End.Byte]
+					if v, ds := item.Value(nil); !ds.HasErrors() && v.Type() == cty.String && !v.IsNull() {
+						text = v.AsString()
+					}
+					items = append(items, metaJSONQuote(text))
 				}
 				return "[" + strings.Join(items, ",") + "]"
 			}
