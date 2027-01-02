@@ -33,6 +33,7 @@ func TestReferencesThatNeverFit(t *testing.T) {
 		{"name for a path", named + "resource \"example_cluster\" \"a\" {\nrole_id = example_role.a.name\n}\n", "", "example_role.a.id"},
 		{"id", named + "resource \"example_cluster\" \"a\" {\nrole_id = example_role.a.id\n}\n", "", ""},
 		{"id of another kind", named + "resource \"example_cluster\" \"a\" {\nuser_id = example_role.a.id\n}\n", "", "groups"},
+		{"wrong value in a resource that may not exist", "variable \"on\" { type = bool }\nlocals { id = \"\" }\nresource \"example_cluster\" \"a\" {\ncount = var.on ? 1 : 0\nuser_id = \"${local.id}x\"\n}\n", "", ""},
 		{"arn", named + cluster("example_role.a.arn"), "", ""},
 		{"argument without limits", role("label = var.name") + cluster("example_role.a.label"), "", ""},
 		{"argument that is not set", role("") + cluster("example_role.a.name"), "", ""},

@@ -25,6 +25,8 @@ func TestInstancesIfCreated(t *testing.T) {
 		{"wrong index whenever it exists", item("for_each = var.names\ninput = [1, 2][5]") + "variable \"names\" { type = set(string) }\n", "Invalid index"},
 		{"another operand decides", item("count = var.on && false ? 1 : 0\ninput = local.rules[count.index + 5].port"), ""},
 		{"through a local that is off", item("count = (local.off && var.on) ? 1 : 0\ninput = local.rules[count.index + 5].port") + "locals { off = false }\n", ""},
+		{"type of the arm that is not taken", item("for_each = var.on && false ? toset([var.name]) : []\ninput = each.key") + "variable \"name\" { type = string }\n", ""},
+		{"known condition and an unknown arm", item("for_each = local.yes && local.off ? toset(local.names) : []\ninput = each.key") + "variable \"names\" { type = list(string) }\nlocals {\n  yes = true\n  off = false\n  names = length(var.names) == 0 ? [\"a\"] : var.names\n}\n", ""},
 		{"decided for the other arm", item("for_each = var.on || true ? { a = 1 } : {}\ninput = [1][5]"), "Invalid index"},
 		{"more than are analyzed", item("count = var.on ? 100 : 0\ninput = local.rules[count.index].port"), ""},
 	} {

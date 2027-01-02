@@ -36,6 +36,8 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - With `--base`, warn about changed arguments that force a replacement (`TFCK_REPLACE`). `tfck init --provider-source` learns them from the providers' source.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
+- Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.
+- Warn instead of reporting an error if a wrong value only arrives in a resource that may not be created.
 - Read configuration files that are symbolic links, as Terraform does. Fixes leave them alone.
 - Check the partition, region and account of an ARN as the AWS provider does, and the arguments of Azure data sources.
 - Take write-only arguments no longer for sensitive ones, such as `azapi_resource` in an output, and remove four false errors in test files, `action_trigger` and empty collections.

@@ -2,13 +2,18 @@ package fix
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 )
+
+var errUnavailable = errors.New("analysis unavailable")
 
 // keepsCallers drops repairs that cause an error in a root that calls the
 // module, also one that only some inputs of the root lead to. All changes
@@ -17,28 +22,23 @@ func keepsCallers(ctx context.Context, root string, callers []analysis.Options, 
 	if len(accepted) == 0 {
 		return accepted, nil
 	}
-	for _, opt := range callers {
-		if len(accepted) == 0 {
-			break
-		}
+	cache := new(analysis.SyntaxCache)
+	// trial analyzes one caller and returns how to check repairs in it.
+	trial := func(opt analysis.Options) (func([]repair) bool, error) {
 		opt.FixSources, opt.Rules, opt.Cases = true, nil, true
 		if opt.Cache == nil {
-			opt.Cache = new(analysis.SyntaxCache)
+			opt.Cache = cache
 		}
 		before, err := analysis.Analyze(ctx, opt)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, err
-			}
-			unread = append(unread, opt.Root)
-			continue
+			return nil, err
 		}
 		own, err := filepath.Rel(opt.Root, root)
 		if err != nil {
 			return nil, err
 		}
 		own = filepath.ToSlash(own)
-		fine := func(repairs []repair) bool {
+		return func(repairs []repair) bool {
 			patched := opt
 			patched.Files = maps.Clone(opt.Files)
 			if patched.Files == nil {
@@ -58,8 +58,43 @@ func keepsCallers(ctx context.Context, root string, callers []analysis.Options, 
 			}
 			after, err := analysis.Analyze(ctx, patched)
 			return err == nil && !addsError(before, after, own)
+		}, nil
+	}
+	// Most callers accept all repairs at once, so ask them side by side.
+	type answer struct {
+		fine func([]repair) bool
+		all  bool
+		err  error
+	}
+	answers := make([]answer, len(callers))
+	slots := make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
+	var wg sync.WaitGroup
+	for i, opt := range callers {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() {
+				if recover() != nil {
+					answers[i].err = errUnavailable
+				}
+				<-slots
+			}()
+			a := &answers[i]
+			if a.fine, a.err = trial(opt); a.err == nil {
+				a.all = a.fine(accepted)
+			}
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for i, opt := range callers {
+		fine := answers[i].fine
+		if answers[i].err != nil {
+			unread = append(unread, opt.Root)
+			continue
 		}
-		if fine(accepted) {
+		if answers[i].all {
 			continue
 		}
 		// A later repair can depend on an earlier one, so try them in order.
