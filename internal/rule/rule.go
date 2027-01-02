@@ -98,7 +98,7 @@ var All = []Rule{
 	{"TFCK_UNPINNED", "off", "A module or provider has no version.", ""},
 	{"TFCK_UNTYPED", "warning", "An input has no type.", ""},
 	{"TFCK_UNUSED", "info", "Nothing uses this declaration, argument or output.", ""},
-	{"TFCK_VALUE", "warning", "A value that is written down can reach an argument that does not accept it.", ""},
+	{"TFCK_VALUE", "warning", "A value that is written down, or any value of another argument, can reach an argument that does not accept it.", ""},
 	{"TFCK_VERSION", "error", "No version satisfies all constraints, or the lockfile selects one that they exclude.", ""},
 }
 

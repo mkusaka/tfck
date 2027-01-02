@@ -21,7 +21,9 @@ type reach struct {
 	literals []validationWitness
 	inputs   []inputReach
 	nulls    []hcl.Range // Where null is written or an optional attribute is read.
-	steps    int
+	// attributes are configured arguments of other resources.
+	attributes []attributeReach
+	steps      int
 	// owners gives each module's declaration on the way, whose for_each
 	// defines each.value there.
 	owners map[*module]*decl
@@ -30,6 +32,11 @@ type reach struct {
 	gates map[string]bool
 	// tested are inputs and locals in the conditions around the current arm.
 	tested map[string]bool
+}
+
+type attributeReach struct {
+	resource, path, address string
+	at                      hcl.Range
 }
 
 type inputReach struct {
@@ -186,6 +193,10 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 	if d == nil {
 		return
 	}
+	if d.block != nil && (d.block.Type == "resource" || d.block.Type == "data") {
+		r.attribute(m, d, tr, field, chain)
+		return
+	}
 	steps, ok := traversalSteps(tr[2:])
 	if !ok {
 		return
@@ -251,6 +262,28 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 	}
 }
 
+// attribute notes a reference to an argument that the other resource sets. One
+// that it leaves out is up to the provider.
+func (r *reach) attribute(m *module, d *decl, tr hcl.Traversal, field []string, chain []inputReach) {
+	if len(chain) > 0 {
+		return
+	}
+	attrs := m.attributesOf(d.block.Body)
+	steps := tr[strings.Count(referenceKey(tr), ".")+1:]
+	if attrs["count"] != nil || attrs["for_each"] != nil {
+		if len(steps) > 0 {
+			steps = steps[1:]
+		} else if len(field) > 0 {
+			field = field[1:]
+		}
+	}
+	names, ok := traversalSteps(steps)
+	if field = append(names, field...); !ok || len(field) != 1 || attrs[field[0]] == nil {
+		return
+	}
+	r.attributes = append(r.attributes, attributeReach{m.resourceSchema(d.block, attrs), field[0], referenceKey(tr), tr.SourceRange()})
+}
+
 func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []string, chain []inputReach) {
 	if v, _ := m.valueOutside(x.Condition).Unmark(); v.IsKnown() && !v.IsNull() && v.Type() == cty.Bool {
 		arm := x.FalseResult
@@ -274,7 +307,7 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 	}
 	// An input that the condition inspects is restricted in the arms, except
 	// by a test for null.
-	inputs, literals, nulls := len(r.inputs), len(r.literals), len(r.nulls)
+	inputs, literals, nulls, attributes := len(r.inputs), len(r.literals), len(r.nulls), len(r.attributes)
 	outer := r.tested
 	r.tested = maps.Clone(deciding)
 	maps.Copy(r.tested, outer)
@@ -297,7 +330,7 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 	}
 	r.inputs = kept
 	if dropped {
-		r.literals, r.nulls = r.literals[:literals], r.nulls[:nulls]
+		r.literals, r.nulls, r.attributes = r.literals[:literals], r.nulls[:nulls], r.attributes[:attributes]
 	}
 }
 
@@ -406,6 +439,9 @@ func (m *module) checkReachable(resource, path string, attrs hcl.Attributes, sco
 		}
 		r := reach{steps: 256, gates: gates}
 		r.walk(m, a.Expr, nil, nil)
+		for _, from := range r.attributes {
+			m.reportAttribute(from, rules, resource, path+name, a.Expr.Range())
+		}
 		for _, w := range r.literals {
 			m.reportReachable(w, want, rules, live, resource, path+name, vals, nested, baseline, a.Expr.Range())
 		}
@@ -482,6 +518,27 @@ func fieldType(t cty.Type, field []string) cty.Type {
 		}
 	}
 	return t
+}
+
+// reportAttribute compares what two arguments permit: the one whose value
+// arrives and the one that receives it, as in role_arn = aws_iam_role.a.name.
+func (m *module) reportAttribute(from attributeReach, rules []provider.Constraint, resource, name string, use hcl.Range) {
+	has, wants, ok := provider.Excludes(m.Provider.Limits(from.resource, from.path), rules)
+	key := probeKey{"reach " + resource, name, from.address + "." + from.path, from.at}
+	if !ok || m.probed[key] {
+		return
+	}
+	if m.probed == nil {
+		m.probed = map[probeKey]bool{}
+	}
+	m.probed[key] = true
+	details := provider.Details{Expected: wants.Expectation(name), Actual: has.Expectation(from.path)}
+	if other := strings.ToLower(wants.Pattern); wants.Kind == "format" && m.Provider.HasAttribute(from.resource, other) {
+		details.Expected += ", such as " + from.address + "." + other
+	}
+	m.possible++
+	m.addDetails(details, "TFCK_VALUE", "warning", from.address+"."+from.path+" cannot be a value that "+name+" accepts", from.at, use)
+	m.possible--
 }
 
 func (m *module) reportReachable(w validationWitness, want cty.Type, rules []provider.Constraint, live bool, resource, name string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, use hcl.Range) {
