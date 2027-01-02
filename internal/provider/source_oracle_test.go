@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -20,7 +22,8 @@ import (
 // The provider itself must reject each value that its source seems to rule out.
 // TFCK_ORACLE_PROVIDER is the path of its executable and TFCK_ORACLE_ADDRESS
 // its address and version, whose source "tfck init --provider-source" has read.
-// Nothing is configured or planned, so this needs no credentials.
+// Provider configuration uses ValidateProviderConfig (PrepareProviderConfig on
+// protocol 5). Nothing is configured or planned, so this needs no credentials.
 func TestLimitsMatchProvider(t *testing.T) {
 	binary := os.Getenv("TFCK_ORACLE_PROVIDER")
 	address, version, _ := strings.Cut(os.Getenv("TFCK_ORACLE_ADDRESS"), " ")
@@ -55,7 +58,9 @@ func TestLimitsMatchProvider(t *testing.T) {
 	}
 	rejected, skipped, lists := 0, 0, 0
 	near := map[string]bool{} // Patterns that were tried with almost matching texts.
-	for typ, facts := range types {
+	for _, typ := range slices.Sorted(maps.Keys(types)) {
+		facts := types[typ]
+		beforeRejected, beforeSkipped := rejected, skipped
 		b := schemas[typ]
 		if b == nil {
 			for _, limits := range facts.Limits {
@@ -271,6 +276,14 @@ func TestLimitsMatchProvider(t *testing.T) {
 				if bad, ok := otherCase(c); ok {
 					tries = append(tries, bad)
 				}
+				if c.Pattern == "duration" && (c.Min != 0 || c.Max != 0) {
+					if c.Min != math.MinInt64 {
+						tries = append(tries, cty.StringVal(time.Duration(c.Min-1).String()))
+					}
+					if c.Max != math.MaxInt64 {
+						tries = append(tries, cty.StringVal(time.Duration(c.Max+1).String()))
+					}
+				}
 				if len(tries) == 0 {
 					skipped++
 				}
@@ -311,7 +324,7 @@ func TestLimitsMatchProvider(t *testing.T) {
 						skipped++
 					} else if leaf := path[strings.LastIndex(path, ".")+1:]; slices.ContainsFunc(after, func(text string) bool {
 						// Some validators of the framework do not say which argument it is, but what it has.
-						unplaced := bad.Type() == cty.String && !strings.Contains(text, "AttributeName(") && strings.Contains(text, strconv.Quote(bad.AsString()))
+						unplaced := bad.Type() == cty.String && !strings.Contains(text, "AttributeName(") && (strings.Contains(text, strconv.Quote(bad.AsString())) || c.Pattern == "duration" && strings.Contains(text, "duration"))
 						return !slices.Contains(before, text) && (strings.Contains(text, leaf) || unplaced)
 					}) {
 						rejected++
@@ -331,6 +344,9 @@ func TestLimitsMatchProvider(t *testing.T) {
 					}
 				}
 			}
+		}
+		if typ == configName {
+			t.Logf("provider configuration: %d limits confirmed, %d not tried", rejected-beforeRejected, skipped-beforeSkipped)
 		}
 	}
 	t.Logf("%d limits confirmed, %d not tried, %d lists compared", rejected, skipped, lists)
