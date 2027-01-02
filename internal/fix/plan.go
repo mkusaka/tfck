@@ -108,6 +108,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 			opt.Files[filepath.FromSlash(name)] = b
 		}
 	}
+	module := opt // As it is now, before any repair.
 	var accepted []repair
 	notes := &skipNotes{stderr: stderr, applied: result.changes, name: limit.Name}
 	rounds := maxRounds
@@ -162,7 +163,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 		}
 		opt.Files, baseline = overlays, after
 	}
-	accepted, err = keepsCallers(ctx, opt.Root, limit.Callers, limit.Unread, accepted, result.original, notes)
+	accepted, err = keepsCallers(ctx, module, limit.Callers, limit.Unread, accepted, result.original, notes)
 	if err != nil {
 		return result, err
 	}

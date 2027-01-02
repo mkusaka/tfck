@@ -251,6 +251,26 @@ func TestFilesetLinkedDirectories(t *testing.T) {
 	}
 }
 
+// A link further down matters only to patterns that get there.
+func TestFilesetLinkBelow(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub", "real"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "real", "x"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "sub", "in")); err != nil {
+		t.Fatal(err)
+	}
+	f := Functions(dir)["fileset"]
+	for pattern, known := range map[string]bool{"*/x": true, "*": true, "sub/*": true, "sub/real/x": true, "sub/r*/x": true, "sub/*/x": false, "*/*/x": false, "sub/in/x": false, "**": false, "sub/**": false, "**/x": false} {
+		if got, err := f.Call([]value{cty.StringVal("."), cty.StringVal(pattern)}); err != nil || got.IsKnown() != known {
+			t.Errorf("%s = %#v %v, want known: %v", pattern, got, err, known)
+		}
+	}
+}
+
 // An unknown argument never makes a valid call fail.
 func TestCallsWithUnknownArguments(t *testing.T) {
 	m := Functions("")

@@ -48,7 +48,7 @@ Two principles decide most trade-offs:
 
 ## Next
 
-The largest known gap is a value that is only known after apply and reaches a `count` or `for_each` through a comprehension, `distinct`, `flatten` or a comparison, see [trials](trials.md#mistakes-that-only-a-plan-finds). Before building a check, count how often its pattern occurs: in 390 distinct public modules, 336 conditions depend on two or more boolean inputs, which led to the cases of two inputs, and 9 expressions calculate with a number input, seven of them copies of one line, so ranges are not carried through arithmetic. Of generated expressions that fail for some combination of up to three inputs, tfck finds 95%. Cases of three inputs, also across locals, found nothing new in 392 public modules.
+Before building a check, count how often its pattern occurs: in 390 distinct public modules, 336 conditions depend on two or more boolean inputs, which led to the cases of two inputs, and 9 expressions calculate with a number input, seven of them copies of one line, so ranges are not carried through arithmetic. Of generated expressions that fail for some combination of up to three inputs, tfck finds 95%. Cases of three inputs, also across locals, found nothing new in 392 public modules.
 
 Provisioners other than the built-in ones stay deferred: whether their plugin is installed depends on the machine, not on the configuration.
 

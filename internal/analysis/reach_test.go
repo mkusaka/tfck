@@ -96,3 +96,48 @@ func TestReachableValues(t *testing.T) {
 		})
 	}
 }
+
+// Only the name of an argument says which kind of ID it takes.
+func TestIDOfAnotherKind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "schema.json")
+	id := `"id":{"type":"string","computed":true}`
+	kind := func(name, more string) string { return `"` + name + `":{"block":{"attributes":{` + id + more + `}}}` }
+	schemas := []string{
+		kind("example_net", ""), kind("example_subnet", ""), kind("example_default_subnet", ""), kind("example_key_alias", ""), kind("example_key", ""), kind("example_group", ""),
+		`"example_old":{"block":{"deprecated":true,"attributes":{` + id + `}}}`,
+		kind("example_host", `,"subnet_id":{"type":"string","optional":true},"first_subnet_id":{"type":"string","optional":true},"subnet_ids":{"type":["list","string"],"optional":true},"old_id":{"type":"string","optional":true},"target_id":{"type":"string","optional":true},"key_id":{"type":"string","optional":true},"subnet_name":{"type":"string","optional":true}`),
+	}
+	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"provider":{"block":{}},"resource_schemas":{`+strings.Join(schemas, ",")+`}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const others = "resource \"example_net\" \"n\" {}\nresource \"example_subnet\" \"s\" {}\nresource \"example_default_subnet\" \"s\" {}\nresource \"example_key_alias\" \"k\" {}\nresource \"terraform_data\" \"d\" {}\nlocals { net = example_net.n.id }\n"
+	for body, want := range map[string]int{
+		"subnet_id = example_net.n.id":                         1,
+		"subnet_id = local.net":                                1,
+		"first_subnet_id = example_net.n.id":                   1,
+		"subnet_ids = [example_subnet.s.id, example_net.n.id]": 1,
+		"subnet_id = example_subnet.s.id":                      0,
+		"subnet_id = example_default_subnet.s.id":              0,
+		"subnet_id = terraform_data.d.id":                      0, // Of another provider.
+		"old_id = example_net.n.id":                            0,
+		"target_id = example_net.n.id":                         0,
+		"key_id = example_key_alias.k.id":                      0,
+		"subnet_name = example_net.n.id":                       0,
+	} {
+		opt := snapshot(t, others+"resource \"example_host\" \"h\" {\n  "+body+"\n}\n")
+		reg, err := provider.Load(path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt.Provider = reg
+		got := 0
+		for _, d := range check(t, opt).Diagnostics {
+			if d.Code == "TFCK_VALUE" && d.Severity == "warning" && d.Expected == "the ID of example_subnet" {
+				got++
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %d findings, want %d", body, got, want)
+		}
+	}
+}

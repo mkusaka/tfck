@@ -179,7 +179,7 @@ func throughLink(d *os.Root, pattern string) bool {
 		if i > 0 {
 			dirs, _ = doublestar.Glob(d.FS(), strings.Join(parts[:i], "/"), doublestar.WithNoFollow())
 		}
-		if part == "**" && (i == 0 || parts[i-1] != "**") {
+		if part == "**" {
 			below, _ := doublestar.Glob(d.FS(), strings.Join(parts[:i+1], "/"), doublestar.WithNoFollow())
 			dirs = append(dirs, below...)
 		}

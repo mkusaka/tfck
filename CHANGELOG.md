@@ -40,6 +40,9 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.
+- Warn about the ID of another kind of resource, such as `subnet_id = aws_vpc.main.id`.
+- Ask all roots that call a module again after a repair is dropped for one of them, and drop repairs that let more inputs lead to an error.
+- Follow values that are only known after apply through functions and comprehensions to `count` and `for_each`.
 - Do not take `fileset` for empty if a directory is a symbolic link.
 - Report test runs that wait for each other, by the order that Terraform gives to parallel runs and shared states. Rename inputs of a module whose source is in an override file.
 - Report fractions for integers, lists with too few or too many items, and an argument next to blocks with the same name.
