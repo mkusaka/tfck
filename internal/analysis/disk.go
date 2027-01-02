@@ -14,8 +14,9 @@ import (
 // roots and of their cases share it, so they agree on the source and read it
 // once. The zero value is ready to use.
 type Disk struct {
-	files, dirs, links, manifests, locks memo
-	functions                            builtin.Reads
+	files, dirs, links, manifests, locks, prints memo
+	functions                                    builtin.Reads
+	pure                                         pureValues
 }
 
 func (d *Disk) ReadFile(path string) ([]byte, error) {

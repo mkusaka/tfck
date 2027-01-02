@@ -75,6 +75,8 @@ type module struct {
 	testCases           []assumption
 	hasBackend          bool
 	constantLocals      map[string]bool
+	prints              map[string]pureKey // By pure local; zero for others.
+	payloads            map[string]bool    // Values that have marks about their elements.
 	actionTriggers      []triggeredAction
 	blockPath           string
 	blockGates          []hcl.Expression
@@ -558,8 +560,7 @@ func (m *module) resolve(k string) cty.Value {
 	before := m.report.Errors
 	v := cty.DynamicVal
 	if d.expr != nil {
-		v = m.eval(d.expr, nil)
-		d.exact = m.exactType(d.expr, nil, 0)
+		v = m.pureLocal(k, d)
 	} else {
 		b := d.block
 		switch b.Type {
