@@ -375,6 +375,13 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 		if c.in.unread != nil && len(x.Body.List) > 0 {
 			c.in.markUnread()
 		}
+		if c.changes(x.Body) {
+			c.in.markUnread()
+			return false
+		}
+		if x.Else != nil {
+			return c.otherwise(x)
+		}
 	case c.isMissing(x.Cond), c.nilArgument(x.Cond):
 	case c.hasErrors(x.Cond): // It only returns what was found before.
 	case c.isEmpty(x.Cond):
@@ -400,6 +407,40 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 		}
 	}
 	return true
+}
+
+// otherwise reads the other branch of a condition whose first branch accepts the
+// value. It applies to the remaining values only, and is read if these are all
+// but the empty text.
+func (c *checks) otherwise(x *ast.IfStmt) bool {
+	if !c.isEmpty(x.Cond) {
+		c.in.markUnread()
+		return !returns(x.Else) && !c.changes(x.Else)
+	}
+	before := c.emptyPasses
+	c.emptyPasses = true
+	defer func() { c.emptyPasses = before }()
+	if other, ok := x.Else.(*ast.IfStmt); ok {
+		return c.condition(other)
+	}
+	for _, stmt := range x.Else.(*ast.BlockStmt).List {
+		if !c.statement(stmt) {
+			return false
+		}
+	}
+	return true
+}
+
+// changes reports whether a statement assigns to a variable from outside of it,
+// other than to collect messages.
+func (c *checks) changes(stmt ast.Stmt) (found bool) {
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok && a.Tok != token.DEFINE && !(len(a.Rhs) == 1 && isAppend(a.Rhs[0])) {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // fails reports whether a block always reports an error.
