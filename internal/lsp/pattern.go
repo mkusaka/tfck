@@ -481,8 +481,9 @@ func (w *Workspace) Delete(query Query) (Changes, error) {
 	return out, errors.Join(out.valid(texts), p.ctx.Err())
 }
 
-// withOverrides adds the blocks of override files that change the blocks found,
-// and which Terraform rejects without them.
+// withOverrides adds the other parts of a declaration: the blocks of override
+// files that change the blocks found, and what these change. Terraform rejects
+// the former without the latter, which can be incomplete in turn.
 func (p *project) withOverrides(root string, hits []hit) []hit {
 	all := slices.Clone(hits)
 	for _, h := range hits {
@@ -491,7 +492,7 @@ func (p *project) withOverrides(root string, hits []hit) []hit {
 		}
 		for _, n := range p.nodes(root, h.node.dir) {
 			path := filepath.Join(n.dir, n.file)
-			if n.key == h.node.key && n.idx.override && !slices.ContainsFunc(all, func(x hit) bool { return x.path == path && x.Start == n.start() }) {
+			if n.key == h.node.key && (n.idx.override || h.idx.override) && !slices.ContainsFunc(all, func(x hit) bool { return x.path == path && x.Start == n.start() }) {
 				all = append(all, hit{Start: n.start(), End: n.end, path: path, file: n.file, idx: n.idx, node: n})
 			}
 		}
