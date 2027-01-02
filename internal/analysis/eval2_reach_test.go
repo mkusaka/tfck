@@ -99,7 +99,7 @@ func TestEval2ReachabilityDiagnostics(t *testing.T) {
 		clear(m.seen)
 		clear(m.probed)
 		for range 2 {
-			m.reportReachable(validationWitness{tc.value, r}, tc.want, rules, false, "example_item", "port", nil, nil, nil, r)
+			m.reportReachable(literalReach{validationWitness: validationWitness{tc.value, r}}, tc.want, rules, false, "example_item", "port", nil, nil, nil, r)
 		}
 		got := m.report.Diagnostics
 		if !tc.rejected {

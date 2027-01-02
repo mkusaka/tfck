@@ -330,8 +330,9 @@ func (m *module) checkKeyCoverage(x *hclsyntax.IndexExpr, ctx *hcl.EvalContext) 
 	if ds.HasErrors() || v.IsMarked() || !v.IsKnown() || v.IsNull() || !v.Type().IsObjectType() && !v.Type().IsMapType() {
 		return
 	}
+	path := m.existence(m.blockGates)
 	for _, choice := range sorted(domain.choices) {
-		if hasEntry(v, choice) {
+		if hasEntry(v, choice) || fails(path, supposition{m: m, input: strings.TrimPrefix(domain.path, "var."), value: cty.StringVal(choice)}) {
 			continue
 		}
 		m.possible++

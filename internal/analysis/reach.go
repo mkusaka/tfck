@@ -18,9 +18,9 @@ import (
 // validations describe the rest. Everything else is skipped, so the result is
 // incomplete but each entry can really arrive.
 type reach struct {
-	literals []validationWitness
+	literals []literalReach
 	inputs   []inputReach
-	nulls    []hcl.Range // Where null is written or an optional attribute is read.
+	nulls    []nullReach // Where null is written or an optional attribute is read.
 	// attributes are configured arguments of other resources.
 	attributes []attributeReach
 	steps      int
@@ -32,17 +32,32 @@ type reach struct {
 	gates map[string]bool
 	// tested are inputs and locals in the conditions around the current arm.
 	tested map[string]bool
+	// when holds the conditions for the current arm, and for the use. Whether
+	// they contradict each other is asked only before a finding.
+	when []pathCondition
+}
+
+type literalReach struct {
+	validationWitness
+	when []pathCondition
+}
+
+type nullReach struct {
+	at   hcl.Range
+	when []pathCondition
 }
 
 type attributeReach struct {
 	resource, path, address string
 	at                      hcl.Range
+	when                    []pathCondition
 }
 
 type inputReach struct {
 	m     *module
 	path  string // var.name or var.name.field
 	chain []inputReach
+	when  []pathCondition
 }
 
 // anyElement selects every element of a collection. No key contains it.
@@ -60,11 +75,11 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 			return // A validation on the way may exclude the value.
 		}
 		if x, ok := e.(*hclsyntax.LiteralValueExpr); ok && x.Val.IsNull() {
-			r.nulls = append(r.nulls, e.Range())
+			r.nulls = append(r.nulls, nullReach{e.Range(), r.when})
 			return
 		}
 		if v, ds := e.Value(nil); !ds.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type().IsPrimitiveType() {
-			r.literals = append(r.literals, validationWitness{v, e.Range()})
+			r.literals = append(r.literals, literalReach{validationWitness{v, e.Range()}, r.when})
 		}
 	case *hclsyntax.ConditionalExpr:
 		r.conditional(m, x, field, chain)
@@ -144,7 +159,7 @@ func (r *reach) walk(m *module, e hcl.Expression, field []string, chain []inputR
 // compound notes a written object or tuple, whose kind alone can be wrong.
 func (r *reach) compound(e hcl.Expression, kind cty.Value, chain []inputReach) {
 	if len(chain) == 0 {
-		r.literals = append(r.literals, validationWitness{kind, e.Range()})
+		r.literals = append(r.literals, literalReach{validationWitness{kind, e.Range()}, r.when})
 	}
 }
 
@@ -224,7 +239,7 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 			return
 		}
 		if omittable(d, field) {
-			r.nulls = append(r.nulls, tr.SourceRange())
+			r.nulls = append(r.nulls, nullReach{tr.SourceRange(), r.when})
 		}
 		if slices.Contains(field, anyElement) {
 			return
@@ -252,7 +267,7 @@ func (r *reach) reference(m *module, tr hcl.Traversal, field []string, chain []i
 		if set || m.parent != nil {
 			return // A known value is checked where it is used.
 		}
-		here.chain = chain
+		here.chain, here.when = chain, r.when
 		r.inputs = append(r.inputs, here)
 		if def := m.attributesOf(d.block.Body)["default"]; def != nil {
 			nulls := len(r.nulls)
@@ -285,7 +300,7 @@ func (r *reach) attribute(m *module, d *decl, tr hcl.Traversal, field []string, 
 	if attrs[field[0]] == nil && (field[0] != "id" || !m.Provider.HasAttribute(resource, "id")) {
 		return
 	}
-	r.attributes = append(r.attributes, attributeReach{resource, field[0], referenceKey(tr), tr.SourceRange()})
+	r.attributes = append(r.attributes, attributeReach{resource, field[0], referenceKey(tr), tr.SourceRange(), r.when})
 }
 
 func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []string, chain []inputReach) {
@@ -315,9 +330,12 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 	outer := r.tested
 	r.tested = maps.Clone(deciding)
 	maps.Copy(r.tested, outer)
+	when := slices.Clip(r.when)
 	for _, arm := range []hclsyntax.Expression{x.TrueResult, x.FalseResult} {
+		r.when = append(when, pathCondition{m: m, owner: r.owners[m], e: x.Condition, want: arm == x.TrueResult})
 		r.walk(m, arm, field, chain)
 	}
+	r.when = when
 	r.tested = outer
 	if nullTest(x.Condition) {
 		return
@@ -450,7 +468,7 @@ func (m *module) checkReachable(resource, path string, attrs hcl.Attributes, sco
 		if gates == nil {
 			gates = m.expansionInputs(blocks)
 		}
-		r := reach{steps: 256, gates: gates}
+		r := reach{steps: 256, gates: gates, when: m.existence(blocks)}
 		r.walk(m, a.Expr, nil, nil)
 		for _, from := range r.attributes {
 			m.reportAttribute(from, rules, resource, path+name, a.Expr.Range())
@@ -462,7 +480,7 @@ func (m *module) checkReachable(resource, path string, attrs hcl.Attributes, sco
 			continue // checkValidation covers a directly assigned input.
 		}
 		for _, in := range r.inputs {
-			if domain := in.domain(want); domain.path != "" && domain.lower <= domain.upper && len(rules) > 0 {
+			if domain := in.domain(want); domain.path != "" && domain.lower <= domain.upper && len(rules) > 0 && !impossible(in.when) {
 				m.compareDomain(domain, rules, resource, path+name, vals, nested, baseline, live, a.Expr.Range())
 			}
 		}
@@ -546,7 +564,7 @@ func (m *module) reportAttribute(from attributeReach, rules []provider.Constrain
 		kind = m.Provider.OtherKind(resource, name, from.resource) // Nothing but the name tells.
 	}
 	key := probeKey{"reach " + resource, name, from.address + "." + from.path, from.at}
-	if !ok && kind == "" || m.probed[key] {
+	if !ok && kind == "" || m.probed[key] || impossible(from.when) {
 		return
 	}
 	if m.probed == nil {
@@ -570,7 +588,7 @@ func (m *module) reportAttribute(from attributeReach, rules []provider.Constrain
 	m.possible--
 }
 
-func (m *module) reportReachable(w validationWitness, want cty.Type, rules []provider.Constraint, live bool, resource, name string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, use hcl.Range) {
+func (m *module) reportReachable(w literalReach, want cty.Type, rules []provider.Constraint, live bool, resource, name string, vals bindings, nested provider.NestedBlocks, baseline []provider.Diagnostic, use hcl.Range) {
 	value, err := convert.Convert(w.value, want)
 	// The entries of a written object or tuple are not known here.
 	mismatch := err != nil && (w.value.Type().IsPrimitiveType() || want.IsPrimitiveType())
@@ -599,7 +617,7 @@ func (m *module) reportReachable(w validationWitness, want cty.Type, rules []pro
 	if !rejected && live {
 		details, rejected = m.Provider.Probe(m.ctx, resource, name, vals, nested, baseline, value)
 	}
-	if rejected {
+	if rejected && !impossible(w.when) {
 		m.possible++
 		m.addDetails(details, "TFCK_VALUE", "warning", "This value can reach "+name+", which does not accept it", w.at, use)
 		m.possible--
@@ -627,7 +645,7 @@ func (r *reach) eachValue(m *module, tr hcl.Traversal, field []string) {
 		}
 		if parts := strings.Split(path, "."); parts[0] == "var" && len(parts) > 1 && m.items["var."+parts[1]] != nil {
 			if input := m.items["var."+parts[1]]; input.done && omittable(input, append(parts[2:], field...)) {
-				r.nulls = append(r.nulls, tr.SourceRange())
+				r.nulls = append(r.nulls, nullReach{tr.SourceRange(), r.when})
 			}
 		}
 		return
@@ -690,14 +708,14 @@ func (m *module) checkReachingNull(e hcl.Expression) {
 	if strings.HasPrefix(attrPath(e), "each.") && len(m.blockGates) > 0 {
 		return // The dynamic block may exist only if the attribute is set.
 	}
-	r := reach{steps: 256, gates: m.expansionInputs(m.blockGates), owners: map[*module]*decl{m: m.current}}
+	r := reach{steps: 256, gates: m.expansionInputs(m.blockGates), owners: map[*module]*decl{m: m.current}, when: m.existence(m.blockGates)}
 	if m.current.block == nil || m.current.block.Type == "variable" {
 		r.gates, r.owners = nil, nil
 	}
 	r.walk(m, e, nil, nil)
-	for _, at := range r.nulls {
-		key := probeKey{"null", "", attrPath(e), at}
-		if m.probed[key] {
+	for _, null := range r.nulls {
+		key := probeKey{"null", "", attrPath(e), null.at}
+		if m.probed[key] || impossible(null.when) {
 			continue
 		}
 		if m.probed == nil {
@@ -705,7 +723,7 @@ func (m *module) checkReachingNull(e hcl.Expression) {
 		}
 		m.probed[key] = true
 		m.possible++
-		m.add("TFCK_NULL_USE", "warning", "This can be null and reaches an operation that fails on null", at, e.Range())
+		m.add("TFCK_NULL_USE", "warning", "This can be null and reaches an operation that fails on null", null.at, e.Range())
 		m.possible--
 	}
 }

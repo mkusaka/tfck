@@ -38,6 +38,9 @@ Most came from a second form of the same code that one check did not know. So fi
 | `fileset(path.module, "**[")` | Error: error in function call | Terraform notices a mistake in a pattern only when a file name is compared with that part | Random calls compared with Terraform | `TestFilesetPatterns` |
 | `fileset(path.module, "templates/*.yaml")[...]` where `templates` is a symbolic link to a directory | Error: invalid index | Links were not followed, and the result was taken for complete | Planning public examples with mistakes | `TestFilesetLinkedDirectories` |
 | `name = "a"` for a `custom_scale_rule` in `azurerm_container_app` 5.16.0 | Error: does not match the pattern | The validator checks a name of one character in the first branch and others in the second. The pattern of the second was read for all | Random validators, run and compared with what was read | `TestGeneratedValidators`, `TestWrittenOutValidators` |
+| `var.kind == "a" ? {...} : var.kind == "b" ? {...} : null`, where the validation permits only `"a"` and `"b"` | Warning: null reaches an operation that fails on it | Each condition was looked at alone, so the last arm seemed possible | Reading all warnings about paths in 348 public modules | `TestPathConditions` |
+| `local.names[var.kind]` in a resource whose `count` is 0 for the kinds without a name | Warning: a permitted value has no entry | The `count` was not considered | The same | `TestPathConditions` |
+| `vault = can(each.value.password) ? null : {...}` for a module that reads `var.vault.id` only if `can(var.settings.password)` is false, with `settings = each.value` | Warning: null reaches an operation that fails on it | The same question in the module and its caller was not recognized | The same | `TestPathConditions` |
 
 ## How to look for more
 
