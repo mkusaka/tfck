@@ -31,12 +31,15 @@ locals {
   short    = { for k, v in local.cleaned : k => substr(v, 0, min(length(v), local.kinds[k].max)) }
   valid    = { for k, v in local.short : k => length(regexall("^[a-z0-9]+$", v)) > 0 }
   problems = [for k, v in local.valid : k if !v]
+  seeded   = { for k, v in local.short : k => lower("${v}-${terraform_data.seed.id}") }
+  unique   = { for k, v in local.seeded : k => substr(v, 0, local.kinds[k].max) }
 }
+resource "terraform_data" "seed" {}
 output "name" {
   value = "${local.short["kind_7"]}${var.suffix}"
 }
 output "problems" {
-  value = local.problems
+  value = concat(local.problems, [local.unique["kind_7"]])
 }
 `}
 		for i := range callers {
@@ -63,8 +66,9 @@ output "problems" {
 	first := cost(1)
 	each := (cost(9) - first) / 8
 	t.Logf("first caller %.1f MB, each other one %.1f MB", first/1e6, each/1e6)
-	// 3.3 of 15.3 MB when this was written, and 8.8 of 20.6 without sharing.
-	if each > first/3 {
+	// 3.4 of 16.5 MB when this was written, 4.6 of 17.7 without sharing what
+	// depends on the resource, and more without any sharing.
+	if each > first*0.23 {
 		t.Errorf("each further caller costs %.0f%% of the first", 100*each/first)
 	}
 }

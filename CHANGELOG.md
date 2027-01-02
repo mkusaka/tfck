@@ -42,7 +42,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Read validators of the framework that a provider defines itself, such as networks of security group rules, and keep the limits of a resource whose data source changes its own.
 - Follow arguments into helpers that make a whole schema, such as the IDs of key vaults and the policies of keys and buckets, and read alternatives.
 - Read six more forms of validators, which cover most names in Google, IAM policies, and networks such as `10.0.1.0/16`, whose address has bits outside of the prefix.
-- Evaluate tables that do not depend on inputs once per run, which halves the time for modules with many examples.
+- Evaluate tables that do not depend on inputs once per run, also if they contain an unknown value of a resource such as a random suffix. Modules with many examples take about a quarter of the processor time.
 - Warn instead of reporting an error if a wrong value only arrives in a resource that may not be created.
 - Read configuration files that are symbolic links, as Terraform does. Fixes leave them alone.
 - Check the partition, region and account of an ARN as the AWS provider does, and the arguments of Azure data sources.

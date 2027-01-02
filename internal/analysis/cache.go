@@ -32,6 +32,7 @@ type syntaxMemo struct {
 	blocks     sync.Map // blocksOf: hcl.Blocks
 	content    sync.Map // contentOf: bodyContent
 	expr       sync.Map // hclsyntax.Expression: exprSyntax
+	pure       sync.Map // hclsyntax.Expression: pureSyntax
 }
 
 type blocksOf struct {

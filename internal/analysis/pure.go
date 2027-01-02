@@ -1,8 +1,10 @@
 package analysis
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -10,14 +12,16 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	hjson "github.com/hashicorp/hcl/v2/json"
 	"github.com/mkusaka/tfck/internal/marks"
 	"github.com/zclconf/go-cty/cty"
 )
 
 // pureValues keeps the values of locals that depend on nothing but literals,
-// files of their module, small known inputs, and other such locals. Each root, each case and each
-// call evaluates a module again, and utility modules build large tables. The key
-// is the content, so copies of a module share them.
+// files of their module, small known inputs, resources with equal values, and
+// other such locals. Each root, each case and each call evaluates a module again,
+// and utility modules build large tables. The key is the content, so copies of a
+// module share them.
 type pureValues struct{ entries sync.Map }
 
 type pureKey [sha256.Size]byte
@@ -27,8 +31,16 @@ type pureValue struct {
 	exact cty.Type
 }
 
+// pureEntry is a value that one analysis computes while others wait for it. It
+// never waits for itself: the key covers all that the value depends on.
+type pureEntry struct {
+	done chan struct{}
+	pureValue
+	usable bool
+}
+
 // pureLocal evaluates a local, or returns what another evaluation found. A value
-// is kept only if it is known, and if there was nothing to report about it.
+// is kept only if there was nothing to report about it.
 func (m *module) pureLocal(k string, d *decl) cty.Value {
 	key, ok := m.fingerprint(k)
 	found := m.shared(key, ok, func() pureValue {
@@ -53,16 +65,30 @@ func (m *module) shared(key pureKey, pure bool, eval func() pureValue) pureValue
 	if !pure || m.Trace || m.dormant || m.validating {
 		return eval()
 	}
-	if x, ok := m.Disk.pure.entries.Load(key); ok {
-		return x.(pureValue)
-	}
-	before := m.reported
-	found := eval()
 	// Cases report less, so their silence proves nothing.
-	if m.assume == nil && m.reported == before && !found.val.ContainsMarked() && found.val.IsWhollyKnown() {
-		m.Disk.pure.entries.Store(key, found)
+	var entry *pureEntry
+	if m.assume == nil {
+		own := &pureEntry{done: make(chan struct{})}
+		x, loaded := m.Disk.pure.entries.LoadOrStore(key, own)
+		if !loaded {
+			defer close(own.done)
+			before := m.reported
+			found := eval()
+			own.pureValue, own.usable = found, m.reported == before && !found.val.ContainsMarked()
+			return found
+		}
+		entry = x.(*pureEntry)
+	} else if x, ok := m.Disk.pure.entries.Load(key); ok {
+		entry = x.(*pureEntry)
+	} else {
+		return eval()
 	}
-	return found
+	<-entry.done
+	// Comments that ignore findings need to see each unknown value.
+	if !entry.usable || len(m.ignores) > 0 && !entry.val.IsWhollyKnown() {
+		return eval()
+	}
+	return entry.pureValue
 }
 
 // fingerprint hashes all that the value of a local depends on, if it is pure.
@@ -82,7 +108,7 @@ func (m *module) fingerprint(k string) (pureKey, bool) {
 		return m.inputFingerprint(k, d)
 	}
 	if !strings.HasPrefix(k, "local.") {
-		return pureKey{}, false
+		return m.resourceFingerprint(k, d)
 	}
 	out, ok := m.expressionFingerprint(d.expr)
 	if ok {
@@ -93,19 +119,22 @@ func (m *module) fingerprint(k string) (pureKey, bool) {
 
 func (m *module) expressionFingerprint(x hcl.Expression) (pureKey, bool) {
 	e, ok := x.(hclsyntax.Expression)
-	if !ok || m.syntaxMemo == nil {
+	if !ok {
+		return m.jsonFingerprint(x)
+	}
+	if m.syntaxMemo == nil {
 		return pureKey{}, false
 	}
 	syntax := m.syntaxOf(e)
-	src := m.sources[e.Range().Filename]
-	if syntax.providerCalls || !e.Range().CanSliceBytes(src) || templateReads.Match(e.Range().SliceBytes(src)) {
+	if syntax.providerCalls {
+		return pureKey{}, false
+	}
+	own := m.pureSyntaxOf(e, m.sources[e.Range().Filename])
+	if !own.ok {
 		return pureKey{}, false
 	}
 	h := sha256.New()
-	if inInstalledModule(e.Range().Filename) {
-		h.Write([]byte("installed\x00")) // Advice about such code is left out.
-	}
-	h.Write(e.Range().SliceBytes(src))
+	h.Write(own.text[:])
 	paths := 0
 	for _, tr := range syntax.variables {
 		if tr.RootName() == "path" {
@@ -120,14 +149,15 @@ func (m *module) expressionFingerprint(x hcl.Expression) (pureKey, bool) {
 		h.Write([]byte("\x00" + key + "\x00"))
 		h.Write(p[:])
 	}
-	names, inputs, ok := moduleFiles(e)
-	for _, key := range inputs { // file(var.name) reads nothing if there is no name.
-		ok = ok && m.items[key] != nil && m.items[key].done && m.items[key].val.IsNull()
+	for _, key := range own.inputs { // file(var.name) reads nothing if there is no name.
+		if m.items[key] == nil || !m.items[key].done || !m.items[key].val.IsNull() {
+			return pureKey{}, false
+		}
 	}
-	if !ok || len(names) != paths {
+	if len(own.names) != paths {
 		return pureKey{}, false // A path can end up in the value.
 	}
-	for _, name := range names {
+	for _, name := range own.names {
 		sum, err := m.Disk.fileFingerprint(filepath.Join(m.rootDir, m.dir, filepath.FromSlash(name)))
 		if err != nil {
 			return pureKey{}, false
@@ -140,10 +170,52 @@ func (m *module) expressionFingerprint(x hcl.Expression) (pureKey, bool) {
 	return out, true
 }
 
+// pureSyntax is what the source of an expression says about its dependencies.
+type pureSyntax struct {
+	text          pureKey
+	names, inputs []string // See moduleFiles.
+	ok            bool
+}
+
+func (s *syntaxMemo) pureSyntaxOf(e hclsyntax.Expression, src []byte) pureSyntax {
+	if x, ok := s.pure.Load(e); ok {
+		return x.(pureSyntax)
+	}
+	var out pureSyntax
+	if r := e.Range(); r.CanSliceBytes(src) {
+		text := r.SliceBytes(src)
+		if !(bytes.Contains(text, []byte("$${")) || bytes.Contains(text, []byte("%%{"))) || !templateReads.Match(text) {
+			out.names, out.inputs, out.ok = moduleFiles(e)
+			h := sha256.New()
+			if inInstalledModule(r.Filename) {
+				h.Write([]byte("installed\x00")) // Advice about such code is left out.
+			}
+			h.Write(text)
+			h.Sum(out.text[:0])
+		}
+	}
+	s.pure.Store(e, out)
+	return out
+}
+
+// jsonFingerprint covers data in a JSON file. Anything with a template is left out.
+func (m *module) jsonFingerprint(x hcl.Expression) (pureKey, bool) {
+	src := m.sources[x.Range().Filename]
+	if !hjson.IsJSONExpression(x) || !x.Range().CanSliceBytes(src) {
+		return pureKey{}, false
+	}
+	text := x.Range().SliceBytes(src)
+	if jsonTemplate.Match(text) {
+		return pureKey{}, false
+	}
+	return sha256.Sum256(append([]byte("json\x00"), text...)), true
+}
+
 // A template that templatestring renders can read files as well. In source it
 // has an escaped sequence, such as "$${file(name)}".
 var (
 	fileCall      = regexp.MustCompile(`file\w*\s*\(`)
+	jsonTemplate  = regexp.MustCompile(`[$%]\{|\\u`) // Also an escaped sign.
 	templateReads = regexp.MustCompile(`(?s)(\$\$|%%)\{.*file\w*\s*\(`)
 )
 
@@ -176,6 +248,60 @@ func (m *module) inputFingerprint(k string, d *decl) (pureKey, bool) {
 	h.Sum(out[:0])
 	m.prints[k] = out
 	return out, true
+}
+
+// resourceFingerprint covers the source and the value of a resource, also if that
+// is unknown: the same unknown value has the same consequences.
+func (m *module) resourceFingerprint(k string, d *decl) (pureKey, bool) {
+	if d.active || d.block == nil || d.block.Type != "resource" && d.block.Type != "data" {
+		return pureKey{}, false
+	}
+	body, ok := d.block.Body.(*hclsyntax.Body)
+	if !ok || !body.SrcRange.CanSliceBytes(m.sources[body.SrcRange.Filename]) {
+		return pureKey{}, false
+	}
+	v := m.resolve(k)
+	size := 200
+	if d.invalid || v.ContainsMarked() || !smallType(v.Type(), &size) || !smallType(d.exact, &size) || !smallType(d.eachType, &size) {
+		return pureKey{}, false
+	}
+	text := v.GoString()
+	if fileCall.MatchString(text) {
+		return pureKey{}, false
+	}
+	h := sha256.New()
+	h.Write(body.SrcRange.SliceBytes(m.sources[body.SrcRange.Filename]))
+	fmt.Fprintf(h, "\x00%s\x00%#v\x00%#v\x00%v %v %v", text, d.exact, d.eachType, d.virtual, d.nonNull, d.nonEmpty)
+	var out pureKey
+	h.Sum(out[:0])
+	m.prints[k] = out
+	return out, true
+}
+
+// smallType reports whether a type has few enough parts to print it often.
+// Some resources have thousands.
+func smallType(t cty.Type, left *int) bool {
+	if *left--; *left < 0 {
+		return false
+	}
+	switch {
+	case t == cty.NilType:
+	case t.IsCollectionType():
+		return smallType(t.ElementType(), left)
+	case t.IsObjectType():
+		for _, a := range t.AttributeTypes() {
+			if !smallType(a, left) {
+				return false
+			}
+		}
+	case t.IsTupleType():
+		for _, e := range t.TupleElementTypes() {
+			if !smallType(e, left) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // moduleFiles lists the files in file("${path.module}/name"), and the inputs in

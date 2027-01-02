@@ -53,6 +53,9 @@ func TestFilesetPatterns(t *testing.T) {
 		{".", "[ab-].txt", unsure},
 		{".", "[-ab].txt", unsure},
 		{".", "[!b].txt", unsure},
+		{".", "[]a].txt", unsure},
+		{".", "[^]b].txt", unsure},
+		{".", "[^b-z].[t]xt", files("a.txt")},
 		{".", "[^b].txt", files("a.txt")},
 		{".", "[a-c].txt", files("a.txt")},
 		{".", "**[", unsure},
@@ -61,6 +64,12 @@ func TestFilesetPatterns(t *testing.T) {
 		{"sub", "..", unsure},
 		{".", `su\b/*`, unsure},
 		{".", "{sub/b,a}.txt", unsure},
+		{".", "*{}", unsure},
+		{".", "{**}", unsure},
+		{".", `{\a,b}.txt`, unsure},
+		{".", "{*.txt,*.tf}", files("a.txt")},
+		{".", "a{,.txt}", unsure},
+		{".", "{[ab],c}.txt", files("a.txt")},
 	} {
 		got, err := Functions(dir)["fileset"].Call([]value{cty.StringVal(tc.dir), cty.StringVal(tc.pattern)})
 		if (err != nil) != (tc.want == value{}) || err == nil && !got.RawEquals(tc.want) {

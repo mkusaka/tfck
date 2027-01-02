@@ -20,9 +20,24 @@ import (
 
 const maxFile = 4 << 20
 
-// unusualPattern finds escapes, slashes between braces, and classes with an
-// exclamation mark or with a hyphen at either end, which the older library of Terraform treats in another way.
-var unusualPattern = regexp.MustCompile(`\\|\{[^}]*/|-\]|\[\^?-|\[!`)
+// The library of Terraform is older, and treats escapes and all but simple
+// classes and braces in another way.
+var (
+	simpleClass  = regexp.MustCompile(`\[\^?(?:[\w.](?:-[\w.])?)+\]`)
+	alternative  = `(?:(?:\*?[^{},/\\*])+\*?|\*)`
+	simpleBraces = regexp.MustCompile(`\{` + alternative + `(?:,` + alternative + `)*\}`)
+)
+
+func oddPattern(pattern string) bool {
+	rest := simpleBraces.ReplaceAllString(simpleClass.ReplaceAllString(pattern, "x"), "x")
+	return strings.ContainsAny(rest, `\{}[]`)
+}
+
+// openClass matches a pattern that starts with a class and never ends it, which
+// Terraform rejects as soon as there is a file.
+func openClass(pattern string) bool {
+	return strings.HasPrefix(pattern, "[") && !strings.Contains(pattern, "]")
+}
 
 // Reads remembers what file functions found, for callers that evaluate the same
 // expressions many times. Without one, every call looks at the disk.
@@ -68,7 +83,7 @@ func (at access) read() (value, []byte, error) {
 	}
 	defer r.Close()
 	if at.name == "fileset" {
-		if at.pattern == ".." || strings.HasPrefix(at.pattern, "../") || unusualPattern.MatchString(at.pattern) {
+		if at.pattern == ".." || strings.HasPrefix(at.pattern, "../") || !openClass(at.pattern) && oddPattern(at.pattern) {
 			return cty.UnknownVal(unknownOf), nil, nil
 		}
 		d, e := r.OpenRoot(at.file)
@@ -89,7 +104,7 @@ func (at access) read() (value, []byte, error) {
 		if e != nil {
 			// Terraform notices a mistake only when it compares a name with that
 			// part of the pattern, which is certain for the first character.
-			if strings.HasPrefix(at.pattern, "[") && !strings.Contains(at.pattern, "]") {
+			if openClass(at.pattern) {
 				return cty.NilVal, nil, invalid
 			}
 			return cty.UnknownVal(unknownOf), nil, nil
