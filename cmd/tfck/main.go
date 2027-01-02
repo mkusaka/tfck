@@ -99,9 +99,10 @@ Analysis
   --no-cache                         Check again even if nothing has changed since the last run
 
 Other commands
-  tfck init [DIR] [--provider-source [--base REV]]
-                                     Install modules and providers without reading state, then cache schemas.
-                                     The flag also downloads provider sources, including the versions locked at
+  tfck init [DIR] [--provider-source [--base REV]] [--keep-providers]
+                                     Install modules and cache the schemas of the providers, without reading state.
+                                     --keep-providers keeps them for --provider-validation rpc.
+                                     --provider-source also downloads provider sources, including the versions locked at
                                      REV, to learn permitted values, and which changes replace a resource or change a default
   tfck schema [DIR]                  Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV     List root modules that changes since REV can affect

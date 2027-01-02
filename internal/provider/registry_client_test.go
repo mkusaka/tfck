@@ -48,7 +48,9 @@ func TestRegistryClient(t *testing.T) {
 		case "/api/corp/fixture/versions":
 			fmt.Fprintf(w, `{"versions":[{"version":"1.9.0","platforms":%[1]s},{"version":"1.10.0","platforms":%[1]s},{"version":"2.0.0","platforms":[{"os":"none","arch":"none"}]},{"version":"3.0.0-beta1","platforms":%[1]s}]}`, here)
 		case "/api/corp/fixture/1.10.0/download/" + runtime.GOOS + "/" + runtime.GOARCH:
-			fmt.Fprintf(w, `{"shasum":%q,"download_url":%q}`, shasum, link)
+			fmt.Fprintf(w, `{"shasum":%q,"download_url":%q,"shasums_url":"/files/sums"}`, shasum, link)
+		case "/files/sums":
+			fmt.Fprintf(w, "%s  p.zip\n%s  other.zip\n", strings.ToLower(shasum), strings.Repeat("f", 64))
 		case "/files/p.zip":
 			_, _ = w.Write(pkg)
 		default:
@@ -99,9 +101,50 @@ func TestRegistryClient(t *testing.T) {
 	}
 	pkg = zipped(t, map[string][]byte{binary: text, "LICENSE": nil})
 	shasum = fmt.Sprintf("%X", sha256.Sum256(pkg))
-	hash, err := p.CacheSchemas(t.Context())
-	if err != nil || !strings.HasPrefix(hash, "h1:") {
-		t.Fatal(hash, err)
+	root := t.TempDir()
+	lock := filepath.Join(root, ".terraform.lock.hcl")
+	needs := map[string]string{address: ">= 1, < 2"}
+	var log bytes.Buffer
+	read, err := InstallSchemas(t.Context(), root, needs, false, &log)
+	hash, cached := CachedRelease(address, "1.10.0")
+	if err != nil || len(read) != 1 || !cached || !strings.HasPrefix(hash, "h1:") || !strings.Contains(log.String(), "Updated") {
+		t.Fatal(read, hash, err)
+	}
+	want := fmt.Sprintf(`# This file is maintained automatically by "terraform init".
+# Manual edits may be lost in future updates.
+
+provider %q {
+  version     = "1.10.0"
+  constraints = ">= 1.0.0, < 2.0.0"
+  hashes = [
+    %q,
+    "zh:%s",
+    "zh:%s",
+  ]
+}
+`, address, hash, strings.ToLower(shasum), strings.Repeat("f", 64))
+	if got, err := os.ReadFile(lock); err != nil || string(got) != want {
+		t.Errorf("%s\n%v", got, err)
+	}
+	log.Reset()
+	if read, err := InstallSchemas(t.Context(), root, needs, false, &log); err != nil || len(read) != 0 || log.Len() != 0 {
+		t.Error("installed again:", read, err, log.String())
+	}
+	if _, err := InstallSchemas(t.Context(), root, needs, true, &log); err != nil {
+		t.Fatal(err)
+	}
+	kept := &Registry{types: map[string]*block{}}
+	if read, warnings, err := kept.AttachDiscovered(t.Context(), root); err != nil || len(warnings) != 0 || len(read) != 1 {
+		t.Error("the executable was not kept:", read, warnings, err)
+	}
+	kept.Close()
+	// Only a package with a locked hash is used.
+	foreign := strings.ReplaceAll(strings.ReplaceAll(want, hash, "h1:other"), strings.ToLower(shasum), strings.Repeat("e", 64))
+	if err := os.WriteFile(lock, []byte(foreign), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallSchemas(t.Context(), root, needs, false, &log); err == nil || !strings.Contains(err.Error(), "none of the hashes") {
+		t.Error(err)
 	}
 	server.Close()
 	if again, err := p.CacheSchemas(t.Context()); err != nil || again != hash {

@@ -159,6 +159,33 @@ func (m *module) resourceProvider(typ string, attr *hcl.Attribute) string {
 	return m.providerAddress(strings.ToLower(local))
 }
 
+// usedProviders names the providers that a module requires or implies.
+func (m *module) usedProviders(use func(address string)) {
+	for _, address := range m.requiredProviders {
+		use(address)
+	}
+	for _, b := range m.providerConfigs {
+		use(m.localProviderAddress(b.Labels[0]))
+	}
+	for _, b := range m.checks {
+		if body, _, _ := b.Body.PartialContent(&checkDataSchema); body != nil {
+			for _, data := range body.Blocks {
+				use(m.resourceProvider(data.Labels[0], attributes(data.Body)["provider"]))
+			}
+		}
+	}
+	for _, key := range m.pending {
+		d := m.items[key]
+		if d.block == nil || d.deferred {
+			continue
+		}
+		switch d.block.Type {
+		case "resource", "data", "ephemeral", "action":
+			use(m.resourceProvider(d.block.Labels[0], attributes(d.block.Body)["provider"]))
+		}
+	}
+}
+
 // Inspect declarations without evaluating instances. Only executable names in
 // need of binding use this pass; diagnostics come from the normal analysis.
 func (m *module) bindPlainProviders() error {
@@ -172,36 +199,18 @@ func (m *module) bindPlainProviders() error {
 	remaining := m.budget
 	var visit func(*module)
 	visit = func(mod *module) {
-		for _, address := range mod.requiredProviders {
-			addresses[address] = true
-		}
-		for _, b := range mod.providerConfigs {
-			addresses[mod.localProviderAddress(b.Labels[0])] = true
-		}
-		for _, b := range mod.checks {
-			if body, _, _ := b.Body.PartialContent(&checkDataSchema); body != nil {
-				for _, data := range body.Blocks {
-					addresses[mod.resourceProvider(data.Labels[0], attributes(data.Body)["provider"])] = true
-				}
-			}
-		}
+		mod.usedProviders(func(address string) { addresses[address] = true })
 		for _, key := range mod.pending {
 			if remaining <= 0 || mod.ctx.Err() != nil {
 				return
 			}
 			d := mod.items[key]
-			b := d.block
-			if b == nil || d.deferred {
+			if d.block == nil || d.deferred || d.block.Type != "module" {
 				continue
 			}
-			switch b.Type {
-			case "resource", "data", "ephemeral", "action":
-				addresses[mod.resourceProvider(b.Labels[0], attributes(b.Body)["provider"])] = true
-			case "module":
-				remaining--
-				if child := mod.loadChild(b, mod.moduleAttributes(b), nil); child != nil {
-					visit(child)
-				}
+			remaining--
+			if child := mod.loadChild(d.block, mod.moduleAttributes(d.block), nil); child != nil {
+				visit(child)
 			}
 		}
 	}

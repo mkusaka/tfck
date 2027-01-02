@@ -8,7 +8,7 @@ inputs:
     description: Revision to compare with. Without one, only the directory itself is checked as a root module.
     default: ${{ github.event.pull_request.base.sha }}
   init:
-    description: Install modules and providers with tfck init. Needs terraform on PATH and runs the providers to read their schemas.
+    description: Install modules and read the schemas of the providers with tfck init. It runs the providers, and needs terraform on PATH only for private registries and modules outside Git.
     default: "true"
   provider-validation:
     description: static, or rpc to also let the installed providers validate arguments

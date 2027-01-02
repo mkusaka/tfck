@@ -18,7 +18,7 @@ for argument in "${@:-hashicorp/aws}"; do
   root="$work/${name//\//-}"
   mkdir "$root"
   printf 'terraform {\n  required_providers {\n    x = { source = "%s" }\n  }\n}\n' "$name" > "$root/main.tf"
-  "$work/tfck" init "$root" --provider-source
+  "$work/tfck" init "$root" --provider-source --keep-providers
   binary=$(find -L "$root/.terraform" -type f -name 'terraform-provider-*' | head -n 1)
   version=$(sed -n 's/^ *version *= *"\(.*\)"$/\1/p' "$root/.terraform.lock.hcl")
   address=$(printf %s "registry.terraform.io/$name" | tr '[:upper:]' '[:lower:]')
