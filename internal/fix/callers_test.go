@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func TestConditionalErrorsOfCallers(t *testing.T) {
 	when := func(inputs ...string) analysis.Report {
 		r := report("warning", "Invalid index, when var."+strings.Join(inputs, " is true, or when var.")+" is true", "main.tf")
 		for _, name := range inputs {
-			r.Diagnostics[0].Cases = append(r.Diagnostics[0].Cases, analysis.Case{Inputs: map[string]json.RawMessage{name: json.RawMessage("true")}})
+			r.Diagnostics[0].AllCases = append(r.Diagnostics[0].AllCases, analysis.Case{Inputs: map[string]json.RawMessage{name: json.RawMessage("true")}})
 		}
 		return r
 	}
@@ -57,6 +58,56 @@ func TestConditionalErrorsOfCallers(t *testing.T) {
 		if got := addsError(tc.before, tc.after, "../app"); got != tc.want {
 			t.Errorf("%+v: %v", tc.after.Diagnostics[0], got)
 		}
+	}
+}
+
+// A message names three cases, but a repair may not move the fourth either.
+func TestHiddenCasesOfCallers(t *testing.T) {
+	failsIn := func(env string) analysis.Report {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(`variable "env" {
+  type     = string
+  nullable = false
+  validation {
+    condition     = contains(["dev", "prod", "qa", "staging", "test"], var.env)
+    error_message = "Unknown."
+  }
+}
+output "v" { value = contains(["dev", "prod", "qa", "`+env+`"], var.env) ? [][0] : 0 }
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := analysis.Analyze(t.Context(), analysis.Options{Root: root, Cases: true})
+		if err != nil || !slices.ContainsFunc(r.Diagnostics, func(d analysis.Diagnostic) bool { return d.MoreCases == 1 }) {
+			t.Fatal(r.Diagnostics, err)
+		}
+		return r
+	}
+	before := failsIn("staging")
+	if addsError(before, failsIn("staging"), "../app") {
+		t.Error("the same cases count as new")
+	}
+	if !addsError(before, failsIn("test"), "../app") {
+		t.Error("a new case is hidden behind the three that are shown")
+	}
+}
+
+// Nor may it fix one resource and break another in the same way.
+func TestMovedErrorsOfCallers(t *testing.T) {
+	at := func(address string) analysis.Report {
+		return analysis.Report{Diagnostics: []analysis.Diagnostic{{Code: "TFCK_EXPRESSION", Severity: "error", Address: address, Message: "Invalid index", Range: analysis.Location{File: "main.tf"}}}}
+	}
+	if addsError(at("output.a"), at("output.a"), "../app") || !addsError(at("output.a"), at("output.b"), "../app") {
+		t.Error("errors are not told apart by address")
+	}
+}
+
+func TestSettleLimit(t *testing.T) {
+	reasons := map[string]int{}
+	refuse := check{func(r []repair) bool { return len(r) == 0 }, false, "refused"}
+	settle(make([]repair, 40), []check{refuse}, func(_ *repair, reason string) { reasons[reason]++ })
+	if reasons["refused"] != 32 || reasons["verification limit reached"] != 8 {
+		t.Error(reasons)
 	}
 }
 

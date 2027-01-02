@@ -36,6 +36,17 @@ LINES = {
     "text": r'^( {2,}[a-z_]+ += )"([A-Za-z][A-Za-z_.0-9-]{2,})"$',
     "number": r"^( {2,}[a-z_]+ += )(\d+)$",
 }
+# What tfck calls the errors that most mistakes lead to. Of others only the place is compared.
+CODES = {
+    "Reference to undeclared input variable": {"TFCK_REFERENCE"},
+    "Reference to undeclared local value": {"TFCK_REFERENCE"},
+    "Unsupported argument": {"TFCK_ARGUMENT", "TFCK_DYNAMIC", "TFCK-V001"},
+    "Unsupported block type": {"TFCK_BLOCK", "TFCK_DYNAMIC", "TFCK-V001"},
+    "Missing required argument": {"TFCK_REQUIRED", "TFCK_DYNAMIC", "TFCK-V002"},
+    "Unsupported attribute": {"TFCK_EXPRESSION"},
+    "Call to unknown function": {"TFCK_EXPRESSION"},
+    "Incorrect attribute value type": {"TFCK-V006"},
+}
 KEPT = {"source", "version", "type", "description", "default", "condition", "error_message", "content"}
 
 
@@ -110,7 +121,8 @@ def line(where):
 
 
 def compare(module, change, target, terraform, tfck):
-    """tfck has to point to the mistake, or to a place that Terraform names."""
+    """tfck has to point to the mistake, or to a place that Terraform names, for
+    a reason that Terraform gives."""
     kind, name, text, label = change
     os.mkdir(target)
     for entry in os.listdir(module):
@@ -129,7 +141,9 @@ def compare(module, change, target, terraform, tfck):
     finally:
         shutil.rmtree(target)
     expected = places(theirs) | {(name, int(re.match(r"[^:]+:(\d+)", label).group(1)))}
-    return kind, bool(theirs), bool(places(ours) & expected), label, theirs[0]["summary"] if theirs else ""
+    codes = {d["code"] for d in ours if places([d]) & expected}
+    same = codes and (not theirs or any(codes & CODES.get(d["summary"], codes) for d in theirs))
+    return kind, bool(theirs), bool(same), label, theirs[0]["summary"] if theirs else ""
 
 
 def main():

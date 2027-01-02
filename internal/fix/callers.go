@@ -138,9 +138,12 @@ func settle(accepted []repair, checks []check, drop func(*repair, string)) []rep
 		const maxTrials = 32
 		kept := accepted[:0:0]
 		for i, r := range accepted {
-			if i < maxTrials && c.fine(append(slices.Clip(kept), r)) {
+			switch {
+			case i >= maxTrials:
+				drop(&r, "verification limit reached")
+			case c.fine(append(slices.Clip(kept), r)):
 				kept = append(kept, r)
-			} else {
+			default:
 				drop(&r, c.reason)
 			}
 		}
@@ -164,18 +167,18 @@ func relativeRoot(from, to string) string {
 // lead to is a warning, and another input that leads to it counts as new. In the module itself a repair may have revealed it, such
 // as by correcting the name of an input, so it counts outside of it only.
 func addsError(before, after analysis.Report, own string) bool {
-	type issue struct{ code, message, file string }
+	type issue struct{ code, address, message, file string }
 	key := func(d analysis.Diagnostic) (issue, bool) {
 		message, _, conditional := strings.Cut(d.Message, ", when ")
-		return issue{d.Code, message, d.Range.File}, d.Severity == "error" || conditional && path.Dir(d.Range.File) != own
+		return issue{d.Code, d.Address, message, d.Range.File}, d.Severity == "error" || conditional && path.Dir(d.Range.File) != own
 	}
 	type seen struct {
 		issue
 		when string
 	}
-	count, cases, more := map[issue]int{}, map[seen]bool{}, map[issue]int{}
+	count, cases := map[issue]int{}, map[seen]bool{}
 	each := func(k issue, d analysis.Diagnostic, visit func(seen)) {
-		for _, c := range d.Cases {
+		for _, c := range d.AllCases {
 			when, _ := json.Marshal(c)
 			visit(seen{k, string(when)})
 		}
@@ -183,7 +186,6 @@ func addsError(before, after analysis.Report, own string) bool {
 	for _, d := range before.Diagnostics {
 		if k, ok := key(d); ok {
 			count[k]++
-			more[k] += d.MoreCases
 			each(k, d, func(s seen) { cases[s] = true })
 		}
 	}
@@ -191,9 +193,8 @@ func addsError(before, after analysis.Report, own string) bool {
 	for _, d := range after.Diagnostics {
 		if k, ok := key(d); ok {
 			count[k]--
-			more[k] -= d.MoreCases
-			each(k, d, func(s seen) { added = added || more[k] == 0 && !cases[s] })
-			added = added || count[k] < 0 || more[k] < 0
+			each(k, d, func(s seen) { added = added || !cases[s] })
+			added = added || count[k] < 0
 		}
 	}
 	return added

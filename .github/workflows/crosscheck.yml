@@ -24,7 +24,7 @@ jobs:
           - name: terraform
             run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/builtin ./internal/crosscheck -run '^TestTerraform(Samples|Crosscheck|Inputs)$' -count=1 -timeout 15m
           - name: properties
-            run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 15m
+            run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 15m && TFCK_PROPERTY_CASES=2000 go test ./internal/fix -run '^TestAddsErrorProperty$' -count=1 -timeout 10m
           - name: mistakes
             run: bash scripts/mistakes.sh 300 "$TFCK_CROSSCHECK_SEED" | tee -a "$GITHUB_STEP_SUMMARY"
           - name: validators

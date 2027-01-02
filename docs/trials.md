@@ -13,7 +13,7 @@ The latest survey covered 146 public repositories with AWS, Google Cloud, Azure 
 
 ## Injected mistakes
 
-`scripts/mistakes.py` puts one mistake at a time into modules that Terraform and tfck both accept: a misspelled name of an argument, block, attribute, input or function, a value in a list or a list as a value, a missing line, or other text. It then compares the errors of `terraform validate` 1.17.3, with initialized providers, and of tfck. Nothing is planned.
+`scripts/mistakes.py` puts one mistake at a time into modules that Terraform and tfck both accept: a misspelled name of an argument, block, attribute, input or function, a value in a list or a list as a value, a missing line, or other text. It then compares the errors of `terraform validate` 1.17.3, with initialized providers, and of tfck: the place, and for the most frequent errors also the code. Nothing is planned.
 
 ```sh
 python3 scripts/mistakes.py terraform ./tfck 400 1 path/to/module path/to/another

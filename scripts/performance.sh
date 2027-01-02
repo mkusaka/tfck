@@ -8,6 +8,7 @@ go build -trimpath -o "$stage/tfck" ./cmd/tfck
 python3 - "$stage" <<'PY'
 import json
 import math
+import os
 from pathlib import Path
 import resource
 import subprocess
@@ -21,6 +22,7 @@ binary = stage / "tfck"
 project = stage / "project"
 project.mkdir()
 count = 30
+os.environ["TFCK_CACHE_DIR"] = str(stage / "cache")
 for i in range(100):
     source = "locals {\n" + "".join(
         f"  item{i:02}_{j:02} = {j}\n" for j in range(100)
@@ -32,14 +34,15 @@ def p95(samples):
     return sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
 
 
-cold, edits, diagnostics = [], [], []
-for _ in range(count):
+cold, warm, edits, diagnostics = [], [], [], []
+# Each cold run leaves its result to the warm one after it.
+for samples, options in [(cold, ["--no-cache"]), (warm, [])] * count:
     start = time.perf_counter()
     result = subprocess.run(
-        [binary, project, "--format", "json"],
+        [binary, project, "--format", "json", *options],
         stdout=subprocess.PIPE, check=True, timeout=30,
     )
-    cold.append(1000 * (time.perf_counter() - start))
+    samples.append(1000 * (time.perf_counter() - start))
     if json.loads(result.stdout)["errors"]:
         raise SystemExit("Unexpected diagnostics on fixture")
 
@@ -129,6 +132,7 @@ if len(edits) != count or len(diagnostics) != count:
 peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
 print(json.dumps({
     "declarations": 10000, "samples": count, "cold_p95_ms": p95(cold),
+    "warm_p95_ms": p95(warm),
     "edit_hover_p95_ms": p95(edits), "full_diagnostics_p95_ms": p95(diagnostics),
     "peak_mib": peak,
 }, sort_keys=True))
