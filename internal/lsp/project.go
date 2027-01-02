@@ -124,6 +124,22 @@ func (p *project) module(dir string) *module {
 		}
 	}
 	below(dirs, "", 2)
+	// An override file can have the source of a call, or another one.
+	sources := map[string]string{}
+	for _, override := range []bool{false, true} {
+		for _, name := range all.names {
+			for _, c := range all.files[name].calls {
+				if all.files[name].override == override && c.source != "" {
+					sources[c.name] = c.source
+				}
+			}
+		}
+	}
+	for _, idx := range all.files {
+		for i := range idx.calls {
+			idx.calls[i].from = sources[idx.calls[i].name]
+		}
+	}
 	m := &module{symbols: all, ctx: p.ctx, values: map[string]cty.Value{}}
 	p.modules[dir] = m
 	return m
@@ -165,7 +181,7 @@ func (p *project) directories() []string {
 
 // callee returns the directory of a local module.
 func callee(dir string, c moduleCall) string {
-	if !c.local() {
+	if c.source = c.from; !c.local() {
 		return ""
 	}
 	return filepath.Join(dir, filepath.FromSlash(c.source))
@@ -196,7 +212,7 @@ func (p *project) target(dir, name string, pos int) target {
 		if child == "" {
 			continue
 		}
-		if c.at.contains(pos) {
+		if c.source != "" && c.at.contains(pos) {
 			return target{path: child, at: c.at}
 		}
 		for _, a := range c.arguments {

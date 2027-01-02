@@ -1,6 +1,9 @@
 package provider
 
 import (
+	"maps"
+	"math"
+	"slices"
 	"strings"
 
 	tfaddr "github.com/hashicorp/terraform-registry-address"
@@ -55,12 +58,24 @@ func qualifiedResource(resource string) string {
 func (r *Registry) schema(resource string) *block {
 	b := r.declaredSchema(resource)
 	key := qualifiedResource(resource)
-	limits := r.facts(key).Limits
-	if b == nil || b.rpc != nil || len(limits) == 0 {
+	facts := r.facts(key)
+	limits := facts.Limits
+	if b == nil || b.rpc != nil || len(limits) == 0 && len(facts.Integers) == 0 {
 		return b
 	}
 	if known, ok := r.sourced.Load(key); ok {
 		return known.(*block)
+	}
+	if len(facts.Integers) > 0 {
+		limits = maps.Clone(limits)
+		if limits == nil {
+			limits = map[string][]source.Limit{}
+		}
+		for _, name := range facts.Integers {
+			if !slices.ContainsFunc(limits[name], func(c source.Limit) bool { return len(c.Fields) == 0 }) {
+				limits[name] = append(slices.Clip(limits[name]), source.Limit{Kind: "integer_range", Min: math.MinInt64, Max: math.MaxInt64})
+			}
+		}
 	}
 	known, _ := r.sourced.LoadOrStore(key, b.limited("", limits))
 	return known.(*block)

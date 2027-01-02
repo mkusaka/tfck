@@ -125,6 +125,7 @@ type argument struct {
 	limits        []Limit
 	groups        []argumentGroup
 	singleSDKList bool
+	integer       bool
 }
 
 const unknownDefault = "?"
@@ -134,8 +135,9 @@ type Facts struct {
 	Replace  []string           `json:"replace,omitempty"`
 	Defaults map[string]string  `json:"defaults,omitempty"` // Every argument whose default is certain.
 	Limits   map[string][]Limit `json:"limits,omitempty"`
-	Planned  []string           `json:"planned,omitempty"` // Results that the provider can set in the plan.
-	ID       string             `json:"id,omitempty"`      // The pattern of the resource's ID.
+	Planned  []string           `json:"planned,omitempty"`  // Results that the provider can set in the plan.
+	ID       string             `json:"id,omitempty"`       // The pattern of the resource's ID.
+	Integers []string           `json:"integers,omitempty"` // Arguments without a fraction, which the schema calls numbers.
 }
 
 type verdict int
@@ -867,6 +869,7 @@ func (s *reader) field(sc scope, e ast.Expr, depth int, nested bool) argument {
 					}
 					found.nested, found.limits, found.groups = nil, nil, nil // The alternatives may differ inside.
 					found.singleSDKList = false
+					found.integer = found.integer && got.integer
 				}
 			}
 			return true
@@ -993,8 +996,9 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 	var nested map[string]argument
 	var limits, count, objectLimits, each, elem []Limit
 	var groups []argumentGroup
-	scalar, converted, sdkList, maxOne := false, false, false, false
-	ordered := false // A list or set of the SDK, which ignores validators of map elements.
+	scalar, integer, converted, sdkList, maxOne := false, false, false, false, false
+	items, plain := Limit{Kind: "item_count", Max: math.MaxInt64}, false // Plain elements, not blocks.
+	ordered := false                                                     // A list or set of the SDK, which ignores validators of map elements.
 	fact, isField, settable, computed := keepsResource, false, false, false
 	for _, e := range x.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
@@ -1025,10 +1029,18 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 				ordered = sel.Sel.Name == "TypeList" || sel.Sel.Name == "TypeSet"
 				scalar = sel.Sel.Name == "TypeString" || sel.Sel.Name == "TypeInt" || sel.Sel.Name == "TypeFloat"
 				sdkList = key.Name == "Type" && sel.Sel.Name == "TypeList"
+				integer = sel.Sel.Name == "TypeInt"
 			}
 		case "MaxItems":
 			n, ok := s.integer(sc, kv.Value)
 			maxOne = ok && n == 1
+			if ok && n > 0 {
+				items.Max = n
+			}
+		case "MinItems":
+			if n, ok := s.integer(sc, kv.Value); ok {
+				items.Min = n
+			}
 		case "ValidateFunc", "ValidateDiagFunc":
 			limits = s.limits(sc, kv.Value, 0)
 		case "Validators":
@@ -1041,6 +1053,12 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 					limits = append(limits, s.limits(sc, v, 0)...)
 				}
 				count = s.blockCount(sc, list.Elts)
+				if _, lower, upper := s.sizes(sc, list.Elts); lower > 0 || upper > 0 {
+					items.Min = lower
+					if upper > 0 {
+						items.Max = upper
+					}
+				}
 			}
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
 			if peers, ok := s.texts(sc, kv.Value, 0); ok {
@@ -1049,6 +1067,14 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 		case "Elem", "NestedObject", "Attributes", "Blocks":
 			if key.Name == "Elem" && depth < 8 {
 				elem = s.field(sc, kv.Value, depth+1, true).limits
+				e := kv.Value
+				if ref, ok := e.(*ast.UnaryExpr); ok {
+					e = ref.X
+				}
+				if lit, ok := e.(*ast.CompositeLit); ok {
+					sel, ok := lit.Type.(*ast.SelectorExpr)
+					plain = ok && sel.Sel.Name == "Schema"
+				}
 			}
 			isField = isField || key.Name != "Elem"
 			if depth < 8 {
@@ -1092,6 +1118,11 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 		return argument{fact: outputField}
 	}
 	if sel, ok := x.Type.(*ast.SelectorExpr); ok { // The framework has a type of attribute for each.
+		integer = integer || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute"
+		switch sel.Sel.Name {
+		case "ListAttribute", "SetAttribute", "ListNestedAttribute", "SetNestedAttribute":
+			ordered, plain = true, true
+		}
 		scalar = scalar || sel.Sel.Name == "StringAttribute" || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute" || sel.Sel.Name == "Float64Attribute"
 	}
 	if !scalar || converted { // Validators see what a custom type makes of the value.
@@ -1112,7 +1143,10 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 			}
 		}
 	}
-	if ordered {
+	if ordered && plain && (items.Min > 0 || items.Max < math.MaxInt64) && items.Min <= items.Max {
+		limits = append(limits, items)
+	}
+	if ordered && elem != nil {
 		each = elem
 	}
 	for _, c := range each {
@@ -1121,7 +1155,7 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 			limits = append(limits, c)
 		}
 	}
-	return argument{fact, value, nested, append(limits, objectLimits...), groups, sdkList && maxOne}
+	return argument{fact, value, nested, append(limits, objectLimits...), groups, sdkList && maxOne, integer && !converted}
 }
 
 // facts picks the literal that describes a type. Several resources of one
@@ -1228,6 +1262,7 @@ func (s *reader) facts(typ string, names []string) Facts {
 			if agreed.value != got.value {
 				agreed.value = unknownDefault
 			}
+			agreed.integer = agreed.integer && got.integer
 			agreed.nested = commonFields(agreed.nested, got.nested)
 			agreed.agreeLimits(got)
 		}
@@ -1311,6 +1346,7 @@ func (s *reader) facts(typ string, names []string) Facts {
 		out.Replace, out.Defaults = nil, nil // Nothing is planned for it.
 	}
 	slices.Sort(out.Replace)
+	slices.Sort(out.Integers)
 	slices.Sort(out.Planned)
 	return out
 }
@@ -1440,6 +1476,9 @@ func (f *argument) agreeLimits(other argument) {
 
 func (a *Facts) add(name string, f argument, sdkPrefix string, member func(string) bool) {
 	a.addLimits(name, f, sdkPrefix, member)
+	if f.integer {
+		a.Integers = append(a.Integers, name)
+	}
 	if f.fact == replacesResource {
 		a.Replace = append(a.Replace, name)
 	}
@@ -1463,6 +1502,7 @@ func commonFields(a, b map[string]argument) map[string]argument {
 			x.value = unknownDefault
 		}
 		x.nested = nil
+		x.integer = x.integer && y.integer
 		x.agreeLimits(y)
 		out[path] = x
 	}

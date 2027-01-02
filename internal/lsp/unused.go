@@ -150,7 +150,7 @@ func (p *project) facts(dir string) *moduleFacts {
 			if attrs["source"] != nil {
 				source, _ = literal(attrs["source"].Expr)
 			}
-			child := callee(dir, moduleCall{source: source})
+			child := callee(dir, moduleCall{from: source})
 			for name, a := range attrs {
 				if child != "" && !slices.Contains([]string{"source", "version", "providers", "for_each", "count", "depends_on"}, name) {
 					flows[n.file] = append(flows[n.file], flow{a.Range.Start.Byte, a.Range.End.Byte, consumer{child, "var." + name, n.key + "." + name}})

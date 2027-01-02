@@ -301,7 +301,20 @@ func (s *reader) elementLimits(sc scope, e ast.Expr) (out []Limit) {
 // that there is none.
 func (s *reader) blockCount(sc scope, validators []ast.Expr) []Limit {
 	c := Limit{Kind: "block_count"}
-	required, least := false, int64(1)
+	required, least, upper := s.sizes(sc, validators)
+	least, c.Max = max(least, 1), upper
+	if required || least > 1 {
+		c.Min, c.Optional = least, !required
+	}
+	if c.Min == 0 && c.Max == 0 || c.Max != 0 && c.Min > c.Max {
+		return nil
+	}
+	return []Limit{c}
+}
+
+// sizes reads the validators of a list or set that are about its length. A
+// maximum of zero means that there is none.
+func (s *reader) sizes(sc scope, validators []ast.Expr) (required bool, least, most int64) {
 	for _, v := range validators {
 		call, ok := v.(*ast.CallExpr)
 		if !ok {
@@ -332,17 +345,11 @@ func (s *reader) blockCount(sc scope, validators []ast.Expr) []Limit {
 			lower, upper = n[0], n[1]
 		}
 		least = max(least, lower)
-		if upper > 0 && (c.Max == 0 || upper < c.Max) {
-			c.Max = upper
+		if upper > 0 && (most == 0 || upper < most) {
+			most = upper
 		}
 	}
-	if required || least > 1 {
-		c.Min, c.Optional = least, !required
-	}
-	if c.Min == 0 && c.Max == 0 || c.Max != 0 && c.Min > c.Max {
-		return nil
-	}
-	return []Limit{c}
+	return required, least, most
 }
 
 // frameworkGroup reads a validator that relates arguments of one level, such as

@@ -254,7 +254,7 @@ func runKills(suites []suite, id int, tests []testRun) bool {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
-		c := s.command(ctx, "-test.failfast", "-test.timeout", limit.String(), "-test.run", "^("+strings.Join(names, "|")+")$")
+		c := s.command(ctx, "-test.short", "-test.failfast", "-test.timeout", limit.String(), "-test.run", "^("+strings.Join(names, "|")+")$")
 		c.Env = append(os.Environ(), "TFCK_MUTANT="+strconv.Itoa(id))
 		out, err := c.CombinedOutput()
 		cancel()

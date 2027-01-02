@@ -283,8 +283,41 @@ func TestIteratorNamedResource(t *testing.T) {
 	}
 }
 
+// Checked with terraform test: a later run waits for the ones above it, unless
+// both are parallel and have states of their own.
+func TestRunOrder(t *testing.T) {
+	const all = "test {\n parallel = true\n}\n"
+	run := func(name, reads, settings string) string {
+		if reads != "" {
+			settings += "\n variables {\n n = run." + reads + ".o\n }"
+		}
+		return "run \"" + name + "\" {\n" + settings + "\n}\n"
+	}
+	own := func(key string) string { return "parallel = true\n state_key = \"" + key + "\"" }
+	for _, tc := range []struct {
+		name, source string
+		want         int
+	}{
+		{"one is parallel", run("a", "b", "") + run("b", "", own("2")), 1},
+		{"the other is", run("a", "b", own("1")) + run("b", "", "state_key = \"2\""), 1},
+		{"both", run("a", "b", own("1")) + run("b", "", own("2")), 0},
+		{"one state", run("a", "b", "parallel = true") + run("b", "", "parallel = true"), 1},
+		{"one between that is not", run("a", "c", own("1")) + run("b", "", "state_key = \"3\"") + run("c", "", own("2")), 1},
+		{"one between that is", run("a", "c", own("1")) + run("b", "", own("3")) + run("c", "", own("2")), 0},
+		{"each other", run("a", "b", own("1")) + run("b", "a", own("2")), 1},
+		{"through a state", run("a", "c", own("1")) + run("b", "", own("1")) + run("c", "b", own("2")), 1},
+		{"file", all + run("a", "b", "state_key = \"1\"") + run("b", "", "state_key = \"2\""), 0},
+		{"file but not one", all + run("a", "b", "state_key = \"1\"") + run("b", "", "parallel = false\n state_key = \"2\""), 1},
+	} {
+		root := languageTree(t, map[string]string{"main.tf": "variable \"n\" { default = \"x\" }\noutput \"o\" { value = var.n }\n", "a.tftest.hcl": tc.source})
+		if r := check(t, Options{Root: root, Cases: true}); r.Errors != tc.want {
+			t.Errorf("%s: got %v, want %d errors", tc.name, r.Diagnostics, tc.want)
+		}
+	}
+}
+
 func TestSequentialRuns(t *testing.T) {
-	for value, want := range map[string]int{"true": 0, "false": 1} {
+	for value, want := range map[string]int{"true": 1, "false": 1} {
 		root := languageTree(t, map[string]string{
 			"main.tf":      "variable \"n\" { default = \"x\" }\noutput \"o\" { value = var.n }\n",
 			"a.tftest.hcl": "run \"a\" {\n parallel = " + value + "\n variables {\n n = run.b.o\n }\n}\nrun \"b\" {\n parallel = " + value + "\n}\n",

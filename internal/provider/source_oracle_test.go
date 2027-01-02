@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/mkusaka/tfck/internal/provider/source"
 )
@@ -62,8 +63,83 @@ func TestLimitsMatchProvider(t *testing.T) {
 			}
 			continue
 		}
+		for _, path := range facts.Integers {
+			config, ok := only(b.ty, strings.Split(path, "."), cty.NumberFloatVal(1.5))
+			if !ok {
+				skipped++
+				continue
+			}
+			unset, _ := only(b.ty, strings.Split(path, "."), cty.NullVal(cty.Number))
+			before, done := ask(typ, unset, b.ty)
+			after, done2 := ask(typ, config, b.ty)
+			leaf := path[strings.LastIndex(path, ".")+1:]
+			switch {
+			case !done || !done2:
+				skipped++
+			case slices.ContainsFunc(after, func(text string) bool {
+				return !slices.Contains(before, text) && (strings.Contains(text, leaf) || strings.Contains(text, "whole number") || strings.Contains(text, "is not an integer"))
+			}):
+				rejected++
+			case slices.ContainsFunc(after, func(text string) bool { return strings.Contains(text, strconv.Quote(strings.Split(path, ".")[0])) }):
+				skipped++ // Another error there comes first.
+			default:
+				t.Errorf("%s.%s accepts 1.5, which is no integer: %q", typ, path, after)
+			}
+		}
 		for path, limits := range facts.Limits {
 			for _, c := range limits {
+				if c.Kind == "item_count" {
+					elem := b.ty
+					for name := range strings.SplitSeq(path, ".") {
+						for elem.IsCollectionType() {
+							elem = elem.ElementType()
+						}
+						if !elem.IsObjectType() || !elem.HasAttribute(name) {
+							elem = cty.NilType
+							break
+						}
+						elem = elem.AttributeType(name)
+					}
+					n := c.Min - 1
+					if c.Max < 1000 {
+						n = c.Max + 1
+					}
+					if elem == cty.NilType || !elem.IsCollectionType() || elem.ElementType() != cty.String || n < 0 {
+						skipped++
+						continue
+					}
+					var items []cty.Value
+					for i := range n {
+						items = append(items, cty.StringVal(fmt.Sprintf("v%d", i)))
+					}
+					value := cty.ListValEmpty(cty.String)
+					if n > 0 {
+						value = cty.ListVal(items)
+					}
+					value, err := convert.Convert(value, elem)
+					config, ok := only(b.ty, strings.Split(path, "."), value)
+					if err != nil || !ok {
+						skipped++
+						continue
+					}
+					unset, _ := only(b.ty, strings.Split(path, "."), cty.NullVal(elem))
+					before, done := ask(typ, unset, b.ty)
+					after, done2 := ask(typ, config, b.ty)
+					leaf := path[strings.LastIndex(path, ".")+1:]
+					switch {
+					case !done || !done2:
+						skipped++
+					case slices.ContainsFunc(after, func(text string) bool {
+						return !slices.Contains(before, text) && strings.Contains(text, leaf)
+					}):
+						rejected++
+					case slices.ContainsFunc(after, func(text string) bool { return strings.Contains(text, strconv.Quote(strings.Split(path, ".")[0])) }):
+						skipped++ // Another error there comes first.
+					default:
+						t.Errorf("%s.%s accepts %d items, against %+v: %q", typ, path, n, c, after)
+					}
+					continue
+				}
 				if c.Kind == "block_count" {
 					var counts []int64
 					if c.Optional && c.Min > 1 {
@@ -258,8 +334,8 @@ func TestLimitsMatchProvider(t *testing.T) {
 		}
 	}
 	t.Logf("%d limits confirmed, %d not tried, %d lists compared", rejected, skipped, lists)
-	if rejected == 0 {
-		t.Error("nothing was compared")
+	if least, _ := strconv.Atoi(os.Getenv("TFCK_ORACLE_LEAST")); rejected < max(least, 1) {
+		t.Errorf("fewer than %d limits confirmed", max(least, 1))
 	}
 }
 

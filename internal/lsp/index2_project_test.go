@@ -384,3 +384,27 @@ func TestEditorRefreshAndCapabilities(t *testing.T) {
 		t.Fatal("closed workspace retained")
 	}
 }
+
+// The source of a call can be in an override file, apart from its arguments.
+func TestRenameWithSourceInOverride(t *testing.T) {
+	root, p := workspaceFixture(t, map[string]string{
+		"main.tf":           "module \"m\" {\n  size = 3\n}\noutput \"o\" {\n  value = module.m.out\n}\n",
+		"z_override.tf":     "module \"m\" {\n  source = \"./child\"\n}\n",
+		"child/main.tf":     "variable \"size\" {}\noutput \"out\" {\n  value = var.size\n}\n",
+		"elsewhere/main.tf": "module \"m\" {\n  size = 3\n}\n",
+	})
+	for symbol, want := range map[string]int{`"size`: 3, `"out`: 2} {
+		q := at(t, p, root, "child/main.tf", symbol)
+		q.NewName = "other"
+		edit, code := p.navigate("textDocument/rename", filepath.Join(root, "child"), "main.tf", q)
+		got := 0
+		if edit != nil {
+			for _, changes := range edit.(object)["changes"].(map[string][]object) {
+				got += len(changes)
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %d edits, want %d: %v (%d)", symbol, got, want, edit, code)
+		}
+	}
+}

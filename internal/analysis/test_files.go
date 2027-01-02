@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -123,20 +124,15 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 	}
 	var out []assumption
 	applied := false
-	// Runs execute in order, so a run can only read earlier ones. Parallel
-	// runs are ordered by their references instead.
-	if !slices.ContainsFunc(content.Blocks, func(b *hcl.Block) bool {
-		a := attributes(b.Body)["parallel"]
-		return a != nil && hcl.ExprAsKeyword(a.Expr) != "false"
-	}) {
-		names = map[string]bool{}
-	}
+	earlier := m.runOrder(content.Blocks, first)
 	for _, b := range content.Blocks {
 		if b.Type != "run" || first[b.Labels[0]] != b.DefRange {
 			continue
 		}
-		run := &testRun{name: b.Labels[0], file: name, block: b, names: maps.Clone(names), replaced: replaced, after: applied, content: m.languageBody(b.Body, testRunBody), extra: bindings{}}
-		delete(run.names, run.name)
+		run := &testRun{name: b.Labels[0], file: name, block: b, names: map[string]bool{}, replaced: replaced, after: applied, content: m.languageBody(b.Body, testRunBody), extra: bindings{}}
+		for _, other := range earlier(run.name) {
+			run.names[other] = names[other]
+		}
 		if a := run.content.Attributes["command"]; a != nil {
 			if word := hcl.ExprAsKeyword(a.Expr); word != "plan" && word != "apply" {
 				m.addDetails(provider.Details{Expected: "plan or apply"}, "TFCK_TEST", "error", "Invalid run command", a.Expr.Range())
@@ -145,7 +141,6 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 		if a := run.content.Attributes["command"]; a == nil || hcl.ExprAsKeyword(a.Expr) != "plan" {
 			applied = true
 		}
-		names[run.name] = len(m.blocksOf(b.Body, "module")) == 0
 		values := maps.Clone(base)
 		local := true
 		for _, child := range run.content.Blocks {
@@ -172,6 +167,85 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 		out = append(out, assumption{label: "run \"" + run.name + "\" in " + name + " executes", values: values, supplied: true, sources: map[string][]byte{name: src}, test: run})
 	}
 	return out
+}
+
+// runOrder tells which runs a run can read. Each waits for the ones above it,
+// unless both are parallel and have states of their own, and for those that it
+// reads. So a later run is out of reach if it waits for this one.
+func (m *module) runOrder(blocks hcl.Blocks, first map[string]hcl.Range) func(string) []string {
+	type order struct {
+		name, state string
+		parallel    bool
+		reads       map[string]bool
+	}
+	var runs []order
+	// Something else than a literal may be parallel.
+	parallel := func(body hcl.Body, otherwise bool) bool {
+		if a := attributes(body)["parallel"]; a != nil {
+			return hcl.ExprAsKeyword(a.Expr) != "false"
+		}
+		return otherwise
+	}
+	text := func(a *hcl.Attribute) string {
+		if v, ds := a.Expr.Value(nil); !ds.HasErrors() && v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
+			return v.AsString()
+		}
+		return fmt.Sprint("unknown ", len(runs))
+	}
+	all := false
+	for _, b := range blocks {
+		if b.Type == "test" {
+			all = parallel(b.Body, all)
+		}
+	}
+	for _, b := range blocks {
+		if b.Type != "run" || first[b.Labels[0]] != b.DefRange {
+			continue
+		}
+		run := order{name: b.Labels[0], parallel: parallel(b.Body, all), reads: map[string]bool{}}
+		for _, child := range m.blocksOf(b.Body, "module") {
+			if a := attributes(child.Body)["source"]; a != nil {
+				run.state = text(a)
+			}
+		}
+		if a := attributes(b.Body)["state_key"]; a != nil {
+			run.state = text(a)
+		}
+		for _, kind := range []string{"variables", "assert"} {
+			for _, child := range m.blocksOf(b.Body, kind) {
+				for _, a := range attributes(child.Body) {
+					for _, tr := range a.Expr.Variables() {
+						if tr.RootName() == "run" && len(tr) > 1 {
+							run.reads[traversalName(tr[1])] = true
+						}
+					}
+				}
+			}
+		}
+		runs = append(runs, run)
+	}
+	waits := func(j, i int) bool {
+		a, b := runs[i], runs[j]
+		return b.reads[a.name] || i < j && (!a.parallel || !b.parallel || a.state == b.state)
+	}
+	return func(name string) (out []string) {
+		at := slices.IndexFunc(runs, func(r order) bool { return r.name == name })
+		behind := map[int]bool{at: true}
+		for next := []int{at}; len(next) > 0; next = next[1:] {
+			for j := range runs {
+				if !behind[j] && waits(j, next[0]) {
+					behind[j] = true
+					next = append(next, j)
+				}
+			}
+		}
+		for i, r := range runs {
+			if i < at || !behind[i] {
+				out = append(out, r.name)
+			}
+		}
+		return out
+	}
 }
 
 func (m *module) testModuleRoot(b *hcl.Block) (string, bool) {

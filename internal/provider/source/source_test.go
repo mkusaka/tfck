@@ -85,10 +85,10 @@ func derived() map[string]*schema.Schema {
 		t.Fatal(err)
 	}
 	want := map[string]Facts{
-		"x_queue":        {Replace: []string{"location", "name", "rule.delay", "rule.target.arn"}, Defaults: map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": "", "rule.limit": "3"}, Planned: []string{"computed_rule", "options"}},
+		"x_queue":        {Replace: []string{"location", "name", "rule.delay", "rule.target.arn"}, Defaults: map[string]string{"name": "", "location": "", "tags": "", "delay": "30", "kind": "", "rule": "", "rule.limit": "3"}, Integers: []string{"delay", "rule.delay", "rule.limit"}, Planned: []string{"computed_rule", "options"}},
 		"x_queue_policy": {Defaults: map[string]string{"name": "", "policy": ""}},
-		"x_derived":      {Replace: []string{"name"}, Defaults: map[string]string{}},
-		"x_topic":        {Replace: []string{"name"}, Defaults: map[string]string{"name": "", "mode": "", "size": "-5"}},
+		"x_derived":      {Replace: []string{"name"}, Defaults: map[string]string{}, Integers: []string{"size"}},
+		"x_topic":        {Replace: []string{"name"}, Defaults: map[string]string{"name": "", "mode": "", "size": "-5"}, Integers: []string{"size"}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)

@@ -21,6 +21,8 @@ type moduleCall struct {
 	at           extentRange // The source string without quotes.
 	version      string
 	arguments    []symbol
+	// from is the source of the whole call, which another file can have.
+	from string
 }
 
 func (c moduleCall) local() bool {

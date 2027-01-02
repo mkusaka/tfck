@@ -663,6 +663,10 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 		}
 	}
 	for name, group := range grouped {
+		if _, both := vals[name]; both {
+			group.Argument = true
+			grouped[name] = group
+		}
 		vals[name] = nestedValue(group)
 	}
 	return grouped

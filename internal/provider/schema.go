@@ -61,6 +61,7 @@ type NestedBlocks map[string]BlockGroup
 type BlockGroup struct {
 	Instances    []BlockInstance
 	UnknownCount bool // The materialized instances do not represent the whole group.
+	Argument     bool // There is an argument with the name as well.
 	// Bounds on additional blocks, before any provider-side deduplication.
 	// A zero maximum with UnknownCount means unbounded.
 	AdditionalMin, AdditionalMax uint64
@@ -648,6 +649,9 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 			if blocksSupplied {
 				// Some SDK schemas expose blocks as collection-valued attributes.
 				f = f.blockForm()
+			}
+			if group.Argument && f.isBlock {
+				ds.fail("TFCK-V001", path, "This is a block, not an argument.", Details{Expected: name + " { ... }", Actual: name + " = ..."})
 			}
 			if blocksSupplied && f.nested != nil {
 				f.checkFlags(path, cty.NilVal, ds)
