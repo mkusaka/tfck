@@ -78,5 +78,6 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Read validators that a provider writes out itself, lists of values from functions, and formats such as JSON, IP addresses, ARNs and times.
 - Report a duration without a unit in `timeouts`, which `terraform validate` accepts for most resources.
 - Read schemas that a provider assembles from parts when it registers a type, such as `google_project_iam_member`.
+- Warn about a reference to an argument whose value can never fit, such as `role_arn = aws_iam_role.a.name`.
 - Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.
