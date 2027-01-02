@@ -22,11 +22,13 @@ const idPackage = "github.com/hashicorp/go-azure-helpers/resourcemanager/resourc
 
 // idPattern returns the pattern of the IDs that a function parses: one that
 // calls NewParserFromResourceIdType(&T{}), and Parse(text, ignoreCase) on that.
-func (s *reader) idPattern(f *goFunc) string {
-	if f == nil || f.decl.Body == nil || len(f.decl.Type.Params.List) != 1 {
+// The type can be an argument as well.
+func (s *reader) idPattern(f *goFunc, params map[string]literalValue) string {
+	if f == nil || f.decl.Body == nil {
 		return ""
 	}
 	var typ string
+	p := s.packages[f.file.dir]
 	fold := true
 	ast.Inspect(f.decl.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -38,9 +40,20 @@ func (s *reader) idPattern(f *goFunc) string {
 			return true
 		}
 		if sel.Sel.Name == "NewParserFromResourceIdType" && len(call.Args) == 1 && f.file.imports[identName(sel.X)] == idPackage {
-			if ref, ok := call.Args[0].(*ast.UnaryExpr); ok && ref.Op == token.AND {
+			in, arg := scope{f.file, params}, call.Args[0]
+			for range 6 {
+				v, ok := s.variable(in, arg)
+				if !ok {
+					break
+				}
+				in, arg = v.in, v.expr
+			}
+			if ref, ok := arg.(*ast.UnaryExpr); ok && ref.Op == token.AND {
 				if lit, ok := ref.X.(*ast.CompositeLit); ok {
-					typ = identName(lit.Type)
+					p, typ = s.packages[in.file.dir], identName(lit.Type)
+					if sel, ok := lit.Type.(*ast.SelectorExpr); ok {
+						p, typ = s.imported(in.file, identName(sel.X)), sel.Sel.Name
+					}
 				}
 			}
 		}
@@ -49,9 +62,11 @@ func (s *reader) idPattern(f *goFunc) string {
 		}
 		return true
 	})
-	p := s.packages[f.file.dir]
+	if p == nil || typ == "" {
+		return ""
+	}
 	d := p.methods[typ+".Segments"]
-	if typ == "" || d == nil || d.Body == nil || len(d.Body.List) != 1 {
+	if d == nil || d.Body == nil || len(d.Body.List) != 1 {
 		return ""
 	}
 	ret, ok := d.Body.List[0].(*ast.ReturnStmt)
@@ -141,7 +156,7 @@ func (s *reader) resourceID(typ string) (out string) {
 					return true
 				}
 				if sel, ok := of.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Id" {
-					kinds[strings.Replace(s.idPattern(s.callee(f, call)), "(?i)", "", 1)] = true
+					kinds[strings.Replace(s.idPattern(s.callee(f, call), nil), "(?i)", "", 1)] = true
 				}
 				return true
 			})

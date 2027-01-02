@@ -161,7 +161,8 @@ func (s *reader) enumValues(sc scope, call *ast.CallExpr) []string {
 
 func (s *reader) text(sc scope, e ast.Expr) (string, bool) {
 	if v, ok := s.variable(sc, e); ok {
-		if _, written := v.expr.(*ast.BasicLit); written {
+		switch v.expr.(type) {
+		case *ast.BasicLit, *ast.BinaryExpr:
 			return s.text(v.in, v.expr)
 		}
 	}
@@ -503,6 +504,8 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	switch helperName(sc, e) {
 	case "IsPortNumber":
 		return []Limit{{Kind: "integer_range", Min: 1, Max: 65535}}
+	case "StringIsEmpty":
+		return []Limit{{Kind: "regex", Pattern: "^$"}}
 	case "StringIsNotEmpty", "NoZeroValues":
 		return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
 	case "StringIsNotWhiteSpace":
@@ -565,6 +568,9 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if call.Ellipsis != token.NoPos {
 		return nil
 	}
+	if limits := s.validatorLimits(s.callee(sc.file, call), depth+1); limits != nil {
+		return limits
+	}
 	if kind, short, ok := strings.Cut(name, "."); ok {
 		// The framework has the same validators under other names.
 		name = map[string]string{
@@ -594,6 +600,8 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 			out = append(out, s.limits(sc, a, depth+1)...)
 		}
 		return out
+	case name == "Any" || name == "AnyDiag":
+		return s.anyLimit(sc, args, depth+1)
 	case name == "ToDiagFunc" && len(args) == 1:
 		return s.limits(sc, args[0], depth+1)
 	case name == "StringInSlice" && len(args) == 2:
@@ -712,6 +720,42 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		inner = inner.with(identName(a.Lhs[0]), a.Rhs[0])
 	}
 	return s.limits(inner, ret.Results[0], depth+1)
+}
+
+// anyLimit joins alternatives. A value has to meet all limits of one of them, so
+// one limit of each is enough to rule out the rest.
+func (s *reader) anyLimit(sc scope, alternatives []ast.Expr, depth int) []Limit {
+	var values, patterns []string
+	for _, e := range alternatives {
+		found := false
+		for _, l := range s.limits(sc, e, depth) {
+			if found || l.Each || l.Optional {
+				continue
+			}
+			switch {
+			case l.Kind == "enum" && !l.IgnoreCase:
+				found = true
+				values = append(values, l.Values...)
+				for _, v := range l.Values {
+					patterns = append(patterns, "^"+regexp.QuoteMeta(v)+"$")
+				}
+			case l.Kind == "regex":
+				found = true
+				values = nil
+				patterns = append(patterns, "(?:"+l.Pattern+")")
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	if len(values) == len(patterns) && len(values) > 0 {
+		return []Limit{{Kind: "enum", Values: values}}
+	}
+	if len(patterns) == 0 {
+		return nil
+	}
+	return []Limit{{Kind: "regex", Pattern: strings.Join(patterns, "|")}}
 }
 
 // with adds a local variable to a scope, which its value does not see.

@@ -234,7 +234,9 @@ func TestLimitsMatchProvider(t *testing.T) {
 					if !done || !done2 {
 						skipped++
 					} else if leaf := path[strings.LastIndex(path, ".")+1:]; slices.ContainsFunc(after, func(text string) bool {
-						return !slices.Contains(before, text) && strings.Contains(text, leaf)
+						// Some validators of the framework do not say which argument it is, but what it has.
+						unplaced := bad.Type() == cty.String && !strings.Contains(text, "AttributeName(") && strings.Contains(text, strconv.Quote(bad.AsString()))
+						return !slices.Contains(before, text) && (strings.Contains(text, leaf) || unplaced)
 					}) {
 						rejected++
 						for _, text := range after {

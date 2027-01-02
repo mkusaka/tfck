@@ -317,7 +317,12 @@ func (s *reader) declare(f *goFile) {
 					}
 				}
 				if x, ok := left.(*ast.SelectorExpr); ok && p.adjusts[x.Sel.Name] != nil {
-					maps.Copy(p.adjusts[x.Sel.Name], f.mentions)
+					for typ := range f.mentions {
+						if strings.Contains(path.Base(f.name), "data_source") {
+							typ = "data." + typ // The resource of that name keeps its own.
+						}
+						p.adjusts[x.Sel.Name][typ] = true
+					}
 				}
 			}
 		}
@@ -468,7 +473,7 @@ func (s *reader) schemaFields(f *goFile, elements []ast.Expr) map[string]argumen
 		if !ok {
 			return nil
 		}
-		got := s.field(f, kv.Value, 0, false)
+		got := s.field(scope{file: f}, kv.Value, 0, false)
 		if got.fact == outputField {
 			outputs++
 		} else if name := s.name(f, kv.Key); got.fact != noField && name != "" {
@@ -823,29 +828,34 @@ func (s *reader) name(f *goFile, e ast.Expr) string {
 	return ""
 }
 
-func (s *reader) field(f *goFile, e ast.Expr, depth int, nested bool) argument {
+func (s *reader) field(sc scope, e ast.Expr, depth int, nested bool) argument {
+	f := sc.file
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
 	switch x := e.(type) {
 	case *ast.CompositeLit:
-		return s.literalField(f, x, depth, nested)
+		return s.literalField(sc, x, depth, nested)
 	case *ast.CallExpr:
 		callee := s.callee(f, x)
 		if closure := f.closures[keyName(x.Fun)]; closure != nil && len(x.Args) == 0 {
 			callee = closure
+		}
+		if callee == nil && len(x.Args) == 0 {
+			callee = s.onceValue(sc, x.Fun)
 		}
 		unclear := argument{fact: undecided, value: unknownDefault}
 		if callee == nil || callee.decl.Body == nil || depth > 4 {
 			return unclear
 		}
 		found := argument{}
+		inner := scope{callee.file, s.bind(callee, x.Args, sc)}
 		ast.Inspect(callee.decl.Body, func(n ast.Node) bool {
 			if _, nested := n.(*ast.FuncLit); nested {
 				return false
 			}
 			if ret, ok := n.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				got := s.field(callee.file, ret.Results[0], depth+1, nested)
+				got := s.field(inner, ret.Results[0], depth+1, nested)
 				if found.fact == noField {
 					found = got
 				} else {
@@ -867,6 +877,61 @@ func (s *reader) field(f *goFile, e ast.Expr, depth int, nested bool) argument {
 		return found
 	}
 	return argument{}
+}
+
+// bind gives the parameters of a function the arguments of a call.
+func (s *reader) bind(f *goFunc, args []ast.Expr, sc scope) map[string]literalValue {
+	out := map[string]literalValue{}
+	i := 0
+	for _, field := range f.decl.Type.Params.List {
+		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
+			break
+		}
+		for _, name := range field.Names {
+			if i < len(args) {
+				out[name.Name] = literalValue{args[i], sc}
+			}
+			i++
+		}
+	}
+	return out
+}
+
+// onceValue returns the function in a variable such as
+// var Policy = sync.OnceValue(policySchema) or sync.OnceValue(policySchema(x)).
+func (s *reader) onceValue(sc scope, e ast.Expr) *goFunc {
+	v, ok := s.variable(sc, e)
+	if !ok {
+		return nil
+	}
+	call, ok := v.expr.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "OnceValue" || v.in.file.imports[identName(sel.X)] != "sync" {
+		return nil
+	}
+	literal := func(f *goFile, e ast.Expr) *goFunc {
+		if fn, ok := e.(*ast.FuncLit); ok {
+			return &goFunc{decl: &ast.FuncDecl{Name: ast.NewIdent(""), Type: fn.Type, Body: fn.Body}, file: f}
+		}
+		return nil
+	}
+	if maker, ok := call.Args[0].(*ast.CallExpr); ok {
+		f := s.callee(v.in.file, maker)
+		if f == nil || f.decl.Body == nil || len(f.decl.Body.List) != 1 {
+			return nil
+		}
+		ret, ok := f.decl.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return nil
+		}
+		return literal(f.file, ret.Results[0])
+	}
+	if fn := literal(v.in.file, call.Args[0]); fn != nil {
+		return fn
+	}
+	return s.callee(v.in.file, &ast.CallExpr{Fun: call.Args[0]})
 }
 
 // defaultValue decodes a literal, a string constant, or a static default of
@@ -922,7 +987,8 @@ func (s *reader) defaultValue(f *goFile, e ast.Expr) string {
 	return unknownDefault
 }
 
-func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int, inner bool) argument {
+func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bool) argument {
+	f := sc.file
 	value := ""
 	var nested map[string]argument
 	var limits, count, objectLimits, each, elem []Limit
@@ -940,9 +1006,9 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int, inner b
 			return argument{}
 		}
 		if key.Name == "CustomType" {
-			if values := s.enumType(scope{file: f}, kv.Value); values != nil {
+			if values := s.enumType(sc, kv.Value); values != nil {
 				limits = append(limits, Limit{Kind: "enum", Values: values})
-			} else if limit, ok := s.formatType(scope{file: f}, kv.Value); ok {
+			} else if limit, ok := s.formatType(sc, kv.Value); ok {
 				limits = append(limits, limit)
 			} else {
 				converted = true
@@ -961,28 +1027,28 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int, inner b
 				sdkList = key.Name == "Type" && sel.Sel.Name == "TypeList"
 			}
 		case "MaxItems":
-			n, ok := s.integer(scope{file: f}, kv.Value)
+			n, ok := s.integer(sc, kv.Value)
 			maxOne = ok && n == 1
 		case "ValidateFunc", "ValidateDiagFunc":
-			limits = s.limits(scope{file: f}, kv.Value, 0)
+			limits = s.limits(sc, kv.Value, 0)
 		case "Validators":
 			if list, ok := kv.Value.(*ast.CompositeLit); ok {
 				for _, v := range list.Elts {
-					each = append(each, s.elementLimits(scope{file: f}, v)...)
+					each = append(each, s.elementLimits(sc, v)...)
 					if kind, peers := s.frameworkGroup(f, v, inner, false); kind != "" {
 						groups = append(groups, argumentGroup{kind: kind, names: peers})
 					}
-					limits = append(limits, s.limits(scope{file: f}, v, 0)...)
+					limits = append(limits, s.limits(sc, v, 0)...)
 				}
-				count = s.blockCount(scope{file: f}, list.Elts)
+				count = s.blockCount(sc, list.Elts)
 			}
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
-			if peers, ok := s.texts(scope{file: f}, kv.Value, 0); ok {
+			if peers, ok := s.texts(sc, kv.Value, 0); ok {
 				groups = append(groups, argumentGroup{kind: key.Name, names: peers, sdk: true})
 			}
 		case "Elem", "NestedObject", "Attributes", "Blocks":
 			if key.Name == "Elem" && depth < 8 {
-				elem = s.field(f, kv.Value, depth+1, true).limits
+				elem = s.field(sc, kv.Value, depth+1, true).limits
 			}
 			isField = isField || key.Name != "Elem"
 			if depth < 8 {
@@ -1206,10 +1272,11 @@ func (s *reader) facts(typ string, names []string) Facts {
 	}
 	// Some types take the schema of another and change it in a loop.
 	for _, p := range s.packages {
-		if p.adjusts["Default"][typ] {
+		adjusted := func(field string) bool { return p.adjusts[field][typ] || data && p.adjusts[field]["data."+typ] }
+		if adjusted("Default") {
 			out.Defaults = map[string]string{}
 		}
-		if p.adjusts["ForceNew"][typ] {
+		if adjusted("ForceNew") {
 			out.Replace = nil
 		}
 		for _, r := range p.planned {
@@ -1217,8 +1284,8 @@ func (s *reader) facts(typ string, names []string) Facts {
 				out.Planned = append(out.Planned, name)
 			}
 		}
-		for name, types := range p.adjusts {
-			if types[typ] && name != "Default" && name != "ForceNew" {
+		for name := range p.adjusts {
+			if adjusted(name) && name != "Default" && name != "ForceNew" {
 				out.Limits = nil
 			}
 		}
@@ -1334,7 +1401,7 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit)
 			return nil
 		}
 		name := s.name(f, kv.Key)
-		got := s.field(f, kv.Value, depth, true)
+		got := s.field(scope{file: f}, kv.Value, depth, true)
 		if name == "" || got.fact == noField || got.fact == outputField {
 			continue
 		}
