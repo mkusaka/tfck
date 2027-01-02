@@ -4,7 +4,9 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -17,6 +19,10 @@ import (
 )
 
 const maxFile = 4 << 20
+
+// unusualPattern finds escapes, slashes between braces, and classes with an
+// exclamation mark or with a hyphen at either end, which the older library of Terraform treats in another way.
+var unusualPattern = regexp.MustCompile(`\\|\{[^}]*/|-\]|\[\^?-|\[!`)
 
 // Reads remembers what file functions found, for callers that evaluate the same
 // expressions many times. Without one, every call looks at the disk.
@@ -62,12 +68,18 @@ func (at access) read() (value, []byte, error) {
 	}
 	defer r.Close()
 	if at.name == "fileset" {
+		if at.pattern == ".." || strings.HasPrefix(at.pattern, "../") || unusualPattern.MatchString(at.pattern) {
+			return cty.UnknownVal(unknownOf), nil, nil
+		}
 		d, e := r.OpenRoot(at.file)
 		if e != nil {
 			// Globbing below an absent directory or a regular file
 			// has no matches. Preserve unknown on access errors.
 			info, statErr := r.Stat(at.file)
 			if os.IsNotExist(statErr) || (statErr == nil && info.Mode().IsRegular()) {
+				if statErr == nil && at.pattern == "." {
+					return cty.SetVal([]value{cty.StringVal(".")}), nil, nil
+				}
 				return cty.SetValEmpty(str), nil, nil
 			}
 			return cty.UnknownVal(unknownOf), nil, nil
@@ -75,7 +87,12 @@ func (at access) read() (value, []byte, error) {
 		defer d.Close()
 		paths, e := doublestar.Glob(d.FS(), at.pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
 		if e != nil {
-			return cty.NilVal, nil, invalid
+			// Terraform notices a mistake only when it compares a name with that
+			// part of the pattern, which is certain for the first character.
+			if strings.HasPrefix(at.pattern, "[") && !strings.Contains(at.pattern, "]") {
+				return cty.NilVal, nil, invalid
+			}
+			return cty.UnknownVal(unknownOf), nil, nil
 		}
 		var vals []value
 		for _, p := range paths {
@@ -203,7 +220,7 @@ func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {
 			}
 			at := access{name: name, base: base, file: file}
 			if name == "fileset" {
-				at.pattern = strings.TrimLeft(a[1].AsString(), "/")
+				at.pattern = path.Clean(strings.TrimLeft(a[1].AsString(), "/"))
 			}
 			got := reads.get(at)
 			if got.err != nil || got.value != cty.NilVal {

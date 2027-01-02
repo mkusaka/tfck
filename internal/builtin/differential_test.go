@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,18 +203,26 @@ func evaluateSample(t *testing.T, ctx *hcl.EvalContext, sample string) {
 
 func oracleBatch(t *testing.T, bin, dir string, expressions []string, flags ...string) []any {
 	t.Helper()
+	want, err := oracle(t, bin, dir, expressions, flags...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return want
+}
+
+func oracle(t *testing.T, bin, dir string, expressions []string, flags ...string) ([]any, error) {
 	cmd := exec.CommandContext(t.Context(), bin, append([]string{"console", "-no-color"}, flags...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "CHECKPOINT_DISABLE=1", "PATH=" + os.Getenv("PATH")}
 	cmd.Stdin = strings.NewReader("jsonencode([" + strings.Join(expressions, ",") + "])\n")
 	b, err := cmd.Output()
 	if err != nil {
-		t.Fatal("Terraform console failed")
+		return nil, errors.New("Terraform console failed")
 	}
 	var encoded string
 	var want []any
 	if json.Unmarshal(b, &encoded) != nil || json.Unmarshal([]byte(encoded), &want) != nil || len(want) != len(expressions) {
-		t.Fatal("unexpected oracle response")
+		return nil, errors.New("unexpected oracle response")
 	}
-	return want
+	return want, nil
 }

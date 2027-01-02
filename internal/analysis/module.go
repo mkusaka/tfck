@@ -548,6 +548,9 @@ func (m *module) resolve(k string) cty.Value {
 	if d.block != nil && d.block.Type == "module" {
 		return m.moduleValue(k, d, nil, nil)
 	}
+	if m.Disk.Costs != nil {
+		defer m.measure(k, d)()
+	}
 	address := m.address
 	m.address = m.prefix + k
 	prev := m.current

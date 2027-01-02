@@ -4,6 +4,7 @@
 # targets run only their seeds. Set TFCK_TERRAFORM to include the comparisons.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+unset TFCK_CROSSCHECK TFCK_CROSSCHECK_SEED # The same inputs each time keep the shares comparable.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 measure() {

@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -145,6 +146,7 @@ type session struct {
 	validating  bool // Evaluating the body of a declaration without instances.
 	unevaluated int  // Inside dynamic blocks with unknown elements.
 	budget      int
+	inner       time.Duration // Spent in declarations that the current one refers to, for Costs.
 	// Keep input values unmarked for evaluation. At the output boundary,
 	// redact the entire snapshot if any selected input comes from the environment.
 	environment    map[string]string

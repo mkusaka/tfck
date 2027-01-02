@@ -74,6 +74,8 @@ go test ./cmd/tfck -run '^$' -bench BenchmarkDiagnose -benchmem -cpuprofile cpu.
 go tool pprof -top -sample_index=alloc_space mem.out
 ```
 
+A profile names functions of tfck, not the code that keeps them busy. `TFCK_SLOWEST=20 tfck DIR` lists the 20 declarations that took the most time on standard error, without the time of what they refer to, and how often each was evaluated. Many evaluations of one expensive declaration mean that its value could be shared. Times of parallel roots add up.
+
 ## Verification boundaries
 
 Gobra proves contracts of small functions, not the correctness of the parser, the inference or the whole program. Everything else rests on tests with finite samples. [Evidence](plan.md#evidence) lists what each kind of test covers.

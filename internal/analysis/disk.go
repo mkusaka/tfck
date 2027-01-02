@@ -17,6 +17,7 @@ type Disk struct {
 	files, dirs, links, manifests, locks, prints memo
 	functions                                    builtin.Reads
 	pure                                         pureValues
+	Costs                                        *Costs // Optional.
 }
 
 func (d *Disk) ReadFile(path string) ([]byte, error) {

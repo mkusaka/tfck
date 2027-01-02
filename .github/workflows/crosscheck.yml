@@ -22,7 +22,7 @@ jobs:
           - name: equivalent forms
             run: TFCK_CROSSCHECK=100 go test ./internal/crosscheck -run '^TestMeta$' -count=1 -timeout 15m
           - name: terraform
-            run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/crosscheck -run '^TestTerraform(Crosscheck|Inputs)$' -count=1 -timeout 15m
+            run: TFCK_CROSSCHECK=100 TFCK_TERRAFORM=terraform go test ./internal/builtin ./internal/crosscheck -run '^TestTerraform(Samples|Crosscheck|Inputs)$' -count=1 -timeout 15m
           - name: properties
             run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 15m
           - name: coverage

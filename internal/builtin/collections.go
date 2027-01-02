@@ -206,7 +206,7 @@ func collections(m map[string]fn) {
 			}
 			v, e := convert.Convert(v, t)
 			if e != nil {
-				return cty.NilVal, invalid
+				continue // Terraform takes the next one.
 			}
 			if !v.IsKnown() && (t == str || !v.Range().DefinitelyNotNull()) {
 				if t == dyn {

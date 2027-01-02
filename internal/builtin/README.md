@@ -17,6 +17,8 @@ The canonical function inventory is that of Terraform 1.15 to 1.17. Registration
 
 `TestPartialCalls` calls each function with combinations of sample arguments, and again with some of them unknown. An error about the partial call must mean that all complete calls fail. With `-v` it lists calls that might always fail without an error, as candidates for a check.
 
+A function that is wrong in the same way for known and unknown arguments passes that test. `TestTerraformSamples` therefore gives the samples, and random changes of them, to Terraform as well and compares values and failures. About 4,000 calls take a few seconds. CI runs more of them from another seed for each push.
+
 Run `go test ./internal/builtin` from the repository root. The suite compares results with values that the Terraform 1.15.0 console printed, and checks the function inventory, type propagation, generated inputs for set idempotence and fuzz seeds for base64 round trips and property checks for gzip framing. Run `sh scripts/differential.sh` to compare expression results against Terraform 1.15.0 in isolated console processes. Set `TFCK_TERRAFORM` to override the executable. This comparison uses JSON, so tests for type fidelity run separately.
 
 Use `go test -run '^$' -bench . -benchmem ./internal/builtin` to measure environment construction and conversion overhead.

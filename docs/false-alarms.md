@@ -34,6 +34,8 @@ Most came from a second form of the same code that one check did not know. So fi
 | A module with `configuration_aliases = [aws.other]` that also has `provider "aws" { alias = "other" }` | Error: the call must pass the configuration | Only what the call passes was considered | Modules for AWS and Google | `TestProviderAliases` |
 | `count = local.unknown && false ? 1 : 0` with a wrong index inside | Error: invalid index | The condition was taken for open although one operand decides it | Modules for AWS and Google | `TestInstancesIfCreated` |
 | A required argument that is null through an omitted input, in a resource whose `count` is unknown | Error: required argument is missing. Now a warning | It matters only if the resource is created | Modules for AWS and Google | `TestNullInUncertainInstance` |
+| `coalesce(toset(["a"]), tolist([1]))` | Error: error in function call | Terraform skips an argument that does not convert to the common type | Random calls compared with Terraform | `TestCoalesceMixedCollections` |
+| `fileset(path.module, "**[")` | Error: error in function call | Terraform notices a mistake in a pattern only when a file name is compared with that part | Random calls compared with Terraform | `TestFilesetPatterns` |
 
 ## How to look for more
 
