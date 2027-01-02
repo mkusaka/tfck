@@ -147,7 +147,6 @@ func (e *Example) complete(body *hclsyntax.Body, sourceOf func(string) string, c
 	functions := map[string]bool{} // Providers whose functions are called.
 	index := map[string]string{}   // How the instances are selected.
 	e.Addresses = map[string]hcl.Range{}
-	var order []string
 	visit := func(n hclsyntax.Node) hcl.Diagnostics {
 		if call, ok := n.(*hclsyntax.FunctionCallExpr); ok {
 			if readers[strings.TrimPrefix(call.Name, "core::")] && len(call.Args) > 0 {
@@ -165,15 +164,16 @@ func (e *Example) complete(body *hclsyntax.Body, sourceOf func(string) string, c
 		if key == "" || known[key] {
 			return nil
 		}
-		if _, seen := e.Addresses[key]; !seen {
+		// The arguments of a body are visited in any order.
+		if first, seen := e.Addresses[key]; !seen || x.SrcRange.Start.Byte < first.Start.Byte {
 			e.Addresses[key] = x.SrcRange
-			order = append(order, key)
 		}
 		if len(rest) > 0 {
 			if at, ok := rest[0].(hcl.TraverseIndex); ok {
-				index[key] = "for_each"
 				if at.Key.Type().FriendlyName() == "number" {
 					index[key] = "count"
+				} else if index[key] == "" {
+					index[key] = "for_each"
 				}
 			}
 		}
@@ -184,6 +184,7 @@ func (e *Example) complete(body *hclsyntax.Body, sourceOf func(string) string, c
 			hclsyntax.VisitAll(block, visit)
 		}
 	}
+	order := slices.Sorted(maps.Keys(e.Addresses))
 	var b strings.Builder
 	for _, key := range order {
 		parts := strings.Split(key, ".")

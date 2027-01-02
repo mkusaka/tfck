@@ -12,12 +12,14 @@ if [[ -z "$roots" ]]; then
 fi
 status=0
 places=()
+keep=
+if [[ "$TFCK_PROVIDER_VALIDATION" == rpc ]]; then keep=yes; fi
 while IFS= read -r root; do
   path=$TFCK_DIRECTORY/$root
   places+=("./$path")
   echo "::group::tfck init $path"
   # Without modules and schemas the static checks still run, and count what is missing.
-  if [[ "$TFCK_INIT" == true ]] && ! "$tfck" init "$path" < /dev/null; then
+  if [[ "$TFCK_INIT" == true ]] && ! "$tfck" init "$path" ${keep:+--keep-providers} < /dev/null; then
     echo "::error title=tfck init::Cannot install the modules and providers of $path"
     status=1
   fi
