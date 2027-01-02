@@ -500,7 +500,7 @@ func (m *module) checkConditions(body hcl.Body, name string, vars bindings, vari
 			continue // Condition syntax was checked before evaluation.
 		}
 		before := m.report.Errors
-		v, _ := m.eval(a.Expr, vars).Unmark()
+		v, _ := m.pureCondition(a.Expr, vars).Unmark()
 		if !v.IsKnown() && name == "validation" && before == m.report.Errors {
 			if d := m.items["var."+variable]; d != nil && d.origin == "symbolic_input" && d.exact == cty.Bool {
 				v = finiteBoolCondition(a.Expr, variable, d.nonNull)

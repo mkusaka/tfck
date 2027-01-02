@@ -131,6 +131,7 @@ type moduleCallSite struct {
 type session struct {
 	ruleSource string
 	address    string
+	reported   int // Attempts to report something, also if nothing came of it.
 	rootDir    string
 	Options
 	ctx         context.Context
@@ -229,6 +230,7 @@ func (s *session) addDetails(details provider.Details, code, level, msg string, 
 	if inInstalledModule(r.Filename) && advice(code, level) {
 		return nil // The caller cannot edit installed code.
 	}
+	s.reported++
 	if s.validating && level != "error" {
 		return nil // Advice needs an instance to apply to.
 	}

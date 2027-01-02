@@ -12,6 +12,9 @@ import (
 )
 
 func (m *module) value(e hcl.Expression, ctx *hcl.EvalContext, vars bindings, depth int, diagnose bool) (cty.Value, hcl.Diagnostics) {
+	if m.clean(e, vars) {
+		return e.Value(ctx)
+	}
 	for scope := ctx; scope != nil; scope = scope.Parent() {
 		for _, v := range scope.Variables {
 			if marks.HasPayload(v) {
