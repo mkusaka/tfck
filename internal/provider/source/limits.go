@@ -3,6 +3,7 @@ package source
 import (
 	"go/ast"
 	"go/token"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -203,6 +204,9 @@ func (s *reader) text(sc scope, e ast.Expr) (string, bool) {
 		if name, ok := x.Fun.(*ast.Ident); ok && name.Name == "string" && len(x.Args) == 1 {
 			return s.text(sc, x.Args[0])
 		}
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Sprintf" && sc.file.imports[identName(sel.X)] == "fmt" && len(x.Args) > 0 && x.Ellipsis == token.NoPos {
+			return s.formatted(sc, x.Args[0], x.Args[1:])
+		}
 	}
 	return "", false
 }
@@ -235,6 +239,22 @@ func (s *reader) integer(sc scope, e ast.Expr) (int64, bool) {
 		if v, ok := sc.params[x.Name]; ok {
 			return s.integer(v.in, v.expr)
 		}
+		if p := s.packages[sc.file.dir]; p != nil && !sc.file.locals[x.Name] {
+			return s.constant(p, x.Name)
+		}
+	case *ast.SelectorExpr:
+		if alias, ok := x.X.(*ast.Ident); ok && !sc.file.locals[alias.Name] {
+			if p := s.imported(sc.file, alias.Name); p != nil {
+				return s.constant(p, x.Sel.Name)
+			}
+		}
+	}
+	return 0, false
+}
+
+func (s *reader) constant(p *goPackage, name string) (int64, bool) {
+	if v, ok := p.computed[name]; ok {
+		return s.integer(v.in, v.expr)
 	}
 	return 0, false
 }
@@ -609,6 +629,10 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return bounded("number_range", args[0], nil)
 	case name == "FloatAtMost" && len(args) == 1:
 		return bounded("number_range", nil, args[0])
+	case name == "IsCIDRNetwork" && len(args) == 2:
+		if c := bounded("integer_range", args[0], args[1]); c != nil {
+			return []Limit{{Kind: "format", Pattern: cidrNetwork, Min: c[0].Min, Max: c[0].Max}}
+		}
 	case name == "StringLenBetween" && len(args) == 2:
 		return bounded("length_range", args[0], args[1])
 	case name == "StringLenAtLeast" && len(args) == 1:
@@ -655,10 +679,11 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 			return s.pattern(sc, args[0], strings.HasPrefix(callee.decl.Name.Name, "StringDoesNot"))
 		}
 	}
-	if len(callee.decl.Body.List) != 1 {
+	statements := callee.decl.Body.List
+	if len(statements) == 0 {
 		return nil
 	}
-	ret, ok := callee.decl.Body.List[0].(*ast.ReturnStmt)
+	ret, ok := statements[len(statements)-1].(*ast.ReturnStmt)
 	if !ok || len(ret.Results) != 1 {
 		return nil
 	}
@@ -679,7 +704,62 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if i != len(args) {
 		return nil
 	}
+	for _, stmt := range statements[:len(statements)-1] { // pattern := "^a"
+		a, ok := stmt.(*ast.AssignStmt)
+		if !ok || a.Tok != token.DEFINE || len(a.Lhs) != 1 || len(a.Rhs) != 1 {
+			return nil
+		}
+		inner = inner.with(identName(a.Lhs[0]), a.Rhs[0])
+	}
 	return s.limits(inner, ret.Results[0], depth+1)
+}
+
+// with adds a local variable to a scope, which its value does not see.
+func (sc scope) with(name string, e ast.Expr) scope {
+	params := maps.Clone(sc.params)
+	if params == nil {
+		params = map[string]literalValue{}
+	}
+	params[name] = literalValue{e, sc}
+	return scope{sc.file, params}
+}
+
+// formatted resolves fmt.Sprintf with texts and integers.
+func (s *reader) formatted(sc scope, format ast.Expr, args []ast.Expr) (string, bool) {
+	text, ok := s.text(sc, format)
+	if !ok {
+		return "", false
+	}
+	var out strings.Builder
+	for {
+		before, after, found := strings.Cut(text, "%")
+		out.WriteString(before)
+		if !found {
+			return out.String(), len(args) == 0
+		}
+		if after == "" {
+			return "", false
+		}
+		if after[0] == '%' {
+			out.WriteByte('%')
+			text = after[1:]
+			continue
+		}
+		if len(args) == 0 {
+			return "", false
+		}
+		value, isText := s.text(sc, args[0])
+		if n, isNumber := s.integer(sc, args[0]); !isText && isNumber {
+			value = strconv.FormatInt(n, 10)
+		} else if !isText {
+			return "", false
+		}
+		if after[0] != 'v' && after[0] != 's' && (after[0] != 'd' || isText) {
+			return "", false
+		}
+		out.WriteString(value)
+		args, text = args[1:], after[1:]
+	}
 }
 
 func (s *reader) pattern(sc scope, e ast.Expr, rejects bool) []Limit {

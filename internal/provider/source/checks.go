@@ -3,8 +3,10 @@ package source
 import (
 	"go/ast"
 	"go/token"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,7 +33,9 @@ type checks struct {
 	argument, value, errors string
 	patterns                map[string]ast.Expr // Local variables with a pattern.
 	matches                 map[string]ast.Expr // Local results of a match.
-	parsed                  map[string]Limit    // What a local error says about the value.
+	parsed                  map[string][]Limit  // What a local error says about the value.
+	network                 string              // The network of a parsed CIDR block.
+	onlyError               bool                // The function returns nothing but an error.
 	arn, part               string              // The result of parsing an ARN, and the field of it that a condition is about.
 	parts                   map[string]string
 	emptyPasses             bool
@@ -49,7 +53,7 @@ func (s *reader) checks(in scope, t *ast.FuncType, body *ast.BlockStmt, depth in
 	if body == nil || len(names) != 2 || t.Results == nil || depth > 6 {
 		return nil
 	}
-	c := checks{s: s, in: in, depth: depth, argument: names[0], patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string]Limit{}}
+	c := checks{s: s, in: in, depth: depth, argument: names[0], patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
 	if last := t.Results.List[len(t.Results.List)-1]; len(last.Names) == 1 {
 		c.errors = last.Names[0].Name
 	}
@@ -109,11 +113,17 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 		delete(c.patterns, name)
 		delete(c.matches, name)
 		delete(c.parsed, name)
+		if _, known := c.in.params[name]; known {
+			c.in = scope{c.in.file, maps.Clone(c.in.params)}
+			delete(c.in.params, name)
+		}
 		if len(x.Lhs) == len(x.Rhs) {
 			if c.pattern(x.Rhs[i]) != nil {
 				c.patterns[name] = x.Rhs[i]
 			} else if c.match(x.Rhs[i]) != nil {
 				c.matches[name] = x.Rhs[i]
+			} else if _, ok := c.s.text(c.in, x.Rhs[i]); ok {
+				c.in = c.in.with(name, x.Rhs[i])
 			}
 		}
 	}
@@ -129,11 +139,15 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 			}
 		}
 	}
-	if last := identName(x.Lhs[len(x.Lhs)-1]); len(x.Rhs) == 1 && len(x.Lhs) > 1 && last != "" {
-		if limit, ok := c.parse(x.Rhs[0]); ok {
-			c.parsed[last] = limit
-			if limit.Pattern == "ARN" {
+	if last := identName(x.Lhs[len(x.Lhs)-1]); len(x.Rhs) == 1 && last != "" {
+		if limits, ok := c.parse(x.Rhs[0]); ok {
+			c.parsed[last] = limits
+			switch {
+			case len(limits) != 1 || len(x.Lhs) < 2:
+			case limits[0].Pattern == "ARN":
 				c.arn, c.parts = identName(x.Lhs[0]), map[string]string{}
+			case limits[0].Pattern == "CIDR block" && len(x.Lhs) == 3:
+				c.network = identName(x.Lhs[1])
 			}
 		}
 	}
@@ -151,10 +165,10 @@ var parsers = map[string]string{
 
 // parse returns the format that a parser of a common library demands, for
 // result, err := net.ParseCIDR(value).
-func (c *checks) parse(e ast.Expr) (Limit, bool) {
+func (c *checks) parse(e ast.Expr) ([]Limit, bool) {
 	call, ok := e.(*ast.CallExpr)
 	if !ok || len(call.Args) == 0 || !c.isValue(call.Args[len(call.Args)-1]) && identName(call.Args[len(call.Args)-1]) != c.argument {
-		return Limit{}, false
+		return nil, false
 	}
 	if len(call.Args) == 1 {
 		fun, in := call.Fun, c.in
@@ -162,15 +176,46 @@ func (c *checks) parse(e ast.Expr) (Limit, bool) {
 			fun, in = v.expr, v.in
 		}
 		if pattern := c.s.idPattern(c.s.callee(in.file, &ast.CallExpr{Fun: fun})); pattern != "" {
-			return Limit{Kind: "regex", Pattern: pattern}, true
+			return []Limit{{Kind: "regex", Pattern: pattern}}, true
+		}
+		if limits := c.errorLimits(c.s.callee(in.file, &ast.CallExpr{Fun: fun})); len(limits) > 0 {
+			return limits, true
 		}
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
-		return Limit{}, false
+		return nil, false
 	}
 	format := parsers[c.in.file.imports[identName(sel.X)]+"."+sel.Sel.Name]
-	return Limit{Kind: "format", Pattern: format}, format != "" && len(call.Args) == 1
+	return []Limit{{Kind: "format", Pattern: format}}, format != "" && len(call.Args) == 1
+}
+
+// errorLimits reads a function of the provider such as
+// func ValidateCIDRBlock(cidr string) error, which returns an error for a wrong value.
+func (c *checks) errorLimits(f *goFunc) []Limit {
+	if f == nil || f.decl.Body == nil || c.depth > 6 || f.decl.Type.Results == nil || len(f.decl.Type.Results.List) != 1 || identName(f.decl.Type.Results.List[0].Type) != "error" ||
+		len(f.decl.Type.Params.List) != 1 || len(f.decl.Type.Params.List[0].Names) != 1 || identName(f.decl.Type.Params.List[0].Type) != "string" {
+		return nil
+	}
+	inner := checks{s: c.s, in: scope{file: f.file}, depth: c.depth + 1, value: f.decl.Type.Params.List[0].Names[0].Name, onlyError: true, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
+	for _, stmt := range f.decl.Body.List {
+		if !inner.statement(stmt) {
+			break
+		}
+	}
+	return inner.out
+}
+
+const cidrNetwork = "CIDR network"
+
+// sameNetwork recognizes value == ipnet.String() and equal(value, ipnet.String()).
+func (c *checks) sameNetwork(a, b ast.Expr) bool {
+	call, ok := b.(*ast.CallExpr)
+	if !ok || c.network == "" || len(call.Args) != 0 || !c.isValue(a) {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "String" && identName(sel.X) == c.network
 }
 
 // trims recognizes strings.TrimSpace(value).
@@ -234,6 +279,9 @@ func (c *checks) fails(body []ast.Stmt) bool {
 			}
 			return false
 		case *ast.IfStmt:
+			if other, ok := x.Else.(*ast.BlockStmt); ok && c.fails(x.Body.List) && c.fails(other.List) {
+				return true
+			}
 			if returns(x) {
 				return false
 			}
@@ -242,6 +290,9 @@ func (c *checks) fails(body []ast.Stmt) bool {
 				return true
 			}
 		case *ast.ReturnStmt:
+			if c.onlyError {
+				return len(x.Results) == 1 && identName(x.Results[0]) != "nil"
+			}
 			if len(x.Results) != 2 {
 				return false
 			}
@@ -272,7 +323,8 @@ func returns(stmt ast.Stmt) (found bool) {
 
 func isAppend(e ast.Expr) bool {
 	call, ok := e.(*ast.CallExpr)
-	return ok && identName(call.Fun) == "append" && len(call.Args) > 1
+	// append(errors, more...) can add nothing.
+	return ok && identName(call.Fun) == "append" && len(call.Args) > 1 && call.Ellipsis == token.NoPos
 }
 
 func (c *checks) add(limits []Limit) {
@@ -300,6 +352,9 @@ func (c *checks) add(limits []Limit) {
 				continue
 			}
 		}
+		if l.Pattern == cidrNetwork { // It says more than that the value is a CIDR block.
+			c.out = slices.DeleteFunc(c.out, func(x Limit) bool { return x.Pattern == "CIDR block" })
+		}
 		c.out = append(c.out, l)
 	}
 }
@@ -320,8 +375,11 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 		if c.isEmpty(x) {
 			return []Limit{{Kind: "length_range", Min: 1, Max: math.MaxInt64}}
 		}
-		if limit, ok := c.parsed[identName(x.X)]; ok && x.Op == token.NEQ && identName(x.Y) == "nil" {
-			return []Limit{limit}
+		if limits, ok := c.parsed[identName(x.X)]; ok && x.Op == token.NEQ && identName(x.Y) == "nil" {
+			return limits
+		}
+		if x.Op == token.NEQ && c.sameNetwork(x.X, x.Y) {
+			return []Limit{{Kind: "format", Pattern: cidrNetwork}}
 		}
 		call, ok := x.X.(*ast.CallExpr)
 		if !ok || identName(call.Fun) != "len" || len(call.Args) != 1 || !c.isValue(call.Args[0]) {
@@ -350,6 +408,26 @@ func (c *checks) rejects(e ast.Expr) []Limit {
 func (c *checks) matched(e ast.Expr, rejects bool) []Limit {
 	if local := c.matches[identName(e)]; local != nil {
 		e = local
+	}
+	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok && len(call.Args) == 2 {
+		if !rejects && c.sameNetwork(call.Args[0], call.Args[1]) {
+			return []Limit{{Kind: "format", Pattern: cidrNetwork}}
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && c.in.file.imports[identName(sel.X)] == "strings" && c.isValue(call.Args[0]) {
+			if text, ok := c.s.text(c.in, call.Args[1]); ok {
+				text = regexp.QuoteMeta(text)
+				switch sel.Sel.Name {
+				case "HasPrefix":
+					text = "^" + text
+				case "HasSuffix":
+					text += "$"
+				case "Contains":
+				default:
+					return nil
+				}
+				return c.s.pattern(c.in, &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(text)}, rejects)
+			}
+		}
 	}
 	if pattern := c.match(e); pattern != nil {
 		return c.s.pattern(c.in, pattern, rejects)

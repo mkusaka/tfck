@@ -198,6 +198,15 @@ func TestLimitsMatchProvider(t *testing.T) {
 				if len(tries) == 0 {
 					skipped++
 				}
+				if c.Pattern == "CIDR network" {
+					tries = append(tries, cty.StringVal("10.0.1.0/16"))
+					if c.Max > 0 && c.Max < 32 {
+						tries = append(tries, cty.StringVal(fmt.Sprintf("10.0.0.0/%d", c.Max+1)))
+					}
+					if c.Min > 9 {
+						tries = append(tries, cty.StringVal(fmt.Sprintf("10.0.0.0/%d", c.Min-1)))
+					}
+				}
 				if c.Pattern == "ARN" && len(c.Values) > 0 {
 					pattern := regexp.MustCompile(c.Values[0])
 					for _, text := range []string{"arn:aws:iam::123:role/a", "arn:aws:iam::1234567890123:role/a", "arn:aws:iam:nowhere:123456789012:role/a", "arn:aws:iam:us-east:123456789012:role/a", "arn:aw:iam::123456789012:role/a", "arn:AWS:iam::123456789012:role/a", "arn::iam::123456789012:role/a", "arn:aws:iam::123456789012:"} {
