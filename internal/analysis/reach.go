@@ -330,9 +330,9 @@ func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []str
 	outer := r.tested
 	r.tested = maps.Clone(deciding)
 	maps.Copy(r.tested, outer)
-	when := slices.Clip(r.when)
+	when := r.when
 	for _, arm := range []hclsyntax.Expression{x.TrueResult, x.FalseResult} {
-		r.when = append(when, pathCondition{m: m, owner: r.owners[m], e: x.Condition, want: arm == x.TrueResult})
+		r.when = slices.Concat(when, []pathCondition{{m: m, owner: r.owners[m], e: x.Condition, want: arm == x.TrueResult}})
 		r.walk(m, arm, field, chain)
 	}
 	r.when = when

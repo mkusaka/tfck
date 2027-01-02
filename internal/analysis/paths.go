@@ -148,7 +148,7 @@ func (r *pathReader) holds(m *module, owner *decl, e hcl.Expression) (answer, ok
 			}
 		}
 	}
-	v, err := convert.Convert(r.under(m, owner, e), cty.Bool)
+	v, err := convert.Convert(r.under(m, e), cty.Bool)
 	if err != nil || !v.IsKnown() || v.IsNull() {
 		return false, false
 	}
@@ -187,7 +187,7 @@ func (r *pathReader) expands(m *module, owner *decl, e hcl.Expression) (some, ok
 			}
 		}
 	}
-	v := r.under(m, owner, e)
+	v := r.under(m, e)
 	switch {
 	case !v.IsKnown() || v.IsNull():
 		return false, false
@@ -201,7 +201,7 @@ func (r *pathReader) expands(m *module, owner *decl, e hcl.Expression) (some, ok
 
 // under evaluates an expression under the supposition. Everything else that is
 // not constant is unknown.
-func (r *pathReader) under(m *module, owner *decl, e hcl.Expression) cty.Value {
+func (r *pathReader) under(m *module, e hcl.Expression) cty.Value {
 	if r.steps--; r.steps < 0 {
 		return cty.DynamicVal
 	}
@@ -227,8 +227,8 @@ func (r *pathReader) under(m *module, owner *decl, e hcl.Expression) cty.Value {
 		names[name] = cty.DynamicVal
 		if root == "var" && r.m == m && r.input == name {
 			names[name] = r.supposition.value
-		} else if from, by, source := m.behind(tr); source != nil && (root == "local" || m.untyped(name)) {
-			names[name] = r.under(from, by, source)
+		} else if from, _, source := m.behind(tr); source != nil && (root == "local" || m.untyped(name)) {
+			names[name] = r.under(from, source)
 		}
 	}
 	for root, names := range inner {
