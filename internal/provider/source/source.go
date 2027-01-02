@@ -66,9 +66,10 @@ type goPackage struct {
 	values     map[string][]string // Of string enumerations, by type.
 	vars       map[string]literalValue
 	funcs      map[string]*goFunc
-	methods    map[string]*ast.FuncDecl // By type and name, such as T.Values.
-	former     map[string]bool          // Functions that describe the schema of an old state.
-	mentions   map[string]bool          // Resource types named in the package.
+	methods    map[string]*ast.FuncDecl  // By type and name, such as T.Values.
+	origin     map[*ast.FuncDecl]*goFile // Of methods.
+	former     map[string]bool           // Functions that describe the schema of an old state.
+	mentions   map[string]bool           // Resource types named in the package.
 	candidates []schemaLiteral
 	// adjusts holds the types of files that assign Default or ForceNew.
 	adjusts map[string]map[string]bool
@@ -140,6 +141,9 @@ type reader struct {
 	// registered holds the functions that a provider lists for a type, as in
 	// "x_queue": resourceQueue().
 	registered map[string][]literalValue
+	// injected holds arguments that most types have. A provider can add them to
+	// its schemas at run time, such as region or id.
+	injected map[string]bool
 }
 
 // builtType is how the framework names a type: resp.TypeName =
@@ -253,6 +257,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 			src.collect(f)
 		}
 	}
+	src.injected = injectedArguments(arguments)
 	out := map[string]Facts{}
 	for typ, names := range arguments {
 		if found := src.facts(typ, names); len(found.Replace)+len(found.Defaults)+len(found.Limits)+len(found.Planned) > 0 {
@@ -265,7 +270,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, origin: map[*ast.FuncDecl]*goFile{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
@@ -280,6 +285,9 @@ func (s *reader) declare(f *goFile) {
 					s.registered[typ] = append(s.registered[typ], literalValue{kv.Value, scope{file: f}})
 				}
 			}
+		}
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			s.register(f, lit)
 		}
 		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) == 2 {
 			if x, ok := call.Fun.(*ast.SelectorExpr); ok && x.Sel.Name == "SetNew" {
@@ -302,6 +310,7 @@ func (s *reader) declare(f *goFile) {
 				p.funcs[d.Name.Name] = &goFunc{decl: d, file: f}
 			} else if len(d.Recv.List) == 1 {
 				p.methods[typeName(d.Recv.List[0].Type)+"."+d.Name.Name] = d
+				p.origin[d] = f
 				if typ, values := listedValues(d); typ != "" {
 					p.values[typ] = values
 				}
@@ -369,25 +378,168 @@ func (s *reader) collectFrom(f *goFile, fn *goFunc, d ast.Decl) {
 		if len(elements) == 0 {
 			return true
 		}
-		fields, outputs := map[string]argument{}, 0
-		for _, e := range elements {
-			kv, ok := e.(*ast.KeyValueExpr)
-			if !ok {
-				return true
-			}
-			got := s.field(f, kv.Value, 0, false)
-			if got.fact == outputField {
-				outputs++
-			} else if name := s.name(f, kv.Key); got.fact != noField && name != "" {
-				fields[name] = got
-			}
-		}
-		if len(fields) == 0 || 2*(len(fields)+outputs) < len(elements) {
+		fields := s.schemaFields(f, elements)
+		if fields == nil {
 			return true
 		}
 		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fn, fields})
 		return false
 	})
+}
+
+func injectedArguments(arguments map[string][]string) map[string]bool {
+	count := map[string]int{}
+	for _, names := range arguments {
+		for _, name := range names {
+			count[name]++
+		}
+	}
+	out := map[string]bool{}
+	for name, n := range count {
+		if len(arguments) >= 20 && n*10 > len(arguments)*6 {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// schemaFields reads the elements of a map of arguments, or returns nil if they
+// are something else.
+func (s *reader) schemaFields(f *goFile, elements []ast.Expr) map[string]argument {
+	fields, outputs := map[string]argument{}, 0
+	for _, e := range elements {
+		kv, ok := e.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		got := s.field(f, kv.Value, 0, false)
+		if got.fact == outputField {
+			outputs++
+		} else if name := s.name(f, kv.Key); got.fact != noField && name != "" {
+			fields[name] = got
+		}
+	}
+	if len(fields) == 0 || 2*(len(fields)+outputs) < len(elements) {
+		return nil
+	}
+	return fields
+}
+
+// register reads {Name: "x_queue", Schema: resourceQueue()}, whatever the names
+// of the two are. Only functions that return a resource count later.
+func (s *reader) register(f *goFile, x *ast.CompositeLit) {
+	typ := ""
+	for _, e := range x.Elts {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			if _, named := kv.Key.(*ast.Ident); !named {
+				return
+			}
+			if lit, ok := kv.Value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if text, _ := strconv.Unquote(lit.Value); f.mentions[text] {
+					typ = text
+				}
+			}
+		}
+	}
+	if typ == "" {
+		return
+	}
+	for _, e := range x.Elts {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			switch kv.Value.(type) {
+			case *ast.CallExpr, *ast.Ident, *ast.SelectorExpr:
+				s.registered[typ] = append(s.registered[typ], literalValue{kv.Value, scope{file: f}})
+			}
+		}
+	}
+}
+
+func keyName(e ast.Expr) string {
+	if x, ok := e.(*ast.Ident); ok {
+		return x.Name
+	}
+	return ""
+}
+
+// assembled joins the maps that a registered function merges into its schema:
+// resource(parent) with Schema: merge(base, parent). Each part has to be a
+// variable or an argument of the registration.
+func (s *reader) assembled(typ string) (out []schemaLiteral) {
+	for _, v := range s.registered[typ] {
+		call, ok := v.expr.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		f := s.callee(v.in.file, call)
+		for range 3 { // func projectMember() *schema.Resource { return member(parent) }
+			if f == nil || f.decl.Body == nil || len(f.decl.Body.List) != 1 || len(call.Args) != 0 {
+				break
+			}
+			ret, ok := f.decl.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				break
+			}
+			next, ok := ret.Results[0].(*ast.CallExpr)
+			if !ok {
+				break
+			}
+			call, v.in = next, scope{file: f.file}
+			f = s.callee(f.file, call)
+		}
+		if f == nil || f.decl.Body == nil {
+			continue
+		}
+		passed := map[string]literalValue{}
+		i := 0
+		for _, field := range f.decl.Type.Params.List {
+			for _, name := range field.Names {
+				if i < len(call.Args) {
+					passed[name.Name] = literalValue{call.Args[i], v.in}
+				}
+				i++
+			}
+		}
+		var merge *ast.CallExpr
+		ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+			if kv, ok := n.(*ast.KeyValueExpr); ok && keyName(kv.Key) == "Schema" && merge == nil {
+				merge, _ = kv.Value.(*ast.CallExpr)
+			}
+			return merge == nil
+		})
+		if merge == nil || len(merge.Args) < 2 {
+			continue
+		}
+		fields := map[string]argument{}
+		for _, part := range merge.Args {
+			value := literalValue{part, scope{file: f.file}}
+			if arg, ok := passed[keyName(part)]; ok {
+				value = arg
+			}
+			for range 3 {
+				if next, ok := s.variable(value.in, value.expr); ok {
+					value = next
+				}
+			}
+			lit, ok := value.expr.(*ast.CompositeLit)
+			if !ok {
+				fields = nil
+				break
+			}
+			if len(lit.Elts) == 0 {
+				continue
+			}
+			found := s.schemaFields(value.in.file, lit.Elts)
+			if found == nil {
+				fields = nil
+				break
+			}
+			maps.Copy(fields, found)
+		}
+		if len(fields) > 0 {
+			out = append(out, schemaLiteral{v.in.file, f, fields})
+		}
+	}
+	return out
 }
 
 // implementations returns all functions that the ones registered for a type
@@ -651,6 +803,8 @@ func (s *reader) literalField(f *goFile, x *ast.CompositeLit, depth int, inner b
 		if key.Name == "CustomType" {
 			if values := s.enumType(scope{file: f}, kv.Value); values != nil {
 				limits = append(limits, Limit{Kind: "enum", Values: values})
+			} else if limit, ok := s.formatType(scope{file: f}, kv.Value); ok {
+				limits = append(limits, limit)
 			} else {
 				converted = true
 			}
@@ -790,7 +944,7 @@ func (s *reader) facts(typ string, names []string) Facts {
 			continue
 		}
 		for _, c := range p.candidates {
-			if registered != nil && c.fn != nil && !registered[c.fn] {
+			if registered != nil && (c.fn != nil && !registered[c.fn] || c.fn == nil && !slices.ContainsFunc(slices.Collect(maps.Keys(registered)), func(f *goFunc) bool { return f.file.dir == dir })) {
 				continue
 			}
 			shared := 0
@@ -799,7 +953,13 @@ func (s *reader) facts(typ string, names []string) Facts {
 					shared++
 				}
 			}
-			overlap := float64(shared) / float64(len(arguments)+len(c.fields)-shared)
+			expected := len(arguments)
+			for name := range arguments {
+				if _, ok := c.fields[name]; !ok && s.injected[name] {
+					expected--
+				}
+			}
+			overlap := float64(shared) / float64(max(expected+len(c.fields)-shared, 1))
 			base := path.Base(c.file.name)
 			// The schema of a data source is often derived from a resource, and
 			// then only its own file says so.
@@ -810,7 +970,7 @@ func (s *reader) facts(typ string, names []string) Facts {
 			if overlap < 0.5 || unnamed && (overlap < 0.9 || !strings.Contains(base, short)) || !named && overlap < 0.75 || strings.Contains(c.file.name, "migrat") || strings.Contains(base, "data_source") != data {
 				continue
 			}
-			score := overlap
+			score := float64(shared) / float64(len(arguments)+len(c.fields)-shared)
 			if c.file.mentions[typ] {
 				score += 0.3
 			}
@@ -819,6 +979,19 @@ func (s *reader) facts(typ string, names []string) Facts {
 			}
 			all = append(all, ranked{c, score})
 			best = max(best, score)
+		}
+	}
+	for _, c := range s.assembled(typ) {
+		complete := true
+		for name := range c.fields {
+			complete = complete && arguments[name]
+		}
+		for name := range arguments {
+			_, ok := c.fields[name]
+			complete = complete && (ok || s.injected[name] || name == "id" || name == "timeouts")
+		}
+		if complete { // It is no guess then.
+			all, best = []ranked{{c, 2}}, 2
 		}
 	}
 	out := Facts{Defaults: map[string]string{}}
