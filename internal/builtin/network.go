@@ -109,7 +109,8 @@ func address(p netip.Prefix, offset *big.Int) netip.Addr {
 	return ip
 }
 
-// Terraform treats zero-padded IPv4 octets and prefix lengths as decimal.
+// Terraform treats zero-padded IPv4 octets and prefix lengths as decimal, and
+// accepts more than four digits in a group of IPv6 if the first are zeros.
 // Keep the common path allocation-free and leave syntax and bounds to netip.
 func parsePrefix(raw string) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(raw)
@@ -127,14 +128,21 @@ func parsePrefix(raw string) (netip.Prefix, error) {
 			return p, err
 		}
 		for i := range parts {
-			parts[i] = decimalComponent(parts[i])
+			parts[i] = withoutZeros(parts[i])
 		}
 		address = address[:start] + strings.Join(parts, ".")
 	}
-	return netip.ParsePrefix(address + "/" + decimalComponent(bits))
+	groups := strings.Split(address, ":") // Of IPv6, where the last can be an IPv4 address.
+	for i, group := range groups {
+		if !strings.Contains(group, ".") {
+			groups[i] = withoutZeros(group)
+		}
+	}
+	address = strings.Join(groups, ":")
+	return netip.ParsePrefix(address + "/" + withoutZeros(bits))
 }
 
-func decimalComponent(s string) string {
+func withoutZeros(s string) string {
 	for len(s) > 1 && s[0] == '0' {
 		s = s[1:]
 	}
