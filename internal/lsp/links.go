@@ -56,13 +56,27 @@ func literal(e hcl.Expression) (string, bool) {
 	return v.AsString(), true
 }
 
+// unwrapped returns the string itself of "${"text"}" and ("text").
+func unwrapped(e hcl.Expression) hcl.Expression {
+	for {
+		switch x := e.(type) {
+		case *hclsyntax.TemplateWrapExpr:
+			e = x.Wrapped
+		case *hclsyntax.ParenthesesExpr:
+			e = x.Expression
+		default:
+			return e
+		}
+	}
+}
+
 func (idx *index) call(name string, attrs hcl.Attributes) {
 	call := moduleCall{name: name}
 	for _, a := range attrs {
 		switch a.Name {
 		case "source":
 			if text, ok := literal(a.Expr); ok {
-				if start, end, ok := idx.raw(text, a.Expr.Range()); ok {
+				if start, end, ok := idx.raw(text, unwrapped(a.Expr).Range()); ok {
 					call.source, call.at = text, extentRange{start, end}
 				}
 			}

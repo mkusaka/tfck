@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mkusaka/tfck/internal/selector"
 )
 
 func TestMoveWithoutReferences(t *testing.T) {
@@ -74,5 +76,25 @@ func TestDeleteTakesOverrides(t *testing.T) {
 	got, err := w.Delete(Query{File: filepath.Join(root, "main.tf"), Line: 1, Column: 1 << 50})
 	if err != nil || len(got.Edits) != 2 {
 		t.Errorf("got %v, %v, want edits of both files", got.Edits, err)
+	}
+}
+
+func TestDeleteFromOverride(t *testing.T) {
+	root, _ := workspaceFixture(t, map[string]string{"main.tf": "output \"o\" {}\n", "z_override.tf": "output \"o\" {\n  value = 1\n}\n"})
+	w := OpenWorkspace(t.Context(), root, []string{root}, []string{root}, func(path string) bool { return filepath.Base(path) == "z_override.tf" })
+	got, err := w.Delete(Query{Selector: must(selector.Parse("output#o"))})
+	if err != nil || len(got.Edits) != 2 {
+		t.Errorf("got %v, %v, want edits of both files", got.Edits, err)
+	}
+}
+
+func TestWrappedSource(t *testing.T) {
+	for _, source := range []string{"\"./child\"", "\"${\"./child\"}\"", "(\"./child\")"} {
+		root, _ := workspaceFixture(t, map[string]string{"main.tf": "module \"m\" {\n  source = " + source + "\n}\n", "child/main.tf": "output \"o\" {\n  value = 1\n}\n"})
+		w := OpenWorkspace(t.Context(), root, []string{root, filepath.Join(root, "child")}, []string{root}, func(string) bool { return true })
+		got, err := w.Move(filepath.Join(root, "child"), filepath.Join(root, "next"))
+		if err != nil || len(got.Edits) != 1 || got.Edits[0].New != "./next" {
+			t.Errorf("%s: %+v, %v", source, got.Edits, err)
+		}
 	}
 }
