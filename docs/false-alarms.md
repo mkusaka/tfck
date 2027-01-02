@@ -23,11 +23,17 @@ Most came from a second form of the same code that one check did not know. So fi
 | `public_key = file("~/.ssh/id_rsa.pub")` | Error: error in function call | `~` was looked up as a directory in the module. Terraform expands it to the home directory, which tfck does not read | The examples in the documentation of providers | `TestFiles` |
 | `account_kind = "BlobStorage"` in `azurerm_storage_account` 5.16.0 | Error: not a permitted value | Until its next major version the provider replaces this argument by one that permits more, after the schema that was read | The examples in the documentation of providers | `TestReplacedArguments` |
 | `api_provider = "AWS_API_GATEWAY"` in `snowflake_api_integration_amazon_api_gateway` | Error: not a permitted value | The schema of this resource is assembled in a way that is not read, and a similar one in a variable of another resource was taken instead. Variables count now only if the registered function leads to them | `scripts/oracle.sh` on more providers | `TestRegisteredVariables` |
+| `output "all" { value = azapi_resource.a }` with Azure/azapi 2.14.0 | Error: the output needs `sensitive = true` | Write-only arguments are hidden in reports, and were taken for sensitive ones in references as well. They are null there | Azure's own modules | `TestMarkSensitive` |
+| An assertion on an argument in `ignore_changes`, after an earlier run of the same test file applied another value | Error: the assertion fails | The value of the state was not considered | Azure's own modules | `TestLanguageTestFiles` |
+| `file("tests/data.txt")` in an assertion of a run with `module { source = "./ex" }` | Error: error in function call | The path was resolved in the other module | Azure's own modules | `TestLanguageTestFiles` |
+| `on_failure = halt` in the `action_trigger` of a resource with unknown instances | Error: `halt` is no reference | One of two checks did not know that the word is a keyword | Azure's own modules | `TestNewerLanguage` |
+| `terraform_data.b[0]` with `count = 0`, inside a resource whose `for_each` is unknown | Error: invalid index | The instance may only exist together with the element | Azure's own modules | `TestInstancesIfCreated` |
 
 ## How to look for more
 
 - `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A weekly workflow runs it for longer from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
 - Compare the findings before and after a change on many public modules. A change to `coalesce` once passed all tests and added about a thousand false errors there; it was corrected before it was merged.
+- Look at each error in modules that their publisher tests, such as `Azure/terraform-azurerm-avm-*`. The last five rows above came from there.
 - Run the examples in the documentation of providers, and ask `terraform validate` about each that gets an error. About 10,000 examples for AWS, Azure and Google showed the last two rows above.
 - `scripts/oracle.sh` also compares each list of permitted values with the one in the provider's message, since a list that is too short rejects valid values.
 - Check a doubtful finding with `terraform validate`, or `terraform plan` on a copy that needs no credentials. Do not trust a claim about Terraform without running it.

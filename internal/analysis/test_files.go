@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -33,6 +34,7 @@ type testRun struct {
 	extra    bindings        // supplied variables, as var.NAME
 	replaced bool            // outputs of a child module are overridden
 	root     string          // directory of an alternative module
+	after    bool            // an earlier run may have left a state
 }
 
 func testFileName(name string) bool {
@@ -120,6 +122,7 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 		}
 	}
 	var out []assumption
+	applied := false
 	// Runs execute in order, so a run can only read earlier ones. Parallel
 	// runs are ordered by their references instead.
 	if !slices.ContainsFunc(content.Blocks, func(b *hcl.Block) bool {
@@ -132,12 +135,15 @@ func (m *module) testRuns(name string, src []byte, body hcl.Body, automatic map[
 		if b.Type != "run" || first[b.Labels[0]] != b.DefRange {
 			continue
 		}
-		run := &testRun{name: b.Labels[0], file: name, block: b, names: maps.Clone(names), replaced: replaced, content: m.languageBody(b.Body, testRunBody), extra: bindings{}}
+		run := &testRun{name: b.Labels[0], file: name, block: b, names: maps.Clone(names), replaced: replaced, after: applied, content: m.languageBody(b.Body, testRunBody), extra: bindings{}}
 		delete(run.names, run.name)
 		if a := run.content.Attributes["command"]; a != nil {
 			if word := hcl.ExprAsKeyword(a.Expr); word != "plan" && word != "apply" {
 				m.addDetails(provider.Details{Expected: "plan or apply"}, "TFCK_TEST", "error", "Invalid run command", a.Expr.Range())
 			}
+		}
+		if a := run.content.Attributes["command"]; a == nil || hcl.ExprAsKeyword(a.Expr) != "plan" {
+			applied = true
 		}
 		names[run.name] = len(m.blocksOf(b.Body, "module")) == 0
 		values := maps.Clone(base)
@@ -237,6 +243,14 @@ func closestName(name string, candidates []string) string {
 // checkTestRun runs in the case of the module under test, after the module.
 func (m *module) checkTestRun(run *testRun) {
 	m.possible, m.address = 0, ""
+	if run.root != "" {
+		// Relative files of an assertion are not relative to this module.
+		base := *m.base
+		base.Functions = builtin.ModuleScope("", "", nil)
+		m.base = &base
+	}
+	// What ignore_changes names keeps the value of the earlier state.
+	fromState := run.after && m.ignoresChanges()
 	for _, key := range sorted(m.items) {
 		name, ok := strings.CutPrefix(key, "var.")
 		if !ok || m.items[key].block == nil {
@@ -283,7 +297,7 @@ func (m *module) checkTestRun(run *testRun) {
 		}
 		before := m.report.Errors
 		m.eval(cond.Expr, scope)
-		if expected != nil || run.replaced || m.report.Errors != before {
+		if expected != nil || run.replaced || fromState || m.report.Errors != before {
 			continue
 		}
 		if native, ok := cond.Expr.(hclsyntax.Expression); ok {
@@ -294,6 +308,21 @@ func (m *module) checkTestRun(run *testRun) {
 			}
 		}
 	}
+}
+
+// ignoresChanges reports whether some resource in the tree does.
+func (m *module) ignoresChanges() bool {
+	for _, d := range m.items {
+		if d.block == nil || d.block.Type != "resource" {
+			continue
+		}
+		for _, life := range m.blocksOf(d.block.Body, "lifecycle") {
+			if m.attributesOf(life.Body)["ignore_changes"] != nil {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(m.children, (*module).ignoresChanges)
 }
 
 func conjuncts(e hclsyntax.Expression, out []hclsyntax.Expression) []hclsyntax.Expression {

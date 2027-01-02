@@ -138,7 +138,7 @@ func (m *module) checkNestedReferences(body hcl.Body, scope bindings) {
 
 // The values of these arguments are bare words, not references.
 var keywordArguments = map[string][]string{
-	"action_trigger": {"events"},
+	"action_trigger": {"events", "on_failure"},
 	"provisioner":    {"when", "on_failure"},
 }
 

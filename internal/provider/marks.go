@@ -8,12 +8,31 @@ import (
 // MarkSensitive applies schema annotations without losing existing value
 // marks. A whole unknown container is marked if a child could be sensitive.
 func (r *Registry) MarkSensitive(resource, attribute string, v cty.Value) cty.Value {
+	return r.mark(resource, attribute, v, false)
+}
+
+// MarkResult does the same for what references read. A write-only argument is
+// null there, and Terraform marks it only if the schema says sensitive too.
+func (r *Registry) MarkResult(resource, attribute string, v cty.Value) cty.Value {
+	if b := r.schema(resource); b != nil && b.fields[attribute].writeOnly {
+		v = cty.NullVal(b.fields[attribute].ty)
+	}
+	return r.mark(resource, attribute, v, true)
+}
+
+func (r *Registry) mark(resource, attribute string, v cty.Value, result bool) cty.Value {
 	b := r.schema(resource)
 	if b == nil || !b.sensitive || v == cty.NilVal {
 		return v
 	}
+	secret := func(f field, v cty.Value) bool {
+		return f.sensitive && (!result || f.marked || !v.IsNull())
+	}
+	container := func(f field) bool {
+		return f.nested != nil && (f.nested.marked || !result && f.nested.sensitive)
+	}
 	f := b.fields[attribute]
-	if f.sensitive {
+	if secret(f, v) {
 		return v.Mark("sensitive")
 	}
 	if f.nested == nil || !f.nested.sensitive {
@@ -41,10 +60,10 @@ func (r *Registry) MarkSensitive(resource, attribute string, v cty.Value) cty.Va
 				}
 			}
 		}
-		if current.sensitive {
+		if secret(current, x) {
 			return x.Mark("sensitive"), nil
 		}
-		if !x.IsKnown() && current.nested != nil && current.nested.sensitive {
+		if !x.IsKnown() && container(current) {
 			// The schema names sensitive children, but an optional block may be absent.
 			return marks.Maybe(x, "sensitive"), nil
 		}

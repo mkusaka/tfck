@@ -807,7 +807,7 @@ func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config 
 			} else {
 				vals[k] = cty.UnknownVal(typ)
 			}
-			vals[k] = m.Provider.MarkSensitive(resource, k, vals[k])
+			vals[k] = m.Provider.MarkResult(resource, k, vals[k])
 		}
 		if input, ok := attrs["input"]; ok && input != nil && b.Type == "resource" && b.Labels[0] == "terraform_data" {
 			raw, inputMarks := vals["input"].UnmarkDeep() // The one provider that Terraform contains.

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 
 	"github.com/mkusaka/tfck"
@@ -20,14 +22,24 @@ func main() {
 }
 
 // tuneMemory suits a process that lives for a moment: memory is cheaper than
-// collection.
+// collection. With more in use, it collects as usual. A memory limit would not
+// do that: a process that needs more than the limit collects all the time.
 func tuneMemory() {
-	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(400)
-		if os.Getenv("GOMEMLIMIT") == "" {
-			debug.SetMemoryLimit(512 << 20) // Collect as usual above this size.
-		}
+	if os.Getenv("GOGC") != "" {
+		return
 	}
+	debug.SetGCPercent(400)
+	type cycle struct{ _ [16]byte }
+	var collected func(*cycle)
+	collected = func(*cycle) { // Runs after each collection.
+		live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		if metrics.Read(live); live[0].Value.Kind() == metrics.KindUint64 && live[0].Value.Uint64() > 100<<20 {
+			debug.SetGCPercent(100)
+			return
+		}
+		runtime.SetFinalizer(new(cycle), collected)
+	}
+	runtime.SetFinalizer(new(cycle), collected)
 }
 
 const usage = `Agents: tfck skill explains how to work with tfck. tfck docs CODE explains a finding,

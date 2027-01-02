@@ -83,7 +83,8 @@ func (item BlockInstance) labelKey() (string, bool) {
 
 type block struct {
 	fields    map[string]field
-	sensitive bool
+	sensitive bool // Reports hide some value in it, which can be write-only.
+	marked    bool // References to some value in it are sensitive.
 	// deprecated applies to the resource type itself.
 	deprecated   bool
 	required     []string
@@ -96,17 +97,17 @@ type block struct {
 }
 
 type field struct {
-	ty                                                                      cty.Type
-	required, computed, readOnly, deprecated, isBlock, sensitive, writeOnly bool
-	mode                                                                    string
-	nested                                                                  *block
-	min, max                                                                uint64
-	allowZero                                                               bool // A source validator applies the minimum only to nonempty blocks.
-	documented                                                              *Constraint
-	limits                                                                  []Constraint // From the source of the provider.
-	elements                                                                []Constraint // The same for the elements of a collection.
-	dynamic                                                                 bool         // Some part has no fixed type.
-	fills                                                                   bool         // The provider can compute some part of a configured value.
+	ty                                                                              cty.Type
+	required, computed, readOnly, deprecated, isBlock, sensitive, marked, writeOnly bool
+	mode                                                                            string
+	nested                                                                          *block
+	min, max                                                                        uint64
+	allowZero                                                                       bool // A source validator applies the minimum only to nonempty blocks.
+	documented                                                                      *Constraint
+	limits                                                                          []Constraint // From the source of the provider.
+	elements                                                                        []Constraint // The same for the elements of a collection.
+	dynamic                                                                         bool         // Some part has no fixed type.
+	fills                                                                           bool         // The provider can compute some part of a configured value.
 }
 
 var invalidSchema = errors.New("invalid or ambiguous provider schema")
@@ -300,7 +301,7 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 		if a == nil || name == "" {
 			return nil, invalidSchema
 		}
-		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly, writeOnly: a.WriteOnly}
+		f := field{ty: a.AttributeType, required: a.Required, computed: a.Computed, readOnly: a.Computed && !a.Optional, deprecated: a.Deprecated, sensitive: a.Sensitive || a.WriteOnly, marked: a.Sensitive, writeOnly: a.WriteOnly}
 		if n := a.AttributeNestedType; n != nil {
 			if f.ty != cty.NilType {
 				return nil, invalidSchema
@@ -337,6 +338,9 @@ func compile(s *tfjson.SchemaBlock) (*block, error) {
 	for name, f := range b.fields {
 		if f.sensitive || f.nested != nil && f.nested.sensitive {
 			b.sensitive = true
+		}
+		if f.marked || f.nested != nil && f.nested.marked {
+			b.marked = true
 		}
 		if f.required || f.min > 0 {
 			b.required = append(b.required, name)

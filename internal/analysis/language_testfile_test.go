@@ -15,6 +15,16 @@ func TestLanguageTestFiles(t *testing.T) {
 			"a.tftest.hcl TFCK_TEST 12 This assertion fails for the variables of the run",
 			"a.tftest.hcl TFCK_TEST 8 This assertion fails for the variables of the run",
 		}},
+		{"state of an earlier run", map[string]string{
+			"main.tf":      "variable \"v\" {\n  type    = string\n  default = \"one\"\n}\nresource \"terraform_data\" \"a\" {\n  input = var.v\n  lifecycle { ignore_changes = [input] }\n}\n",
+			"a.tftest.hcl": "run \"first\" {\n  command = plan\n  variables { v = \"two\" }\n  assert {\n    condition     = terraform_data.a.input == \"one\"\n    error_message = \"m\"\n  }\n}\nrun \"seed\" {}\nrun \"later\" {\n  command = plan\n  variables { v = \"two\" }\n  assert {\n    condition     = terraform_data.a.input == \"one\"\n    error_message = \"m\"\n  }\n}\n",
+		}, []string{"a.tftest.hcl TFCK_TEST 5 This assertion fails for the variables of the run"}},
+		{"file for another module", map[string]string{
+			"main.tf":            "",
+			"ex/main.tf":         "output \"a\" { value = \"x\" }\n",
+			"tests/data.txt":     "x",
+			"tests/a.tftest.hcl": "run \"a\" {\n  command = plan\n  module { source = \"./ex\" }\n  assert {\n    condition     = output.a == file(\"tests/data.txt\")\n    error_message = \"m\"\n  }\n}\n",
+		}, nil},
 		{"parallel runs", map[string]string{
 			"main.tf":       "variable \"name\" {\n  type    = string\n  default = \"x\"\n}\nvariable \"req\" { type = string }\nresource \"terraform_data\" \"a\" { input = var.name }\ndata \"terraform_remote_state\" \"s\" { backend = \"local\" }\nmodule \"m\" { source = \"./child\" }\nlocals { l = 1 }\noutput \"name\" { value = terraform_data.a.input }\ncheck \"c\" {\n  assert {\n    condition     = var.name != \"\"\n    error_message = \"m\"\n  }\n}\n",
 			"a.tftest.hcl":  "variables {\n  req = \"r\"\n}\ntest {\n  parallel = true\n}\nrun \"a\" {\n  command = plan\n  variables {\n    name = run.b.name\n  }\n}\nrun \"b\" {\n  command = plan\n  variables {\n    name = run.nope.name\n  }\n}\n",
