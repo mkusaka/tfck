@@ -42,6 +42,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.
+- Say in the JSON report why a repair was refused (`fix_skipped`).
 - Warn about the ID of another kind of resource, such as `subnet_id = aws_vpc.main.id`.
 - Ask all roots that call a module again after a repair is dropped for one of them, and drop repairs that let more inputs lead to an error.
 - Follow values that are only known after apply through functions and comprehensions to `count` and `for_each`.

@@ -82,7 +82,7 @@ mkdir -p .claude/skills/tfck && tfck skill > .claude/skills/tfck/SKILL.md  # the
 ```
 
 - `tfck docs TFCK_VALUE` explains a finding, and `tfck docs search` finds the rest offline.
-- `tfck --format json` adds `fix` to a finding that tfck can repair, with exact ranges and replacements that a second analysis has verified.
+- `tfck --format json` adds `fix` to a finding that tfck can repair, with exact ranges and replacements that a second analysis has verified, or `fix_skipped` with the reason why a repair was refused.
 - Places, patterns and actions print the same JSON as ast-grep, and every action has `--dry-run`.
 - Errors about a wrong option or command name the likely one.
 

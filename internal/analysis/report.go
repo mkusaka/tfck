@@ -67,6 +67,7 @@ type Diagnostic struct {
 	Related         []Location `json:"related,omitempty"`
 	ID              string     `json:"id"`
 	Repair          *Repair    `json:"fix,omitempty"`
+	NoRepair        string     `json:"fix_skipped,omitempty"` // Why there is none, if one was considered.
 	provider.Details
 	Cases              []Case `json:"cases,omitempty"`
 	MoreCases          int    `json:"more_cases,omitempty"`
