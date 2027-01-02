@@ -44,9 +44,17 @@ func (m *module) evalDiags(expr hcl.Expression, ctx *hcl.EvalContext, result cty
 				details = typeDetails(expr, d)
 			}
 		}
+		if m.possible > 0 && (details.Expected == noElement || details.Expected == noKey) {
+			continue // Perhaps this instance exists only together with the element.
+		}
 		m.hclDiagnostic(d, msg, details)
 	}
 }
+
+const (
+	noElement = "an element, but there is none"
+	noKey     = "a key, but there is none"
+)
 
 // A for expression over an unknown collection is represented by a map, but its
 // real result is an object, where a default can have any type.
@@ -461,14 +469,14 @@ func availableKeys(v, key cty.Value) provider.Details {
 			}
 		})
 		if n == 0 {
-			names.Expected = "a key, but there is none"
+			names.Expected = noKey
 		}
 		return provider.Details{Expected: names.Expected, Actual: provider.Display(key)}
 	}
 	expected := "index from 0 to " + strconv.Itoa(n-1)
 	switch n {
 	case 0:
-		expected = "an element, but there is none"
+		expected = noElement
 	case 1:
 		expected = "index 0"
 	}

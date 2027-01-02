@@ -21,6 +21,8 @@ func TestInstancesIfCreated(t *testing.T) {
 		{"for_each over entries", item("for_each = var.on ? { a = { port = 1 }, b = { name = \"b\" } } : {}\ninput = each.value.port"), "Missing map element"},
 		{"for_each over names", item("for_each = var.on ? toset([\"a\", \"b\"]) : toset([])\ninput = { a = 1 }[each.key]"), "Invalid index"},
 		{"for_each whose entries fit", item("for_each = var.on ? { a = { port = 1 } } : {}\ninput = each.value.port"), ""},
+		{"only with an element elsewhere", item("for_each = var.names\ninput = terraform_data.b[0].id") + "variable \"names\" { type = set(string) }\nresource \"terraform_data\" \"b\" { count = 0 }\n", ""},
+		{"wrong index whenever it exists", item("for_each = var.names\ninput = [1, 2][5]") + "variable \"names\" { type = set(string) }\n", "Invalid index"},
 		{"more than are analyzed", item("count = var.on ? 100 : 0\ninput = local.rules[count.index].port"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

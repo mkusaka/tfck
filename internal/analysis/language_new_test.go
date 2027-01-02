@@ -12,6 +12,7 @@ func TestNewerLanguage(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, source, code string }{
 		{"on_failure", action + "taint\n    }\n  }\n}\naction \"x_y\" \"z\" {}", ""},
+		{"on_failure with unknown instances", "variable \"names\" { type = set(string) }\nresource \"terraform_data\" \"b\" {\n  for_each = var.names\n  lifecycle {\n    action_trigger {\n      events = [before_create]\n      actions = [action.x_y.z]\n      on_failure = halt\n    }\n  }\n}\naction \"x_y\" \"z\" {}", ""},
 		{"on_failure typo", action + "retry\n    }\n  }\n}\naction \"x_y\" \"z\" {}", "TFCK_META"},
 		{"store", secret + store + "input = var.s\n    version = 1\n  }\n}\noutput \"o\" { value = terraform_data.a.store.output }", ""},
 		{"store typo", store + "versoin = 1\n  }\n}", "TFCK-V001"},
