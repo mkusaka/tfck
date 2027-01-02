@@ -119,10 +119,10 @@ func Analyze(ctx context.Context, opt Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	if canonical, err := filepath.EvalSymlinks(root); err == nil {
+	opt = opt.withShared()
+	if canonical, err := opt.Disk.evalSymlinks(root); err == nil { // Once for all cases.
 		root = canonical
 	}
-	opt = opt.withShared()
 	s := &session{Options: opt, rootDir: root, ctx: ctx, sources: map[string][]byte{}, seen: map[string]bool{}, report: Report{Version: "1.0", Diagnostics: []Diagnostic{}}, budget: 50000}
 	if opt.assume != nil {
 		maps.Copy(s.sources, opt.assume.sources)
