@@ -116,15 +116,31 @@ func (s *reader) text(sc scope, e ast.Expr) (string, bool) {
 			return s.text(v.in, v.expr)
 		}
 		if !sc.file.locals[x.Name] {
-			text, ok := s.packages[sc.file.dir].consts[x.Name]
-			return text, ok
+			if text, ok := s.packages[sc.file.dir].consts[x.Name]; ok {
+				return text, true
+			}
+			if v, ok := s.packages[sc.file.dir].computed[x.Name]; ok {
+				return s.text(v.in, v.expr)
+			}
 		}
 	case *ast.SelectorExpr:
 		if alias, ok := x.X.(*ast.Ident); ok && !sc.file.locals[alias.Name] {
 			if p := s.imported(sc.file, alias.Name); p != nil {
-				text, ok := p.consts[x.Sel.Name]
-				return text, ok
+				if text, ok := p.consts[x.Sel.Name]; ok {
+					return text, true
+				}
+				if v, ok := p.computed[x.Sel.Name]; ok {
+					return s.text(v.in, v.expr)
+				}
 			}
+		}
+	case *ast.ParenExpr:
+		return s.text(sc, x.X)
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			a, ok := s.text(sc, x.X)
+			b, ok2 := s.text(sc, x.Y)
+			return a + b, ok && ok2
 		}
 	case *ast.CallExpr:
 		if name, ok := x.Fun.(*ast.Ident); ok && name.Name == "string" && len(x.Args) == 1 {
