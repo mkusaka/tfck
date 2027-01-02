@@ -109,6 +109,10 @@
             "type": "string",
             "description": "Provider diagnostic text when safe to report. Omitted in analyses using TF_VAR_ inputs."
           },
+          "fix_skipped": {
+            "description": "Why --fix does not repair this, if a repair was considered and refused.",
+            "type": "string"
+          },
           "fix": {
             "description": "The repair that --fix would make, verified by a second analysis. Apply its edits together.",
             "type": "object",

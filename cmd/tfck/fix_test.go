@@ -495,6 +495,11 @@ output "name" { value = upper(module.app.name) }
 	if out, errout := plan(); strings.Contains(out, "replacement") || !strings.Contains(errout, "causes an error in") {
 		t.Errorf("a repair that breaks a caller: %s, %s", out, errout)
 	}
+	var report bytes.Buffer
+	run([]string{"app", "--format", "json", "--offline"}, &report, new(bytes.Buffer))
+	if out := report.String(); !strings.Contains(out, `"fix_skipped":"it causes an error in live, which calls this module"`) || strings.Contains(out, `"fix":`) {
+		t.Errorf("the reason is missing: %s", out)
+	}
 	if err := os.WriteFile(filepath.Join(root, "live/main.tf"), []byte(`module "app" { source = "../app" }
 variable "numeric" {
   type     = bool
