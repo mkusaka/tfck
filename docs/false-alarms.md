@@ -37,7 +37,7 @@ Most came from a second form of the same code that one check did not know. So fi
 
 ## How to look for more
 
-- `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A weekly workflow runs it for longer from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
+- `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A workflow runs it for longer on each push to main, from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
 - Compare the findings before and after a change on many public modules. A change to `coalesce` once passed all tests and added about a thousand false errors there; it was corrected before it was merged.
 - Look at each error in modules that their publisher tests, and that `terraform validate` accepts. About 350 repositories for Azure, AWS and Google showed the last eleven rows above. Most of the other errors were mistakes that appear only in a plan.
 - Run the examples in the documentation of providers, and ask `terraform validate` about each that gets an error. About 10,000 examples for AWS, Azure and Google showed the last two rows above.
