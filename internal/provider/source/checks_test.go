@@ -63,6 +63,10 @@ func TestWrittenOutValidators(t *testing.T) {
 		{"constant number", `return validation.StringLenBetween(shortest, shortest*2)(v, k)`, []Limit{length(4, 8)}},
 		{"network of the SDK", `return validation.IsCIDRNetwork(16, 28)(v, k)`, []Limit{{Kind: "format", Pattern: "CIDR network", Min: 16, Max: 28}}},
 		{"helper with a local variable", `return named("x")(v, k)`, []Limit{pattern("^nx$"), length(1, 3)}},
+		{"alternatives", `return validation.Any(validation.StringIsEmpty, validation.StringMatch(name, ""), validation.StringInSlice([]string{"a.b"}, false))(v, k)`, []Limit{pattern("(?:^$)|(?:^n)|^a\\.b$")}},
+		{"alternative values", `return validation.Any(validation.StringInSlice([]string{"a"}, false), validation.StringInSlice([]string{"b"}, false))(v, k)`, []Limit{{Kind: "enum", Values: []string{"a", "b"}}}},
+		{"alternative that is not read", `return validation.Any(validation.StringMatch(name, ""), other(v))(v, k)`, nil},
+		{"after errors of another", `ws, errors = other(v, k); if len(errors) > 0 { return }; value, _ := v.(string); if !strings.Contains(value, ".") { ` + fail + ` }`, []Limit{pattern("\\.")}},
 		{"with other arguments", `return validation.StringLenBetween(1, 3)(k, k)`, nil},
 	} {
 		for _, form := range []string{"check", "made()"} {
