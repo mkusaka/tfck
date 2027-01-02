@@ -22,6 +22,7 @@ Most came from a second form of the same code that one check did not know. So fi
 | `is_read_only` and `restricted_roles` together in `datadog_dashboard` 4.35.0 | Error: the two arguments exclude each other | The provider keeps the code of the resource that it replaced, and the limits were read from there. Only code that the registered function leads to counts now | `scripts/oracle.sh` on more providers | `TestRegisteredImplementation` |
 | `public_key = file("~/.ssh/id_rsa.pub")` | Error: error in function call | `~` was looked up as a directory in the module. Terraform expands it to the home directory, which tfck does not read | The examples in the documentation of providers | `TestFiles` |
 | `account_kind = "BlobStorage"` in `azurerm_storage_account` 5.16.0 | Error: not a permitted value | Until its next major version the provider replaces this argument by one that permits more, after the schema that was read | The examples in the documentation of providers | `TestReplacedArguments` |
+| `api_provider = "AWS_API_GATEWAY"` in `snowflake_api_integration_amazon_api_gateway` | Error: not a permitted value | The schema of this resource is assembled in a way that is not read, and a similar one in a variable of another resource was taken instead. Variables count now only if the registered function leads to them | `scripts/oracle.sh` on more providers | `TestRegisteredVariables` |
 
 ## How to look for more
 

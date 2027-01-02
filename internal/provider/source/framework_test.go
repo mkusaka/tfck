@@ -364,6 +364,25 @@ func TestRegisteredImplementation(t *testing.T) {
 	}
 }
 
+// A variable with a similar schema belongs to another resource.
+func TestRegisteredVariables(t *testing.T) {
+	variable := func(name, size string) string {
+		return "var " + name + " = map[string]*schema.Schema{\"name\": {Type: schema.TypeString, Optional: true}, \"kind\": {Type: schema.TypeString, Optional: true}, \"size\": {Type: schema.TypeInt, Optional: true, ForceNew: " + size + "}}\n"
+	}
+	for name, want := range map[string][]string{"queue": {"size"}, "wrapped": {"size"}, "merged": nil} {
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+			"go.mod":               "module example.com/provider\n",
+			"x/provider.go":        "package x\nvar all = map[string]*schema.Resource{\"x_queue\": resourceQueue()}\n",
+			"x/queue_schema.go":    "package x\n" + variable("queue", "true") + "var wrapped = adjust(queue)\nvar merged = merge(common, specific)\n",
+			"x/resource_queue.go":  "package x\nfunc resourceQueue() *schema.Resource { return &schema.Resource{Schema: " + name + "} }\n",
+			"x/old_queue_thing.go": "package x\n" + variable("other", "false"),
+		}), map[string][]string{"x_queue": {"name", "kind", "size"}}, nil)
+		if err != nil || !slices.Equal(got["x_queue"].Replace, want) {
+			t.Errorf("%s: %v, want %v (%v)", name, got["x_queue"].Replace, want, err)
+		}
+	}
+}
+
 func TestElementLimits(t *testing.T) {
 	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
 		"go.mod": "module example.com/provider\n",

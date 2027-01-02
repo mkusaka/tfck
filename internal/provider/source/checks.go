@@ -150,6 +150,15 @@ func (c *checks) parse(e ast.Expr) (Limit, bool) {
 	if !ok || len(call.Args) == 0 || !c.isValue(call.Args[len(call.Args)-1]) && identName(call.Args[len(call.Args)-1]) != c.argument {
 		return Limit{}, false
 	}
+	if len(call.Args) == 1 {
+		fun, in := call.Fun, c.in
+		if v, ok := c.s.variable(in, fun); ok { // A parameter, such as parser(value).
+			fun, in = v.expr, v.in
+		}
+		if pattern := c.s.idPattern(c.s.callee(in.file, &ast.CallExpr{Fun: fun})); pattern != "" {
+			return Limit{Kind: "regex", Pattern: pattern}, true
+		}
+	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return Limit{}, false

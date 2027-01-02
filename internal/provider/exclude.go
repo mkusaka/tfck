@@ -2,7 +2,9 @@ package provider
 
 import (
 	"regexp/syntax"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // Excludes reports whether no value that has accepted satisfies wants, apart
@@ -28,15 +30,51 @@ func (c Constraint) excludes(other Constraint) bool {
 		}
 		return len(c.Values) > 0
 	}
-	if c.Kind != "regex" || other.Kind != "format" {
+	if c.Kind != "regex" {
 		return false
 	}
-	needed := map[string]rune{"ARN": ':', "URL": ':', "RFC 3339 time": ':', "CIDR block": '/'}[other.Pattern]
-	if needed == 0 {
-		return false
+	var needed []rune
+	switch other.Kind {
+	case "format":
+		if r := map[string]rune{"ARN": ':', "URL": ':', "RFC 3339 time": ':', "CIDR block": '/'}[other.Pattern]; r != 0 {
+			needed = []rune{r}
+		}
+	case "regex":
+		if re, err := syntax.Parse(strings.TrimPrefix(other.Pattern, "^$|"), syntax.Perl); err == nil { // Without the empty string.
+			needed = needs(re)
+		}
 	}
 	re, err := syntax.Parse(c.Pattern, syntax.Perl)
-	return err == nil && whole(re) && lacks(re, needed)
+	return err == nil && whole(re) && slices.ContainsFunc(needed, func(r rune) bool { return lacks(re, r) })
+}
+
+// needs returns punctuation that each match of a pattern contains.
+func needs(re *syntax.Regexp) (out []rune) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		for _, r := range re.Rune {
+			if unicode.IsPunct(r) {
+				out = append(out, r)
+			}
+		}
+	case syntax.OpCapture, syntax.OpPlus:
+		return needs(re.Sub[0])
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			out = append(out, needs(sub)...)
+		}
+	case syntax.OpAlternate:
+		first := true
+		for _, sub := range re.Sub {
+			if first {
+				out, first = needs(sub), false
+				continue
+			}
+			other := needs(sub)
+			out = slices.DeleteFunc(out, func(r rune) bool { return !slices.Contains(other, r) })
+		}
+	}
+	return out
 }
 
 func (c Constraint) permitsText(text string) bool {
