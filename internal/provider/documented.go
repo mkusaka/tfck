@@ -165,6 +165,14 @@ func (r *Registry) FieldType(resource, path string) cty.Type {
 	return cty.DynamicPseudoType
 }
 
+// ID describes the ID that a resource gets, as far as its source tells.
+func (r *Registry) ID(resource string) []Constraint {
+	if pattern := r.facts(qualifiedResource(resource)).ID; pattern != "" {
+		return []Constraint{{Kind: "regex", Pattern: pattern}}
+	}
+	return nil
+}
+
 // Limits returns the reviewed or documented limits of an argument.
 func (r *Registry) Limits(resource, path string) []Constraint {
 	if !strings.Contains(path, ".") {

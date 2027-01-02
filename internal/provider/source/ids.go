@@ -3,7 +3,10 @@ package source
 import (
 	"go/ast"
 	"go/token"
+	"maps"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -102,4 +105,50 @@ func (s *reader) idPattern(f *goFunc) string {
 		out.WriteString(part)
 	}
 	return out.String() + "/?$"
+}
+
+// resourceID returns the pattern of the ID that a resource parses back from the
+// state, as in ParseThingID(d.Id()). Its code has to be in a directory of its
+// own, and to parse the same kind everywhere.
+func (s *reader) resourceID(typ string) (out string) {
+	_, short, _ := strings.Cut(typ, "_")
+	found := false
+	for dir, p := range s.packages {
+		if path.Base(dir) != short || strings.HasPrefix(dir, "vendor/") {
+			continue
+		}
+		if found {
+			return ""
+		}
+		found = true
+		files := map[*ast.FuncDecl]*goFile{}
+		maps.Copy(files, p.origin)
+		for _, f := range p.funcs {
+			files[f.decl] = f.file
+		}
+		kinds := map[string]bool{}
+		for d, f := range files {
+			if strings.Contains(path.Base(f.name), "data_source") || d.Body == nil {
+				continue
+			}
+			ast.Inspect(d.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return true
+				}
+				of, ok := call.Args[0].(*ast.CallExpr)
+				if !ok || len(of.Args) != 0 {
+					return true
+				}
+				if sel, ok := of.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Id" {
+					kinds[strings.Replace(s.idPattern(s.callee(f, call)), "(?i)", "", 1)] = true
+				}
+				return true
+			})
+		}
+		if len(kinds) == 1 {
+			out = slices.Collect(maps.Keys(kinds))[0]
+		}
+	}
+	return out
 }
