@@ -103,6 +103,8 @@ Considered and not built: planning with mocked providers (`terraform test` and `
 
 ### Real modules
 
+[Ways to find mistakes](methods.md) says which method fits which question.
+
 [Trials](trials.md) on public modules measure false alarms and how much stays unchecked: 100 deferred findings on three pinned modules without providers, nearly all for missing schemas, and 4 with them.
 
 ### Hosted evidence
