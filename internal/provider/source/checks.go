@@ -39,7 +39,8 @@ type checks struct {
 	arn, part               string              // The result of parsing an ARN, and the field of it that a condition is about.
 	parts                   map[string]string
 	emptyPasses             bool
-	trimmed                 bool // value lacks the surrounding white space.
+	request, response       string // Parameters of a validator of the framework.
+	trimmed                 bool   // value lacks the surrounding white space.
 	out                     []Limit
 }
 
@@ -68,6 +69,95 @@ func (s *reader) checks(in scope, t *ast.FuncType, body *ast.BlockStmt, depth in
 		}
 	}
 	return c.out
+}
+
+// validatorLimits reads a validator of the framework that the provider defines,
+// for func Name() validator.String { return name{} } with name.ValidateString.
+func (s *reader) validatorLimits(f *goFunc, depth int) []Limit {
+	if f == nil || f.decl.Body == nil || len(f.decl.Body.List) != 1 || depth > 6 {
+		return nil
+	}
+	ret, ok := f.decl.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil
+	}
+	e := ret.Results[0]
+	if ref, ok := e.(*ast.UnaryExpr); ok && ref.Op == token.AND {
+		e = ref.X
+	}
+	lit, ok := e.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	p := s.packages[f.file.dir]
+	d := p.methods[typeName(lit.Type)+".ValidateString"]
+	if d == nil || d.Body == nil || len(d.Type.Params.List) != 3 || len(d.Type.Params.List[1].Names) != 1 || len(d.Type.Params.List[2].Names) != 1 {
+		return nil
+	}
+	c := checks{s: s, in: scope{file: p.origin[d]}, depth: depth, request: d.Type.Params.List[1].Names[0].Name, response: d.Type.Params.List[2].Names[0].Name, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
+	for _, stmt := range d.Body.List {
+		if !c.statement(stmt) {
+			break
+		}
+	}
+	return c.out
+}
+
+// requestValue recognizes request.ConfigValue.NAME().
+func (c *checks) requestValue(e ast.Expr, names ...string) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || c.request == "" || len(call.Args) != 0 {
+		return false
+	}
+	method, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || !slices.Contains(names, method.Sel.Name) {
+		return false
+	}
+	value, ok := method.X.(*ast.SelectorExpr)
+	return ok && value.Sel.Name == "ConfigValue" && identName(value.X) == c.request
+}
+
+// isMissing recognizes request.ConfigValue.IsNull() || request.ConfigValue.IsUnknown().
+func (c *checks) isMissing(e ast.Expr) bool {
+	if x, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && x.Op == token.LOR {
+		return c.isMissing(x.X) && c.isMissing(x.Y)
+	}
+	return c.requestValue(e, "IsNull", "IsUnknown")
+}
+
+// addsError recognizes response.Diagnostics.AddError(...) and its like.
+func (c *checks) addsError(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || c.response == "" || call.Ellipsis != token.NoPos {
+		return false
+	}
+	method, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	list, ok := method.X.(*ast.SelectorExpr)
+	if !ok || list.Sel.Name != "Diagnostics" || identName(list.X) != c.response {
+		return false
+	}
+	switch method.Sel.Name {
+	case "AddError", "AddAttributeError":
+		return true
+	case "Append":
+		if len(call.Args) != 1 {
+			return false
+		}
+		made, ok := call.Args[0].(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := made.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		pkg := c.in.file.imports[identName(sel.X)]
+		return strings.HasSuffix(pkg, "/validatordiag") && strings.HasPrefix(sel.Sel.Name, "Invalid") || strings.HasSuffix(pkg, "/diag") && (sel.Sel.Name == "NewErrorDiagnostic" || sel.Sel.Name == "NewAttributeErrorDiagnostic")
+	}
+	return false
 }
 
 func identName(e ast.Expr) string {
@@ -130,6 +220,9 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 	if assertion, ok := x.Rhs[0].(*ast.TypeAssertExpr); ok && len(x.Rhs) == 1 && identName(assertion.X) == c.argument && identName(assertion.Type) == "string" {
 		c.value = identName(x.Lhs[0])
 	}
+	if len(x.Lhs) == 1 && len(x.Rhs) == 1 && c.requestValue(x.Rhs[0], "ValueString") {
+		c.value = identName(x.Lhs[0])
+	}
 	if call, ok := x.Rhs[0].(*ast.CallExpr); ok && len(x.Lhs) == 2 && len(x.Rhs) == 1 && len(call.Args) == 2 && c.isValue(call.Args[1]) {
 		// matched, err := regexp.MatchString("^a", value)
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "MatchString" && c.in.file.imports[identName(sel.X)] == "regexp" {
@@ -167,20 +260,25 @@ var parsers = map[string]string{
 // result, err := net.ParseCIDR(value).
 func (c *checks) parse(e ast.Expr) ([]Limit, bool) {
 	call, ok := e.(*ast.CallExpr)
-	if !ok || len(call.Args) == 0 || !c.isValue(call.Args[len(call.Args)-1]) && identName(call.Args[len(call.Args)-1]) != c.argument {
+	isArgument := func(e ast.Expr) bool { return c.isValue(e) || identName(e) == c.argument }
+	if !ok || !slices.ContainsFunc(call.Args, isArgument) {
 		return nil, false
 	}
-	if len(call.Args) == 1 {
-		fun, in := call.Fun, c.in
-		if v, ok := c.s.variable(in, fun); ok { // A parameter, such as parser(value).
-			fun, in = v.expr, v.in
-		}
-		if pattern := c.s.idPattern(c.s.callee(in.file, &ast.CallExpr{Fun: fun})); pattern != "" {
+	fun, in := call.Fun, c.in
+	if v, ok := c.s.variable(in, fun); ok { // A parameter, such as parser(value).
+		fun, in = v.expr, v.in
+	}
+	if f := c.s.callee(in.file, &ast.CallExpr{Fun: fun}); f != nil {
+		params := c.s.bind(f, call.Args, c.in)
+		if pattern := c.s.idPattern(f, params); pattern != "" {
 			return []Limit{{Kind: "regex", Pattern: pattern}}, true
 		}
-		if limits := c.errorLimits(c.s.callee(in.file, &ast.CallExpr{Fun: fun})); len(limits) > 0 {
+		if limits := c.errorLimits(f, params, slices.IndexFunc(call.Args, isArgument)); len(limits) > 0 {
 			return limits, true
 		}
+	}
+	if !isArgument(call.Args[len(call.Args)-1]) {
+		return nil, false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -192,12 +290,24 @@ func (c *checks) parse(e ast.Expr) ([]Limit, bool) {
 
 // errorLimits reads a function of the provider such as
 // func ValidateCIDRBlock(cidr string) error, which returns an error for a wrong value.
-func (c *checks) errorLimits(f *goFunc) []Limit {
-	if f == nil || f.decl.Body == nil || c.depth > 6 || f.decl.Type.Results == nil || len(f.decl.Type.Results.List) != 1 || identName(f.decl.Type.Results.List[0].Type) != "error" ||
-		len(f.decl.Type.Params.List) != 1 || len(f.decl.Type.Params.List[0].Names) != 1 || identName(f.decl.Type.Params.List[0].Type) != "string" {
+func (c *checks) errorLimits(f *goFunc, params map[string]literalValue, at int) []Limit {
+	if f.decl.Body == nil || c.depth > 6 || f.decl.Type.Results == nil || len(f.decl.Type.Results.List) != 1 || identName(f.decl.Type.Results.List[0].Type) != "error" {
 		return nil
 	}
-	inner := checks{s: c.s, in: scope{file: f.file}, depth: c.depth + 1, value: f.decl.Type.Params.List[0].Names[0].Name, onlyError: true, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
+	value := ""
+	for _, field := range f.decl.Type.Params.List {
+		for _, name := range field.Names {
+			if at == 0 && identName(field.Type) == "string" {
+				value = name.Name
+			}
+			at--
+		}
+	}
+	if value == "" {
+		return nil
+	}
+	delete(params, value)
+	inner := checks{s: c.s, in: scope{f.file, params}, depth: c.depth + 1, value: value, onlyError: true, patterns: map[string]ast.Expr{}, matches: map[string]ast.Expr{}, parsed: map[string][]Limit{}}
 	for _, stmt := range f.decl.Body.List {
 		if !inner.statement(stmt) {
 			break
@@ -238,6 +348,8 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 			c.add(c.rejects(x.Cond))
 		}
 	case !returns(x.Body):
+	case c.isMissing(x.Cond):
+	case c.hasErrors(x.Cond): // It only returns what was found before.
 	case c.isEmpty(x.Cond):
 		c.emptyPasses = true
 	default:
@@ -300,7 +412,11 @@ func (c *checks) fails(body []ast.Stmt) bool {
 				return len(list.Elts) > 0
 			}
 			return isAppend(x.Results[1])
-		case *ast.ExprStmt, *ast.DeclStmt:
+		case *ast.ExprStmt:
+			if c.addsError(x.X) {
+				return true
+			}
+		case *ast.DeclStmt:
 		default:
 			return false
 		}
@@ -435,6 +551,17 @@ func (c *checks) matched(e ast.Expr, rejects bool) []Limit {
 	return nil
 }
 
+// hasErrors recognizes len(errors) > 0.
+func (c *checks) hasErrors(e ast.Expr) bool {
+	x, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if !ok || x.Op != token.GTR && x.Op != token.NEQ {
+		return false
+	}
+	call, ok := x.X.(*ast.CallExpr)
+	zero, isNumber := x.Y.(*ast.BasicLit)
+	return ok && isNumber && zero.Value == "0" && identName(call.Fun) == "len" && len(call.Args) == 1 && c.errors != "" && identName(call.Args[0]) == c.errors
+}
+
 func (c *checks) isEmpty(e ast.Expr) bool {
 	x, ok := ast.Unparen(e).(*ast.BinaryExpr)
 	if !ok || x.Op != token.EQL {
@@ -516,7 +643,7 @@ func (c *checks) isValue(e ast.Expr) bool {
 	if x, ok := ast.Unparen(e).(*ast.TypeAssertExpr); ok {
 		return identName(x.X) == c.argument && identName(x.Type) == "string"
 	}
-	return c.value != "" && identName(e) == c.value
+	return c.value != "" && identName(e) == c.value || c.requestValue(e, "ValueString")
 }
 
 // match returns the pattern of P.MatchString(value) and P.Match([]byte(value)).
