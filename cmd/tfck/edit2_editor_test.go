@@ -132,8 +132,8 @@ func TestLockedSourceFactsInCompletionAndDiagnostics(t *testing.T) {
 	const source = `resource "fixture_item" "x" { label = "wrong" }`
 	const schema = `{"format_version":"1.0","provider_schemas":{"` + address + `":{"resource_schemas":{"fixture_item":{"block":{"attributes":{"label":{"type":"string","optional":true}}}}}}}}`
 	// The number is replacementFormat of the provider package.
-	const facts = `{"Address":"` + address + `","Version":"1.0.0","Format":30,"Types":{"fixture_item":{"limits":{"label":[{"kind":"enum","values":["supported"]}]}}}}`
-	file := fmt.Sprintf("replacements/%x.json", sha256.Sum256([]byte("30 "+address+" 1.0.0")))
+	const facts = `{"Address":"` + address + `","Version":"1.0.0","Format":32,"Types":{"fixture_item":{"limits":{"label":[{"kind":"enum","values":["supported"]}]}}}}`
+	file := fmt.Sprintf("replacements/%x.json", sha256.Sum256([]byte("32 "+address+" 1.0.0")))
 	fixFixture(t, cache, map[string]string{file: facts})
 	fixFixture(t, root, map[string]string{
 		".terraform.lock.hcl": `provider "` + address + `" { version = "1.0.0" }`,

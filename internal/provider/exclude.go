@@ -36,7 +36,7 @@ func (c Constraint) excludes(other Constraint) bool {
 	var needed []rune
 	switch other.Kind {
 	case "format":
-		if r := map[string]rune{"ARN": ':', "URL": ':', "RFC 3339 time": ':', "CIDR block": '/'}[other.Pattern]; r != 0 {
+		if r := map[string]rune{"ARN": ':', "URL": ':', "RFC 3339 time": ':', "CIDR block": '/', "CIDR network": '/'}[other.Pattern]; r != 0 {
 			needed = []rune{r}
 		}
 	case "regex":

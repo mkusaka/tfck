@@ -231,7 +231,7 @@ func (s *reader) loadValues(ctx context.Context, files []*goFile, required []mod
 
 // listedValues reads the common form of a string enumeration:
 // func (T) Values() []T { return []T{"a", "b"} }.
-func listedValues(d *ast.FuncDecl) (typ string, values []string) {
+func listedValues(d *ast.FuncDecl) (typ string, values []ast.Expr) {
 	if d.Recv == nil || len(d.Recv.List) != 1 || d.Name.Name != "Values" || len(d.Type.Params.List) != 0 || d.Body == nil || len(d.Body.List) != 1 {
 		return "", nil
 	}
@@ -247,18 +247,19 @@ func listedValues(d *ast.FuncDecl) (typ string, values []string) {
 	if !ok {
 		return "", nil
 	}
-	for _, e := range list.Elts {
-		lit, ok := e.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return "", nil
+	return name.Name, list.Elts
+}
+
+// listed resolves the values of an enumeration, which can be constants.
+func (s *reader) listed(p *goPackage, typ string) (out []string) {
+	for _, v := range p.values[typ] {
+		text, ok := s.text(v.in, v.expr)
+		if !ok {
+			return nil
 		}
-		text, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			return "", nil
-		}
-		values = append(values, text)
+		out = append(out, text)
 	}
-	return name.Name, values
+	return out
 }
 
 // typeArgument splits F[T] in a call without arguments.
@@ -274,12 +275,12 @@ func (s *reader) valuesOf(sc scope, typ ast.Expr) []string {
 	switch x := typ.(type) {
 	case *ast.Ident:
 		if p := s.packages[sc.file.dir]; p != nil {
-			return p.values[x.Name]
+			return s.listed(p, x.Name)
 		}
 	case *ast.SelectorExpr:
 		if alias, ok := x.X.(*ast.Ident); ok && !sc.file.locals[alias.Name] {
 			if p := s.imported(sc.file, alias.Name); p != nil {
-				return p.values[x.Sel.Name]
+				return s.listed(p, x.Sel.Name)
 			}
 		}
 	}

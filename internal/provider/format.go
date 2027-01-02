@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/url"
 	"slices"
@@ -34,6 +35,13 @@ func (c Constraint) formatted(text string) bool {
 	case "CIDR block":
 		_, _, err := net.ParseCIDR(text)
 		return err == nil
+	case "CIDR network":
+		ip, network, err := net.ParseCIDR(text)
+		if err != nil || !ip.Equal(network.IP) {
+			return false
+		}
+		bits, _ := network.Mask.Size()
+		return c.Max == 0 || inRange(int64(bits), c.Min, c.Max)
 	case "RFC 3339 time":
 		_, err := time.Parse(time.RFC3339, text)
 		return err == nil
@@ -50,6 +58,12 @@ func (c Constraint) formatted(text string) bool {
 func (c Constraint) formatName() string {
 	if c.Pattern == "URL" {
 		return "URL with " + strings.Join(c.Values, " or ")
+	}
+	if c.Pattern == "CIDR network" {
+		if c.Max > 0 {
+			return fmt.Sprintf("CIDR block of a whole network with a prefix from %d to %d, such as 10.0.0.0/%d", c.Min, c.Max, c.Min)
+		}
+		return "CIDR block of a whole network, such as 10.0.0.0/16"
 	}
 	if c.Pattern == "duration" {
 		return "duration such as 30m or 1h"
