@@ -37,6 +37,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Report calls of functions that fail for every value of an unknown argument, such as `timeadd(timestamp(), "7d")`, `concat(var.list, var.text)` or `cidrsubnet(var.cidr, 2, 4)`. Most of them pass `terraform validate`.
 - Evaluate unusual patterns of `fileset`, and `coalesce` with a set and a list, as Terraform does instead of reporting an error.
 - Warn about a probably misspelled attribute of a value with the type `any`, such as `try(var.subnets.endoints.name, "x")`, and defer checks of dynamic blocks with such values only where an attribute may be missing.
+- Do not spend seconds on writing out numbers such as `1e9999999`.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.

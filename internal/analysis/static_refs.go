@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"bytes"
+	"math"
 	"slices"
 	"strings"
 
@@ -228,6 +229,23 @@ func (w *syntaxSimplifier) hides(n hclsyntax.Node) bool {
 
 func (w *syntaxSimplifier) Enter(n hclsyntax.Node) hcl.Diagnostics {
 	bareOperands(n)
+	if x, ok := n.(*hclsyntax.LiteralValueExpr); ok && provider.Huge(x.Val) {
+		// Conversions to a string can happen anywhere, and would take seconds.
+		x.Val = cty.UnknownVal(cty.Number).RefineNotNull()
+	}
+	var steps hcl.Traversal
+	switch x := n.(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		steps = x.Traversal
+	case *hclsyntax.RelativeTraversalExpr:
+		steps = x.Traversal
+	}
+	for i := range steps {
+		if step, ok := steps[i].(hcl.TraverseIndex); ok && provider.Huge(step.Key) {
+			step.Key = cty.NumberIntVal(math.MaxInt64) // Nothing has this index either.
+			steps[i] = step
+		}
+	}
 	if w.hides(n) {
 		w.hidden++
 	}
