@@ -178,6 +178,9 @@ func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {
 			if file == "" {
 				file = "."
 			}
+			if strings.HasPrefix(file, "~") {
+				return cty.UnknownVal(rt), nil // The home directory of whoever runs Terraform.
+			}
 			if root == "" {
 				return cty.UnknownVal(rt), nil
 			}

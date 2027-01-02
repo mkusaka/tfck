@@ -36,6 +36,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - With `--base`, warn about changed arguments that force a replacement (`TFCK_REPLACE`). `tfck init --provider-source` learns them from the providers' source.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
+- Report an argument with the name of a block, such as `root_block_device = [{ ... }]`, as Terraform does.
 - Check provider argument combinations inside each nested block and show those limits in editor suggestions.
 - Accept syntax of Terraform 1.16 and 1.17: the `store` block of `terraform_data`, `on_failure` in `action_trigger`, and locals in `required_providers`. Warn about import blocks in modules whose target does not exist.
 - Compare replacements for each variable file, and say when `prevent_destroy` makes the plan fail.

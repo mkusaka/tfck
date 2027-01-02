@@ -655,6 +655,11 @@ func (b *block) normalizeBlocks(prefix string, attrs map[string]cty.Value, block
 				if materialize {
 					v = v.WithMarks(marks)
 				}
+			} else if f.isBlock && blocks != nil && v != cty.NilVal {
+				// Terraform rejects the argument itself, whatever its value is.
+				// Without blocks, the caller gives them as values.
+				ds.fail("TFCK-V001", path, "This is a block, not an argument.", Details{Expected: name + " { ... }", Actual: name + " = ..."})
+				v = f.empty()
 			} else if v != cty.NilVal && !v.IsNull() {
 				v = f.validate(path, v, ds)
 			} else if materialize {

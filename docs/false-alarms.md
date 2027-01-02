@@ -20,9 +20,13 @@ Most came from a second form of the same code that one check did not know. So fi
 | `local.all["*"].port` behind a condition | Warning: the value of another entry can reach the argument | `*` was also the internal mark for any key | Unnoticed mutations | `TestReachableValues` |
 | `lookup(local.sizes, var.env, {}).label` where the validation of `env` permits only existing keys | Warning: this fails whenever the key is missing. True, but the key is never missing | The validation was not considered | Unnoticed mutations | `TestFindingsThatTerraformConfirms` |
 | `is_read_only` and `restricted_roles` together in `datadog_dashboard` 4.35.0 | Error: the two arguments exclude each other | The provider keeps the code of the resource that it replaced, and the limits were read from there. Only code that the registered function leads to counts now | `scripts/oracle.sh` on more providers | `TestRegisteredImplementation` |
+| `public_key = file("~/.ssh/id_rsa.pub")` | Error: error in function call | `~` was looked up as a directory in the module. Terraform expands it to the home directory, which tfck does not read | The examples in the documentation of providers | `TestFiles` |
+| `account_kind = "BlobStorage"` in `azurerm_storage_account` 5.16.0 | Error: not a permitted value | Until its next major version the provider replaces this argument by one that permits more, after the schema that was read | The examples in the documentation of providers | `TestReplacedArguments` |
 
 ## How to look for more
 
 - `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A weekly workflow runs it for longer from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
 - Compare the findings before and after a change on many public modules. A change to `coalesce` once passed all tests and added about a thousand false errors there; it was corrected before it was merged.
+- Run the examples in the documentation of providers, and ask `terraform validate` about each that gets an error. About 10,000 examples for AWS, Azure and Google showed the last two rows above.
+- `scripts/oracle.sh` also compares each list of permitted values with the one in the provider's message, since a list that is too short rejects valid values.
 - Check a doubtful finding with `terraform validate`, or `terraform plan` on a copy that needs no credentials. Do not trust a claim about Terraform without running it.
