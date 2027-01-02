@@ -12,6 +12,7 @@ Catalog rules run on top-level arguments even without a schema. Their names matc
 | --- | --- | --- |
 | integer_range | min, max | Inclusive signed 64-bit integer bounds, omitted bounds default to zero |
 | regex | pattern | Go regexp search on the converted string |
+| not_regex | pattern | Go regexp search that must not match the converted string |
 | enum | values | Allowed strings |
 | conflicts_with | fields | The subject excludes each listed field |
 | required_with | fields | Any listed field requires the subject |

@@ -40,6 +40,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.
+- Do not take `fileset` for empty if a directory is a symbolic link.
 - Report test runs that wait for each other, by the order that Terraform gives to parallel runs and shared states. Rename inputs of a module whose source is in an override file.
 - Report fractions for integers, lists with too few or too many items, and an argument next to blocks with the same name.
 - Report computed-only arguments that are set to something unknown, such as `arn = var.name`, which Terraform always rejects.
@@ -83,7 +84,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Analyze Terraform modules and provider constraints before planning. Diagnose unknown, nullable and sensitive inputs, projected loop values, validations and redundant fallbacks.
 - Inspect symbolic and concrete results through text, versioned JSON, SARIF and a debug trace. Use strict mode to review potential issues separately.
 - Check provider lockfile drift before applying versioned catalogs. Enable plugin execution explicitly for trusted providers.
-- Provider findings name argument paths and point to nested arguments or block headers. Offline checks no longer reject possibly null assignments to computed-only arguments. Updated messages and ranges can change diagnostic IDs.
+- Provider findings name argument paths and point to nested arguments or block headers. Updated messages and ranges can change diagnostic IDs.
 - Serve diagnostics, hover, completion, references, definitions and rename over stdio. Overlay open configuration and input files in both HCL and JSON.
 - Apply verified Terraform repairs with `--fix`. Preview as a source diff or JSON with `--dry-run`, and opt in to value-preserving rewrites with `--unsafe`.
 - Build candidate archives with dependency notices and checksums. See [release verification](docs/release.md) for tested platforms and open gates.
