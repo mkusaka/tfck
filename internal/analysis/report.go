@@ -35,7 +35,8 @@ type Options struct {
 	Rules             map[string]string // Severity by code, or "off"; see ReadRules.
 	Provider          *provider.Registry
 	Query             string
-	Cases             bool // Also analyze permitted values of root inputs one by one.
+	Cases             bool            // Also analyze permitted values of root inputs one by one.
+	Assumed           map[string]bool // Declarations of which only the type is known, for an excerpt.
 
 	Base       string               // Directory of the same root in a base revision to compare with.
 	Source     provider.SourceFacts // About the locked providers, and those of the base revision.

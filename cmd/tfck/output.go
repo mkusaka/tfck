@@ -19,6 +19,7 @@ type jsonReport struct {
 	Matches []lsp.Hit  `json:"matches,omitempty"`
 	Fixed   []fix.Edit `json:"fixed,omitempty"`
 	full    bool       // List every place of a check that was not performed.
+	excerpt bool       // Of a document, where --fix does not apply.
 }
 
 func printReport(out io.Writer, format string, r jsonReport) error {
@@ -82,6 +83,9 @@ func printReport(out io.Writer, format string, r jsonReport) error {
 		}
 	}
 	hint := ""
+	if r.excerpt {
+		repairable, risky = 0, 0
+	}
 	if repairable > 0 && len(r.Fixed) == 0 {
 		hint = fmt.Sprintf(". Try tfck --fix --dry-run for %d of them", repairable)
 	} else if risky > 0 {

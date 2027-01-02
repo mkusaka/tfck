@@ -219,6 +219,31 @@ Strict symbolic mode also reports it when an operation may consume a nullable va
 - `coalesce(var.name, "")` cannot return its fallback. Terraform skips both empty strings and null values. If the input is empty or null, the call fails. The rule recognizes tails composed entirely of literal nulls and empty strings.
 - `can(lookup(var.labels, "key", "default"))` succeeds for a missing key if the map is non-null, the key is valid and the fallback has the map element type. tfck only warns when argument evaluation is safe. A nullable map or a potentially failing default conversion prevents this inference.
 
+## Examples in Markdown
+
+`tfck docs/queue.md` or `tfck 'docs/**/*.md'` checks the blocks marked `hcl`, `terraform` or `tf` in pages that a command names, such as the documentation of a provider or the README of a module. Each block is analyzed by itself, without the files around it. Positions are those in the page.
+
+The question is whether what an example writes is still right, not whether the example is complete. tfck reports syntax errors, types, arguments and attributes that do not exist, wrong types, values outside fixed lists and deprecated parts. It says nothing about missing arguments and blocks, or about modules that are not installed. Blocks without any Terraform block, and lines with nothing but `...`, are skipped.
+
+- A variable, resource or data source that nothing on the page declares is a warning. tfck assumes that it exists with the type of the provider, so `aws_vpc.main.idd` is still an error.
+- A call such as `file("policy.json")` is a warning, and what it returns is unknown.
+- A value that breaks a pattern, format or length is a warning, as is a wrong value with `example` in it, because examples contain placeholders.
+
+Use `--level error` to hide the warnings. Pages about upgrades show old code on purpose, so leave them out. An example needs no `required_providers`. One of these selects the provider:
+
+| Option | Schema |
+| --- | --- |
+| `--provider acme/acme@1.2.3` | Of a published version, or of the newest without `@`. tfck reads it once from the registry, without the `terraform` command, and keeps it, so that `--offline` works for an exact version afterwards |
+| `--provider-bin ./terraform-provider-acme` | Of a local build. tfck starts it, reads the schema and stops it. The source address is the one that the pages give for `acme`, or `ADDRESS=FILE` |
+| `--schema FILE` | The output of `terraform providers schema -json` |
+| none | Of the lockfile in the current directory, or the newest cached version |
+
+Without a page, as in `tfck --provider acme/acme@1.2.3`, tfck downloads the source of that release from GitHub and checks the pages in its `docs` or `website/docs` directory. This needs a provider in the public registry. With several providers, the pages are those of the first.
+
+To read a schema, tfck starts the provider once. It compares the package with the checksum that the registry gives over HTTPS, and does not check the signature of the publisher. Registries that need credentials are not supported; use `--schema` for their providers.
+
+`--provider` and `--provider-bin` can be repeated and combined, such as for examples that also use `hashicorp/random`. They replace the lockfile of the current directory. A schema does not contain the validation functions of a provider, so values outside a list are found only if the limits of that published version were read with `tfck init --provider-source`.
+
 ## Limits
 
 These rules skip expanded argument lists and do not infer arbitrary implications from dynamic keys or nested logical expressions. Guard reasoning handles a direct equality or inequality against null and carries its non-null fact to direct object attributes. It does not narrow a whole module or assume that an indexed map member exists. Only the [opt-in subset](#automatic-fixes) of fallback warnings has rewrites; in general, fallbacks can influence type conversion, evaluation and value marks.
