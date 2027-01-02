@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 // A validator of the SDK is often written out in the provider:
@@ -31,6 +32,8 @@ type checks struct {
 	patterns                map[string]ast.Expr // Local variables with a pattern.
 	matches                 map[string]ast.Expr // Local results of a match.
 	parsed                  map[string]Limit    // What a local error says about the value.
+	arn, part               string              // The result of parsing an ARN, and the field of it that a condition is about.
+	parts                   map[string]string
 	emptyPasses             bool
 	trimmed                 bool // value lacks the surrounding white space.
 	out                     []Limit
@@ -129,6 +132,9 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 	if last := identName(x.Lhs[len(x.Lhs)-1]); len(x.Rhs) == 1 && len(x.Lhs) > 1 && last != "" {
 		if limit, ok := c.parse(x.Rhs[0]); ok {
 			c.parsed[last] = limit
+			if limit.Pattern == "ARN" {
+				c.arn, c.parts = identName(x.Lhs[0]), map[string]string{}
+			}
 		}
 	}
 	return true
@@ -183,7 +189,9 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 	}
 	switch {
 	case c.fails(x.Body.List):
-		c.add(c.rejects(x.Cond))
+		if !c.partOfARN(x.Cond) {
+			c.add(c.rejects(x.Cond))
+		}
 	case !returns(x.Body):
 	case c.isEmpty(x.Cond):
 		c.emptyPasses = true
@@ -365,8 +373,68 @@ func (c *checks) isEmpty(e ast.Expr) bool {
 	return err == nil && lit.Kind == token.STRING && text == "" && c.isValue(x.X)
 }
 
+// partOfARN reads a condition about one field of a parsed ARN, which leads to
+// an error, such as parsed.AccountID != "" && !accounts.MatchString(parsed.AccountID).
+func (c *checks) partOfARN(e ast.Expr) bool {
+	if c.arn == "" {
+		return false
+	}
+	ast.Inspect(e, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && identName(sel.X) == c.arn {
+			c.part = sel.Sel.Name
+		}
+		return c.part == ""
+	})
+	defer func() { c.part = "" }()
+	if c.part == "" {
+		return false
+	}
+	before := c.parts[c.part]
+	optional := ""
+	if x, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && x.Op == token.LAND {
+		first, ok := x.X.(*ast.BinaryExpr)
+		if !ok || first.Op != token.NEQ || !c.isEmpty(&ast.BinaryExpr{X: first.X, Op: token.EQL, Y: first.Y}) {
+			return true
+		}
+		e, optional = x.Y, "?"
+	}
+	for _, l := range c.rejects(e) {
+		if text, ok := strings.CutPrefix(l.Pattern, "^"); l.Kind == "regex" && ok && strings.HasSuffix(text, "$") {
+			c.parts[c.part] = "(?:" + strings.TrimSuffix(text, "$") + ")" + optional
+		} else if l.Kind == "length_range" && l.Min == 1 && before == "" {
+			c.parts[c.part] = ".+"
+		}
+	}
+	pattern := "^arn"
+	for _, name := range []string{"Partition", "Service", "Region", "AccountID"} {
+		part := c.parts[name]
+		if part == "" {
+			part = "[^:]*"
+		} else if part == ".+" {
+			part = "[^:]+"
+		}
+		pattern += ":" + part
+	}
+	if pattern += ":"; c.parts["Resource"] == ".+" {
+		pattern += "(?s:.+)"
+	}
+	if _, err := regexp.Compile(pattern); err != nil {
+		return true
+	}
+	for i := range c.out {
+		if c.out[i].Pattern == "ARN" {
+			c.out[i].Values = []string{pattern}
+		}
+	}
+	return true
+}
+
 // isValue accepts value and v.(string).
 func (c *checks) isValue(e ast.Expr) bool {
+	if c.part != "" {
+		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+		return ok && identName(sel.X) == c.arn && sel.Sel.Name == c.part
+	}
 	if x, ok := ast.Unparen(e).(*ast.TypeAssertExpr); ok {
 		return identName(x.X) == c.argument && identName(x.Type) == "string"
 	}

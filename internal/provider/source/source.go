@@ -1106,7 +1106,7 @@ func (s *reader) facts(typ string, names []string) Facts {
 			base := path.Base(c.file.name)
 			// The schema of a data source is often derived from a resource, and
 			// then only its own file says so.
-			if data && !c.file.mentions[typ] && base != "data_source_"+typ+".go" && base != "data_source_"+short+".go" && (!p.dataTypes[typ] || overlap < 0.9) {
+			if data && !c.file.mentions[typ] && base != "data_source_"+typ+".go" && base != "data_source_"+short+".go" && (base != "data_source.go" || path.Base(dir) != short) && (!p.dataTypes[typ] || overlap < 0.9) {
 				continue
 			}
 			named := c.file.mentions[typ] || strings.Contains(c.file.name, short)

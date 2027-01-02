@@ -36,6 +36,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - With `--base`, warn about changed arguments that force a replacement (`TFCK_REPLACE`). `tfck init --provider-source` learns them from the providers' source.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
+- Check the partition, region and account of an ARN as the AWS provider does, and the arguments of Azure data sources.
 - Take write-only arguments no longer for sensitive ones, such as `azapi_resource` in an output, and remove four false errors in test files, `action_trigger` and empty collections.
 - Analyze large projects three times as fast: a memory limit made the collector run all the time.
 - Check Azure resource IDs against the kind of ID that an argument takes, and report a reference to a name where an ID belongs, such as `storage_account_id = azurerm_storage_account.x.name`, or to the ID of another kind of resource, such as `subnet_id = azurerm_virtual_network.x.id`.
