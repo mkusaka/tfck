@@ -198,6 +198,14 @@ func TestLimitsMatchProvider(t *testing.T) {
 				if len(tries) == 0 {
 					skipped++
 				}
+				if c.Pattern == "ARN" && len(c.Values) > 0 {
+					pattern := regexp.MustCompile(c.Values[0])
+					for _, text := range []string{"arn:aws:iam::123:role/a", "arn:aws:iam::1234567890123:role/a", "arn:aws:iam:nowhere:123456789012:role/a", "arn:aws:iam:us-east:123456789012:role/a", "arn:aw:iam::123456789012:role/a", "arn:AWS:iam::123456789012:role/a", "arn::iam::123456789012:role/a", "arn:aws:iam::123456789012:"} {
+						if !pattern.MatchString(text) {
+							tries = append(tries, cty.StringVal(text))
+						}
+					}
+				}
 				if c.Kind == "regex" && !near[c.Pattern] {
 					near[c.Pattern] = true
 					for _, text := range nearMisses(c, limits) {

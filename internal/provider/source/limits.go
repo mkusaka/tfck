@@ -666,9 +666,7 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	i := 0
 	for _, field := range callee.decl.Type.Params.List {
 		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
-			if i < len(args) {
-				return nil
-			}
+			i = max(i, len(args)) // What these do stays unknown.
 			continue
 		}
 		for _, name := range field.Names {

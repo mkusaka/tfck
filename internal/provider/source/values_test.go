@@ -170,7 +170,7 @@ func TestSourceValidators(t *testing.T) {
 		{num, "verify.Between(3)", nil},
 		{num, "verify.Between(3, 4, 5)", nil},
 		{num, "verify.Wrapped()", between(2, math.MaxInt64)},
-		{num, "verify.Many(1)", nil},
+		{num, "verify.Many(1)", []Limit{{Kind: "integer_range", Min: 1, Max: math.MaxInt64}}},
 		{num, "verify.Lines()", nil},
 		{num, "verify.Outside()", nil},
 		{num, "verify.Loop()", nil},

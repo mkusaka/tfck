@@ -61,6 +61,9 @@ func (b *block) limited(prefix string, limits map[string][]source.Limit) *block 
 			}
 			c := Constraint{Kind: limit.Kind, Min: limit.Min, Max: limit.Max, Pattern: limit.Pattern, Fields: limit.Fields, Values: limit.Values, IgnoreCase: limit.IgnoreCase, object: limit.Object, emptyPasses: limit.Optional}
 			if len(c.Fields) == 0 {
+				if c.Kind == "format" && c.Pattern == "ARN" && len(c.Values) > 0 {
+					c.pattern, _ = regexp.Compile(c.Values[0])
+				}
 				matches := c.Kind == "regex" || c.Kind == "not_regex"
 				if matches {
 					c.pattern, _ = regexp.Compile(c.Pattern)

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zclconf/go-cty/cty"
 )
 
 // formatted decides the formats that validators of the plugin SDK check, in the
@@ -21,7 +23,7 @@ func (c Constraint) formatted(text string) bool {
 		_, err := time.ParseDuration(text)
 		return err == nil
 	case "ARN":
-		return strings.HasPrefix(text, "arn:") && strings.Count(text, ":") >= 5
+		return strings.HasPrefix(text, "arn:") && strings.Count(text, ":") >= 5 && (c.pattern == nil || c.pattern.MatchString(text))
 	case "JSON":
 		var v any
 		return text == "" || json.Unmarshal([]byte(text), &v) == nil
@@ -51,6 +53,9 @@ func (c Constraint) formatName() string {
 	}
 	if c.Pattern == "duration" {
 		return "duration such as 30m or 1h"
+	}
+	if c.pattern != nil {
+		return c.Pattern + " matching " + Display(cty.StringVal(c.pattern.String()))
 	}
 	return c.Pattern
 }
