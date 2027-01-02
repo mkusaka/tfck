@@ -611,6 +611,7 @@ func (c *checks) partOfARN(e ast.Expr) bool {
 		}
 	}
 	pattern := "^arn"
+	var patternSb614 strings.Builder
 	for _, name := range []string{"Partition", "Service", "Region", "AccountID"} {
 		part := c.parts[name]
 		if part == "" {
@@ -618,8 +619,9 @@ func (c *checks) partOfARN(e ast.Expr) bool {
 		} else if part == ".+" {
 			part = "[^:]+"
 		}
-		pattern += ":" + part
+		patternSb614.WriteString(":" + part)
 	}
+	pattern += patternSb614.String()
 	if pattern += ":"; c.parts["Resource"] == ".+" {
 		pattern += "(?s:.+)"
 	}

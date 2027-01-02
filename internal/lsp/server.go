@@ -309,7 +309,7 @@ func serve(transport context.Context, in io.Reader, out io.Writer, drainEOF bool
 		if s.ctx.Err() != nil {
 			return s.ctx.Err()
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			if !drainEOF {
 				s.stop()
 			}
@@ -384,7 +384,7 @@ func (s *server) session(msg message) {
 	switch msg.Method {
 	case "initialized":
 		if s.dynamicWatch {
-			var watchers []object
+			watchers := make([]object, 0, len(patterns))
 			for _, glob := range patterns {
 				watchers = append(watchers, object{"globPattern": glob, "kind": 7})
 			}

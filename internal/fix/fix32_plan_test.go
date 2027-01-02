@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/mkusaka/tfck/internal/analysis"
-	"github.com/mkusaka/tfck/internal/provider"
 )
 
 func TestCollectDropsSuggestionsWithoutAToken(t *testing.T) {
@@ -18,8 +17,8 @@ func TestCollectDropsSuggestionsWithoutAToken(t *testing.T) {
 		LocalDirs: map[string]bool{".": true},
 		Diagnostics: []analysis.Diagnostic{{
 			Code: "TFCK_HIDDEN_ATTRIBUTE", Severity: "warning",
-			Details: provider.Details{Suggestion: "name"},
-			Range:   analysis.Location{File: "main.tf", Line: 1, Column: at, EndLine: 1, EndColumn: at + len(expr)},
+			Suggestion: "name",
+			Range:      analysis.Location{File: "main.tf", Line: 1, Column: at, EndLine: 1, EndColumn: at + len(expr)},
 		}},
 	}
 	got, err := collect(t.Context(), report, false, nil, func(analysis.Diagnostic) bool { return false }, nil)

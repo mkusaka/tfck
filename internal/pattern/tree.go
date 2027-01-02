@@ -320,7 +320,7 @@ func (b *bindings) sequence(ps, ts []*tree, prefix bool) bool {
 func (b *bindings) bindMulti(p *tree, ts []*tree) bool {
 	name := strings.TrimPrefix(p.text, mark+mark+mark)
 	if name != "" && !strings.HasPrefix(name, "_") {
-		spans := []Span{}
+		spans := make([]Span, 0, len(ts))
 		for _, t := range ts {
 			s := t.span
 			if t.kind == "get" {

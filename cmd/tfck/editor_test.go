@@ -186,10 +186,10 @@ func TestEditorExplicitProvidersStartOnceAndCancelStartup(t *testing.T) {
 			t.Fatal("explicit startup waited for a document")
 		}
 	}
-	analyze, stop := start(t.Context(), func(string) {})
+	_, stop := start(t.Context(), func(string) {})
 	await()
 	stop() // Must cancel startup even if no document was analyzed.
-	analyze, stop = start(t.Context(), func(string) {})
+	analyze, stop := start(t.Context(), func(string) {})
 	await()
 	close(ready)
 	for _, dir := range []string{root, other, root} {

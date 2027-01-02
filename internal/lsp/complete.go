@@ -18,7 +18,9 @@ type Candidate struct {
 // Complete lists what can follow text. The text stands at the position of the
 // query, or in a new file of the module at dir.
 func (w *Workspace) Complete(query Query, dir, text string, arguments Completer) ([]Candidate, error) {
-	name, source, pos := "tfck-complete.tf", "", 0
+	name := "tfck-complete.tf"
+	var source string
+	var pos int
 	if query.File != "" {
 		path, err := filepath.Abs(query.File)
 		if err != nil {

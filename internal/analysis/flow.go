@@ -591,6 +591,10 @@ var formatVerb = regexp.MustCompile(`(?s)%[-+# .0-9]*(.)`)
 // compiles a constant pattern. An unknown argument otherwise hides both until
 // the plan.
 func (m *module) checkFormat(x *hclsyntax.FunctionCallExpr, ctx *hcl.EvalContext) {
+	name := strings.TrimPrefix(x.Name, "core::")
+	if name != "format" && name != "formatlist" && name != "replace" {
+		return // Evaluating the call again would take long.
+	}
 	constant := func(i int) (string, bool) {
 		if len(x.Args) <= i {
 			return "", false
@@ -604,7 +608,7 @@ func (m *module) checkFormat(x *hclsyntax.FunctionCallExpr, ctx *hcl.EvalContext
 	if v, _ := x.Value(ctx); v.IsWhollyKnown() {
 		return // Evaluation has reported it.
 	}
-	switch strings.TrimPrefix(x.Name, "core::") {
+	switch name {
 	case "format", "formatlist":
 		text, ok := constant(0)
 		if !ok {
@@ -636,7 +640,8 @@ func (m *module) checkFormat(x *hclsyntax.FunctionCallExpr, ctx *hcl.EvalContext
 }
 
 func traversalPath(tr hcl.Traversal) string {
-	names := []string{tr.RootName()}
+	names := make([]string, 1, len(tr))
+	names[0] = tr.RootName()
 	for _, step := range tr[1:] {
 		names = append(names, traversalName(step))
 	}

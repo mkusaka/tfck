@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -146,13 +147,13 @@ func (c jsonBlocks) body(x *hclsyntax.ObjectConsExpr, path []string) *hclsyntax.
 			if labels, ok := labelItems(item.ValueExpr); ok {
 				for _, of := range labels {
 					if label, ok := jsonKey(of); ok {
-						c.add(out, item, "dynamic", []hclsyntax.ObjectConsItem{of}, of.ValueExpr, append(path[:len(path):len(path)], label), true)
+						c.add(out, item, "dynamic", []hclsyntax.ObjectConsItem{of}, of.ValueExpr, append(slices.Clip(path), label), true)
 					}
 				}
 				continue
 			}
 		}
-		below := append(path[:len(path):len(path)], name)
+		below := append(slices.Clip(path), name)
 		block, labeled := c.schemas.BlockAt(c.resource, below)
 		labels, objects := labelItems(item.ValueExpr)
 		switch {

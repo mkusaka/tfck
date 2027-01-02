@@ -568,7 +568,6 @@ func (s *reader) enumValidator(f *goFunc, depth int) (found, fold bool) {
 		return false, true
 	}
 	strict := false
-	fold = true
 	ast.Inspect(f.decl.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {

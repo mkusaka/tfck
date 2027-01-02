@@ -48,11 +48,13 @@ func (w discoveryWarning) Error() string { return DiscoveryMessage(w) }
 // DiscoveryMessage renders only verified provider addresses and fixed reasons.
 // Do not send arbitrary underlying errors to editor clients.
 func DiscoveryMessage(err error) string {
-	switch e := err.(type) {
-	case discoveryWarning:
-		return fmt.Sprintf("Provider %s: %s", e.address, string(e.reason))
-	case discoveryReason:
-		return string(e)
+	var warning discoveryWarning
+	var reason discoveryReason
+	switch {
+	case errors.As(err, &warning):
+		return fmt.Sprintf("Provider %s: %s", warning.address, string(warning.reason))
+	case errors.As(err, &reason):
+		return string(reason)
 	default:
 		return "Provider discovery failed"
 	}
@@ -171,7 +173,8 @@ func (r *Registry) AttachDiscovered(ctx context.Context, root string) (cached []
 			return nil, nil, canceled
 		}
 		if err != nil {
-			reason, ok := err.(discoveryReason)
+			var reason discoveryReason
+			ok := errors.As(err, &reason)
 			if !ok {
 				reason = unreadablePackage
 			}

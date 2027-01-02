@@ -567,7 +567,7 @@ func (m *module) resolve(k string) cty.Value {
 	validating, expanding := m.validating, m.expanding
 	m.validating, m.expanding = m.dormant, false
 	before := m.report.Errors
-	v := cty.DynamicVal
+	var v cty.Value
 	if d.expr != nil {
 		v = m.pureLocal(k, d)
 	} else {

@@ -10,7 +10,7 @@ import (
 var patterns = []string{"**/*.tf", "**/*.tf.json", "**/*.tfvars", "**/*.tfvars.json", "**/.terraform.lock.hcl", "**/.tfck.hcl"}
 
 func fileOperations() object {
-	var filters []object
+	filters := make([]object, 0, len(patterns))
 	for _, glob := range patterns {
 		filters = append(filters, object{"scheme": "file", "pattern": object{"glob": glob, "matches": "file"}})
 	}

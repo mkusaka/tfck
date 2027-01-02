@@ -79,7 +79,7 @@ func FuzzCatalogLock(f *testing.F) {
 		if len(src) > 2048 {
 			t.Skip()
 		}
-		s := &session{Options: Options{Cache: new(SyntaxCache)}, sources: map[string][]byte{}, seen: map[string]bool{}}
+		s := &session{Cache: new(SyntaxCache), sources: map[string][]byte{}, seen: map[string]bool{}}
 		m := &module{session: s}
 		version := fmt.Sprintf("1.2.%d", patch)
 		lock := fmt.Sprintf("provider %q {\nversion = %q\nhashes = [\"h1:sample\"]\n}\n", address, version)

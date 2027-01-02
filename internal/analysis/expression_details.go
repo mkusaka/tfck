@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -493,7 +494,8 @@ func functionArgumentType(expr hcl.Expression, d *hcl.Diagnostic) (string, hcl.E
 		return "", nil
 	}
 	name := extra.CalledFunctionName()
-	argErr, hasIndex := extra.FunctionCallError().(function.ArgError)
+	var argErr function.ArgError
+	hasIndex := errors.As(extra.FunctionCallError(), &argErr)
 	if d.Summary == "Invalid function argument" {
 		i := -1
 		if hasIndex {

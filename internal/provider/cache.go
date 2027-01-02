@@ -315,7 +315,7 @@ func decodeCachedEntry(name string, data []byte) (b *block) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data))
 	for {
 		_, err := dec.ReadToken()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil || dec.StackDepth() > 128 {

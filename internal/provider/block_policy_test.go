@@ -6,10 +6,10 @@ import (
 )
 
 func TestBlockCardinality(t *testing.T) {
-	for lower := uint64(0); lower <= 4; lower++ {
+	for lower := range uint64(5) {
 		for upper := lower; upper <= 4; upper++ {
-			for minItems := uint64(0); minItems <= 4; minItems++ {
-				for maxItems := uint64(0); maxItems <= 4; maxItems++ {
+			for minItems := range uint64(5) {
+				for maxItems := range uint64(5) {
 					for _, unknown := range []bool{false, true} {
 						var valid, invalid bool
 						// Five covers the unbounded tail: all larger counts agree with it.

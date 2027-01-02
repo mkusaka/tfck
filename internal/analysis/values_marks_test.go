@@ -93,7 +93,7 @@ func TestValuesElementMarksFollowEvaluation(t *testing.T) {
 		if ds.HasErrors() {
 			t.Fatal(src, ds)
 		}
-		m := &module{session: &session{ctx: t.Context(), Options: Options{syntaxMemo: &syntaxMemo{}}}, base: &hcl.EvalContext{Functions: functions}}
+		m := &module{session: &session{ctx: t.Context(), syntaxMemo: &syntaxMemo{}}, base: &hcl.EvalContext{Functions: functions}}
 		ctx := &hcl.EvalContext{Functions: functions, Variables: bindings{"var": cty.ObjectVal(symbolic)}}
 		v, ds := m.value(e, ctx, nil, 0, false)
 		if ds.HasErrors() {

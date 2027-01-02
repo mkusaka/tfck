@@ -221,7 +221,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 	total := int64(0)
 	for r := tar.NewReader(z); ; {
 		h, err := r.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil || ctx.Err() != nil {

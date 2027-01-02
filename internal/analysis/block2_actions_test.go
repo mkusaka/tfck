@@ -67,7 +67,7 @@ func TestActionChecksOnlyReadyPublicKeys(t *testing.T) {
 			if tc.canceled {
 				cancel()
 			}
-			s := &session{Options: Options{syntaxMemo: new(syntaxMemo)}, ctx: ctx, seen: map[string]bool{}}
+			s := &session{syntaxMemo: new(syntaxMemo), ctx: ctx, seen: map[string]bool{}}
 			m := &module{session: s, items: map[string]*decl{
 				"action.sample_run.one": {block: action, val: cty.ObjectVal(bindings{"known": cty.EmptyObjectVal})},
 			}}

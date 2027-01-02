@@ -110,9 +110,9 @@ func TestValuesVirtualDirectory(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	m := &module{session: &session{Options: Options{Files: map[string][]byte{
+	m := &module{session: &session{Files: map[string][]byte{
 		"new/main.tf": {}, "link/new/main.tf": {}, "file/main.tf": {}, "deleted/main.tf": nil, "notes/readme.md": {}, "hidden/.main.tf": {},
-	}}}}
+	}}}
 	for dir, want := range map[string]bool{"new": true, "link/new": false, "file": false, "deleted": false, "notes": false, "hidden": false, "absent": false} {
 		if got := m.hasVirtualDir(root, filepath.FromSlash(dir)); got != want {
 			t.Errorf("%s = %t", dir, got)

@@ -16,7 +16,7 @@ func TestConflictFilterMatchesAllPairs(t *testing.T) {
 	}
 	for range 150 {
 		var batch []*repair
-		for i := 0; i < 12; i++ {
+		for range 12 {
 			edits := randomEdits(rng, 20)
 			if len(edits) != 0 {
 				batch = append(batch, &repair{file: []string{"a.tf", "b.tf", "c.tf"}[rng.IntN(3)], changes: edits})

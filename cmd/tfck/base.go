@@ -70,7 +70,7 @@ func extractConfiguration(r io.Reader, dir string) error {
 	defer root.Close()
 	for archive := tar.NewReader(r); ; {
 		h, err := archive.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {

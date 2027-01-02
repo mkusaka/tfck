@@ -156,12 +156,12 @@ func TestPlaces(t *testing.T) {
 			t.Fatal(c.pattern, err)
 		}
 		p := place{glob: glob}
-		for _, path := range strings.Fields(c.match) {
+		for path := range strings.FieldsSeq(c.match) {
 			if !p.covers(filepath.FromSlash(abs + "/" + path)) {
 				t.Error(c.pattern, "misses", path)
 			}
 		}
-		for _, path := range strings.Fields(c.miss) {
+		for path := range strings.FieldsSeq(c.miss) {
 			if p.covers(filepath.FromSlash(abs + "/" + path)) {
 				t.Error(c.pattern, "matches", path)
 			}

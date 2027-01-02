@@ -1,0 +1,47 @@
+version: "2"
+linters:
+  # The default ones, and some that find slips or work done for nothing.
+  enable:
+    - errorlint
+    - intrange
+    - modernize
+    - perfsprint
+    - prealloc
+    - unconvert
+    - wastedassign
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*os.Root).Close
+        - os.Remove
+        - os.RemoveAll
+        - (*os.Root).Remove
+        # Their visitors return no diagnostics.
+        - github.com/hashicorp/hcl/v2/hclsyntax.VisitAll
+        - github.com/hashicorp/hcl/v2/hclsyntax.Walk
+    perfsprint:
+      # Only what saves allocations in numbers, not the style of errors.
+      errorf: false
+      string-format: false
+      strconcat: false
+    staticcheck:
+      # Without rewrites that are a matter of taste, and messages of the command
+      # are sentences.
+      checks: [all, -QF*, -ST*]
+  exclusions:
+    rules:
+      # Gobra proves these files and does not know newer syntax.
+      - path: (_policy|internal/provider/range)\.go
+        linters: [intrange, modernize]
+      - path: _test\.go
+        linters: [errcheck, errorlint, prealloc, perfsprint]
+    paths:
+      - internal/builtin/flate125 # Copied from Go.
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

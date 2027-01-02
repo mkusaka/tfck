@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -107,9 +108,7 @@ func TestModuleFilesAndDirectories(t *testing.T) {
 			opt = withFiles(t, opt, map[string]string{name: content})
 			delete(opt.Files, name)
 		}
-		for name, content := range tc.buffer {
-			opt.Files[name] = content
-		}
+		maps.Copy(opt.Files, tc.buffer)
 		if got := found(t, opt); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}

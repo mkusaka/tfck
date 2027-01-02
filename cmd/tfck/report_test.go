@@ -2,10 +2,11 @@ package main
 
 import (
 	"bytes"
-	"github.com/mkusaka/tfck/internal/analysis"
-	"github.com/mkusaka/tfck/internal/lsp"
 	"strings"
 	"testing"
+
+	"github.com/mkusaka/tfck/internal/analysis"
+	"github.com/mkusaka/tfck/internal/lsp"
 )
 
 // A place is printed once, and the reason of skipped checks once.
@@ -44,7 +45,7 @@ variable "y" {
 
 func TestPrintedChanges(t *testing.T) {
 	edit := func(old, new string) lsp.Edit {
-		return lsp.Edit{Place: lsp.Place{File: "a.tf", Line: 2, Column: 3}, Old: old, New: new}
+		return lsp.Edit{File: "a.tf", Line: 2, Column: 3, Old: old, New: new}
 	}
 	at := edit("", "").Place.String()
 	var out bytes.Buffer
@@ -62,11 +63,10 @@ func TestPrintedReport(t *testing.T) {
 	d := func(file, severity string, line int) analysis.Diagnostic {
 		return analysis.Diagnostic{Code: "C", Severity: severity, Message: "m", Range: analysis.Location{File: file, Line: line, Column: 1, EndLine: line, EndColumn: 2}}
 	}
-	report := jsonReport{Report: analysis.Report{
+	report := jsonReport{
 		Diagnostics: []analysis.Diagnostic{d("a b.tf", "info", 1), d("a b.tf", "info", 1), d("a b.tf", "deferred", 2), d("a b.tf", "deferred", 3), d("c.tf", "deferred", 1)},
 		InSource:    []analysis.Diagnostic{d("a b.tf", "warning", 4)},
-		Deferred:    2,
-	}}
+		Deferred:    2}
 	report.Diagnostics[4].Message = "alone"
 	print := func(format string, full bool) string {
 		report.full = full

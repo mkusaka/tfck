@@ -227,9 +227,7 @@ func TestBlocksFromValues(t *testing.T) {
 		{"group", cty.StringVal("x"), "V006"},
 	} {
 		attrs := map[string]cty.Value{}
-		for name, v := range good {
-			attrs[name] = v
-		}
+		maps.Copy(attrs, good)
 		attrs[tc.block] = tc.value
 		ds := r.Validate(t.Context(), "example", attrs)
 		got := ""

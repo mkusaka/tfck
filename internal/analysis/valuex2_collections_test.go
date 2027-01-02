@@ -206,7 +206,7 @@ func TestValueX2BoundsContainConcreteLengths(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 			for n := 2; n <= 4; n++ {
-				for pattern := 0; pattern < 1<<n; pattern++ {
+				for pattern := range 1 << n {
 					vals, byKey := make([]cty.Value, n), make(map[string]cty.Value, n)
 					for i := range vals {
 						vals[i] = cty.NumberIntVal(int64((pattern >> i) & 1))

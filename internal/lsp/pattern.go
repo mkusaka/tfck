@@ -162,7 +162,7 @@ func (h hit) result(root string) Hit {
 		out.MetaVariables.Single[name] = capture(s)
 	}
 	for name, spans := range h.Multi {
-		all := []captured{}
+		all := make([]captured, 0, len(spans))
 		for _, s := range spans {
 			all = append(all, capture(s))
 		}
@@ -492,7 +492,7 @@ func (p *project) withOverrides(root string, hits []hit) []hit {
 		for _, n := range p.nodes(root, h.node.dir) {
 			path := filepath.Join(n.dir, n.file)
 			if n.key == h.node.key && n.idx.override && !slices.ContainsFunc(all, func(x hit) bool { return x.path == path && x.Start == n.start() }) {
-				all = append(all, hit{Match: pattern.Match{Start: n.start(), End: n.end}, path: path, file: n.file, idx: n.idx, node: n})
+				all = append(all, hit{Start: n.start(), End: n.end, path: path, file: n.file, idx: n.idx, node: n})
 			}
 		}
 	}

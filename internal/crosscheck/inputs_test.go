@@ -2,6 +2,7 @@ package crosscheck
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"os"
 	"slices"
@@ -62,9 +63,7 @@ func (c inputCase) combinations() []map[string]string {
 		for _, chosen := range out {
 			for _, v := range inputValues[name] {
 				with := map[string]string{name: v}
-				for k, x := range chosen {
-					with[k] = x
-				}
+				maps.Copy(with, chosen)
 				next = append(next, with)
 			}
 		}

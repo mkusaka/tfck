@@ -66,9 +66,9 @@ func (a *assumption) diagnosticCase() Case {
 }
 
 func describeCases(cases []*assumption, limit int) (string, []Case, int) {
-	var labels []string
-	var details []Case
-	for _, c := range cases[:min(len(cases), limit)] {
+	shown := cases[:min(len(cases), limit)]
+	labels, details := make([]string, 0, len(shown)), make([]Case, 0, len(shown))
+	for _, c := range shown {
 		labels = append(labels, c.label)
 		details = append(details, c.diagnosticCase())
 	}

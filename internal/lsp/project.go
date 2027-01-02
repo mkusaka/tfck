@@ -192,7 +192,6 @@ type target struct {
 	dir, name string
 	at        extentRange // Where the request points.
 	path      string
-	missing   bool
 }
 
 func (p *project) target(dir, name string, pos int) target {

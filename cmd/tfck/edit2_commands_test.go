@@ -125,7 +125,7 @@ func TestCheckSelectionAndOrdering(t *testing.T) {
 		"empty/y.tfvars": "",
 	})
 	t.Chdir(root)
-	if exit, out, stderr := runAt(t, "--format json"); exit != 1 || strings.Index(out, `"file":"b/main.tf"`) < 0 || strings.Index(out, `"file":"b/main.tf"`) > strings.Index(out, `"file":"z/main.tf"`) {
+	if exit, out, stderr := runAt(t, "--format json"); exit != 1 || !strings.Contains(out, `"file":"b/main.tf"`) || strings.Index(out, `"file":"b/main.tf"`) > strings.Index(out, `"file":"z/main.tf"`) {
 		t.Fatal(exit, out, stderr)
 	}
 	if exit, out, stderr := runAt(t, "a/main.tf --fix --dry-run"); exit != 0 || strings.Contains(out, "+++ ") {
@@ -170,7 +170,7 @@ func TestRepairHintsAndDocs(t *testing.T) {
 		{[]fix.Edit{{File: "main.tf"}}, ". Try tfck --fix --unsafe --dry-run for 1 of them, and review the changes\n"},
 	} {
 		var out strings.Builder
-		if err := printReport(&out, "text", jsonReport{Report: analysis.Report{Diagnostics: ds}, Fixed: tc.fixed}); err != nil || !strings.HasSuffix(out.String(), tc.want) {
+		if err := printReport(&out, "text", jsonReport{Diagnostics: ds, Fixed: tc.fixed}); err != nil || !strings.HasSuffix(out.String(), tc.want) {
 			t.Fatal(err, &out)
 		}
 	}

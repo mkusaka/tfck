@@ -45,7 +45,7 @@ output "all" {
 // The time of a declaration excludes that of the ones it needs.
 func TestOwnCost(t *testing.T) {
 	c := &Costs{}
-	m := &module{session: &session{Options: Options{Disk: &Disk{Costs: c}}}}
+	m := &module{session: &session{Disk: &Disk{Costs: c}}}
 	outer := m.measure("local.outer", &decl{})
 	inner := m.measure("local.inner", &decl{})
 	time.Sleep(20 * time.Millisecond)

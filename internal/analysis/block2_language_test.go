@@ -105,7 +105,7 @@ lifecycle {
 	if ds.HasErrors() {
 		t.Fatal(ds)
 	}
-	s := &session{Options: Options{syntaxMemo: new(syntaxMemo)}, sources: map[string][]byte{"main.tf": []byte(src)}, seen: map[string]bool{}, ctx: t.Context()}
+	s := &session{syntaxMemo: new(syntaxMemo), sources: map[string][]byte{"main.tf": []byte(src)}, seen: map[string]bool{}, ctx: t.Context()}
 	m := &module{session: s, base: &hcl.EvalContext{}}
 	m.checkStaticReferences(attributes(f.Body), nil)
 	m.checkNestedReferences(f.Body, nil)
@@ -317,7 +317,7 @@ func TestLockPlatformWarningNeedsOnePlatformHash(t *testing.T) {
 		{`["h1:one", "h1:two"]`, false}, {`["h1:one", "zh:universal"]`, false},
 		{`[]`, false}, {`[null]`, false}, {`[1]`, false}, {`null`, false}, {`"h1:one"`, false}, {`var.hashes`, false},
 	} {
-		s := &session{Options: Options{Cache: new(SyntaxCache)}, sources: map[string][]byte{}, seen: map[string]bool{}}
+		s := &session{Cache: new(SyntaxCache), sources: map[string][]byte{}, seen: map[string]bool{}}
 		src := fmt.Appendf(nil, "provider \"registry.terraform.io/example/sample\" {\n hashes = %s\n}", tc.hashes)
 		(&module{session: s}).checkLockPlatforms(src)
 		if ds := s.report.Diagnostics; (len(ds) == 1) != tc.warn || len(ds) > 1 {

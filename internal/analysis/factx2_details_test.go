@@ -192,7 +192,7 @@ func TestMarkedDiagnosticCannotSuggestAnAttribute(t *testing.T) {
 	}
 	for _, marked := range []bool{false, true} {
 		for _, fixes := range []bool{false, true} {
-			s := &session{Options: Options{FixSources: fixes}, ctx: t.Context(), seen: map[string]bool{}}
+			s := &session{FixSources: fixes, ctx: t.Context(), seen: map[string]bool{}}
 			m := &module{session: s}
 			v := cty.DynamicVal
 			if marked {

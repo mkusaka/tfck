@@ -367,8 +367,8 @@ func FuzzProviderDiagnosticPath(f *testing.F) {
 		}
 		mode %= 3
 		code := []string{"TFCK-V001", "TFCK-V002", "TFCK_EPHEMERAL"}[mode]
-		d := provider.Diagnostic{Attribute: path, Code: code, Details: provider.Details{Suggestion: "replacement"}}
-		m := &module{session: &session{Options: Options{syntaxMemo: new(syntaxMemo)}, ctx: t.Context()}}
+		d := provider.Diagnostic{Attribute: path, Code: code, Suggestion: "replacement"}
+		m := &module{session: &session{syntaxMemo: new(syntaxMemo), ctx: t.Context()}}
 		at, related := m.providerLocation(providerSource{header: head, body: body, attrs: attrs, depth: int(depth)}, &d)
 		want, edit := head, false
 		parts := strings.Split(path, ".")

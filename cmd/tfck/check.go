@@ -338,7 +338,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				opt.Source, opt.BaseSource = provider.LockedSourceFacts(ctx, root), provider.LockedSourceFacts(ctx, opt.Base)
 			}
 			reports[i], errs[i] = analysis.Analyze(ctx, opt)
-			if errs[i] != nil && errs[i] != provider.ErrDuplicateProvider {
+			if errs[i] != nil && !errors.Is(errs[i], provider.ErrDuplicateProvider) {
 				errs[i] = errors.New("Analysis unavailable. Check input files.")
 			} else if errs[i] != nil {
 				errs[i] = errors.New("Provider unavailable")

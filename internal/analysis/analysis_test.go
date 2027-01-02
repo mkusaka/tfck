@@ -150,7 +150,8 @@ func TestDeterminism(t *testing.T) {
 	if err := quick.Check(func(a, b uint16) bool {
 		opt.Files["main.tf"] = fmt.Appendf(nil, "locals { v = toset([%d,%d]) }", a, b)
 		run := func() string { r := check(t, opt); v, _ := json.Marshal([]any{r, r.Nodes}); return string(v) }
-		return run() == run()
+		first, second := run(), run()
+		return first == second
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -662,8 +662,8 @@ func TestRepairableAssumedName(t *testing.T) {
 		{"TFCK-V001", "error", true, true}, {"TFCK-V001", "warning", false, true}, {"TFCK-V001", "deferred", false, false},
 		{"TFCK_EXTRA", "warning", true, true}, {"TFCK-V006", "error", false, false}, {"TFCK_TRY", "warning", false, true},
 	} {
-		d := analysis.Diagnostic{Code: tc.code, Severity: tc.severity}
-		d.Suggestion = "name"
+		d := analysis.Diagnostic{Code: tc.code, Severity: tc.severity,
+			Suggestion: "name"}
 		if Repairable(d, false) != tc.safe || Repairable(d, true) != tc.unsafe {
 			t.Errorf("%s %s", tc.code, tc.severity)
 		}

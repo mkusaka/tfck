@@ -52,7 +52,7 @@ func (m *module) measure(k string, d *decl) func() {
 func (c *Costs) Print(w io.Writer, n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var all []*cost
+	all := make([]*cost, 0, len(c.by))
 	var sum time.Duration
 	for _, x := range c.by {
 		all = append(all, x)

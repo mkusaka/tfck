@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -101,7 +102,7 @@ func keepsCallers(ctx context.Context, root string, callers []analysis.Options, 
 		const maxTrials = 32
 		kept := accepted[:0:0]
 		for i, r := range accepted {
-			if i < maxTrials && fine(append(kept[:len(kept):len(kept)], r)) {
+			if i < maxTrials && fine(append(slices.Clip(kept), r)) {
 				kept = append(kept, r)
 			} else {
 				notes.add(&r, "it causes an error in "+notes.display(filepath.ToSlash(relativeRoot(root, opt.Root)))+", which calls this module")

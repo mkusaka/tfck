@@ -56,7 +56,7 @@ func TestEval2FactsUnderBindings(t *testing.T) {
 	}
 	str, number, dynamic := cty.String, cty.Number, cty.DynamicPseudoType
 	symbol := cty.UnknownVal(str)
-	m := &module{session: &session{Options: Options{Concrete: true}}, items: map[string]*decl{
+	m := &module{session: &session{Concrete: true}, items: map[string]*decl{
 		"var.obj":    {done: true, val: cty.UnknownVal(shape.WithoutOptionalAttributesDeep()), nonNull: true, defaults: defaults},
 		"var.def":    {done: true, val: cty.StringVal("default"), exact: str, origin: "default"},
 		"var.live":   {done: true, val: cty.StringVal("fixed"), exact: str, origin: "assignment"},

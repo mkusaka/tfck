@@ -59,9 +59,7 @@ func provider32Serve(mode string) int {
 	}
 	methods := d.(protoreflect.ServiceDescriptor).Methods()
 	plugin.Serve(&plugin.ServeConfig{
-		HandshakeConfig: plugin.HandshakeConfig{
-			MagicCookieKey: "TF_PLUGIN_MAGIC_COOKIE", MagicCookieValue: os.Getenv("TF_PLUGIN_MAGIC_COOKIE"),
-		},
+		MagicCookieKey: "TF_PLUGIN_MAGIC_COOKIE", MagicCookieValue: os.Getenv("TF_PLUGIN_MAGIC_COOKIE"),
 		VersionedPlugins: map[int]plugin.PluginSet{version: {"provider": provider32Plugin{}}},
 		GRPCServer: func(opts []grpc.ServerOption) *grpc.Server {
 			return grpc.NewServer(append(opts, grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
@@ -152,7 +150,7 @@ func provider32PIDs(t *testing.T, path string, want int) []int {
 		t.Fatal(err)
 	}
 	var pids []int
-	for _, text := range strings.Fields(string(data)) {
+	for text := range strings.FieldsSeq(string(data)) {
 		pid, err := strconv.Atoi(text)
 		if err != nil || pid <= 0 {
 			t.Fatalf("invalid plugin PID %q", text)

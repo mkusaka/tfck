@@ -112,7 +112,7 @@ func TestIgnoreAccounting(t *testing.T) {
 func TestSourceViews(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.tf")
-	m := &module{session: &session{rootDir: dir, Options: Options{Disk: new(Disk), Files: map[string][]byte{"open.tf": []byte("o"), "gone.tf": nil}}}}
+	m := &module{session: &session{rootDir: dir, Disk: new(Disk), Files: map[string][]byte{"open.tf": []byte("o"), "gone.tf": nil}}}
 	read := func(name string) string {
 		b, err := m.source(name)
 		if errors.Is(err, fs.ErrNotExist) {

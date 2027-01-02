@@ -105,8 +105,9 @@ func completer(ctx context.Context, opt analysis.Options) lsp.Completer {
 	return func(root string, files map[string][]byte, kind string, labels, path []string) []lsp.Argument {
 		cfg := opt
 		cfg.Root, cfg.Files = root, files
-		var out []lsp.Argument
-		for _, f := range analysis.Arguments(ctx, cfg, kind, labels, path) {
+		found := analysis.Arguments(ctx, cfg, kind, labels, path)
+		out := make([]lsp.Argument, 0, len(found))
+		for _, f := range found {
 			out = append(out, lsp.Argument{Name: f.Name, Type: f.Type, Required: f.Required, Block: f.Block, Values: f.Values, Limit: f.Limit, Default: f.Default, Replaces: f.Replaces})
 		}
 		return out
@@ -236,7 +237,7 @@ func editorDiagnostics(ctx context.Context, opt analysis.Options, root string, f
 	duplicate := false
 	collect := func(cfg analysis.Options, include func(string) bool) {
 		report, err := analysis.Analyze(ctx, cfg)
-		if err == provider.ErrDuplicateProvider {
+		if errors.Is(err, provider.ErrDuplicateProvider) {
 			duplicate = true
 			return
 		}

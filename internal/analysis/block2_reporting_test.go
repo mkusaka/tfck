@@ -122,7 +122,7 @@ func TestIgnoreProviderAvailability(t *testing.T) {
 		{"TFCK-V008", providerCoverage{}, "", false, false},
 		{"TFCK_REFERENCE", providerCoverage{}, "TFCK_REFERENCE", false, false},
 	} {
-		s := &session{Options: Options{Concrete: tc.concrete}, ignoreProvider: &tc.coverage, sources: map[string][]byte{}, seen: map[string]bool{}}
+		s := &session{Concrete: tc.concrete, ignoreProvider: &tc.coverage, sources: map[string][]byte{}, seen: map[string]bool{}}
 		s.readIgnores("main.tf", []byte("locals {} # tfck:ignore "+tc.code))
 		if tc.deferred != "" {
 			s.add(tc.deferred, "deferred", "not checked", hcl.Range{Filename: "other.tf"})

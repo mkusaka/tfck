@@ -129,7 +129,7 @@ func TestProviderFindingBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, private := range []bool{false, true} {
-		s := &session{Options: Options{Provider: reg, syntaxMemo: new(syntaxMemo)}, sources: map[string][]byte{file: src}, seen: map[string]bool{}}
+		s := &session{Provider: reg, syntaxMemo: new(syntaxMemo), sources: map[string][]byte{file: src}, seen: map[string]bool{}}
 		m := &module{session: s, base: &hcl.EvalContext{}}
 		if private {
 			s.environment = map[string]string{}
@@ -137,7 +137,7 @@ func TestProviderFindingBoundary(t *testing.T) {
 		body := f.Body.(*hclsyntax.Body)
 		origin := providerSource{body: body, attrs: attributes(body), header: hcl.Range{Filename: file, Start: hcl.InitialPos, End: hcl.InitialPos}}
 		m.addProviderDiagnostics("terraform_data", origin, true, nil, []provider.Diagnostic{
-			{Code: "TFCK-V001", Severity: "error", Attribute: field, Message: message, Possible: true, Details: provider.Details{Suggestion: "not an editable nested argument"}},
+			{Code: "TFCK-V001", Severity: "error", Attribute: field, Message: message, Possible: true, Suggestion: "not an editable nested argument"},
 			{Code: "TFCK-V006", Severity: "error", Attribute: field, Message: message},
 			{Code: "TFCK-V003", Severity: "error", Attribute: "target", Message: "invalid dynamic target"},
 			{Code: "TFCK-V002", Severity: "error", Attribute: "target", Message: "missing required argument"},

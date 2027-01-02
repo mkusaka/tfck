@@ -130,7 +130,7 @@ func TestValuesCollectionBoundsMatchEvaluation(t *testing.T) {
 		if ds.HasErrors() {
 			continue
 		}
-		m := &module{session: &session{ctx: t.Context(), Options: Options{syntaxMemo: &syntaxMemo{}}}, base: &hcl.EvalContext{Functions: functions}, items: items}
+		m := &module{session: &session{ctx: t.Context(), syntaxMemo: &syntaxMemo{}}, base: &hcl.EvalContext{Functions: functions}, items: items}
 		b := m.collectionBounds(e, nil, v)
 		if b.lower == 0 && b.upper == valueBounds(cty.DynamicVal).upper {
 			continue

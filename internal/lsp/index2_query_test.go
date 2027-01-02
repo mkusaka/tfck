@@ -307,7 +307,7 @@ locals { unrelated = 1 }
 
 func TestOutermostSpans(t *testing.T) {
 	h := func(path string, a, z int, partial bool) hit {
-		return hit{path: path, Match: pattern.Match{Span: pattern.Span{Start: a, End: z}, Partial: partial}}
+		return hit{path: path, Start: a, End: z, Partial: partial}
 	}
 	first, second, partial, inner, newFile := h("a", 0, 4, false), h("a", 4, 6, false), h("a", 7, 8, true), h("a", 1, 3, false), h("b", 1, 2, false)
 	for _, header := range []bool{false, true} {

@@ -186,7 +186,7 @@ func TestReplacementUsesConvertedValues(t *testing.T) {
 		{"new value marked", `1`, `secret`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &session{Options: Options{syntaxMemo: new(syntaxMemo)}, ctx: t.Context(), seen: map[string]bool{}}
+			s := &session{syntaxMemo: new(syntaxMemo), ctx: t.Context(), seen: map[string]bool{}}
 			m := &module{session: s, base: &hcl.EvalContext{Variables: bindings{"secret": cty.NumberIntVal(2).Mark("sensitive")}}}
 			e := &objectEntry{owner: m}
 			details, got := changedArgument(e, e, &hcl.Attribute{Expr: block2Expr(t, tc.old)}, &hcl.Attribute{Expr: block2Expr(t, tc.new)}, cty.Number)

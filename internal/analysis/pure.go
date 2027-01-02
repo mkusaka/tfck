@@ -27,8 +27,9 @@ type pureValues struct{ entries sync.Map }
 type pureKey [sha256.Size]byte
 
 type pureValue struct {
-	val   cty.Value
-	exact cty.Type
+	val      cty.Value
+	exact    cty.Type
+	unmarked bool // Known to have no marks.
 }
 
 // pureEntry is a value that one analysis computes while others wait for it. It
@@ -45,9 +46,15 @@ func (m *module) pureLocal(k string, d *decl) cty.Value {
 	key, ok := m.fingerprint(k)
 	found := m.shared(key, ok, func() pureValue {
 		v := m.eval(d.expr, nil)
-		return pureValue{v, m.exactType(d.expr, nil, 0)}
+		return pureValue{val: v, exact: m.exactType(d.expr, nil, 0)}
 	})
 	d.exact = found.exact
+	if found.unmarked {
+		if m.payloads == nil {
+			m.payloads = map[string]bool{}
+		}
+		m.payloads[k] = false // See clean. Large tables take long to search.
+	}
 	return found.val
 }
 
@@ -74,7 +81,8 @@ func (m *module) shared(key pureKey, pure bool, eval func() pureValue) pureValue
 			defer close(own.done)
 			before := m.reported
 			found := eval()
-			own.pureValue, own.usable = found, m.reported == before && !found.val.ContainsMarked()
+			found.unmarked = !found.val.ContainsMarked()
+			own.pureValue, own.usable = found, m.reported == before && found.unmarked
 			return found
 		}
 		entry = x.(*pureEntry)

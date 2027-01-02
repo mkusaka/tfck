@@ -62,7 +62,7 @@ func inspect(command string) func([]string, io.Writer, io.Writer) int {
 		defer release()
 		opt.Trace, opt.Query = true, operand
 		r, err := analysis.Analyze(ctx, opt)
-		if err == provider.ErrDuplicateProvider {
+		if errors.Is(err, provider.ErrDuplicateProvider) {
 			return failure(errOut, "Provider unavailable")
 		}
 		if err != nil {

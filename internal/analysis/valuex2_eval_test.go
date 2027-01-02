@@ -16,7 +16,7 @@ func TestValueX2NullOperandScope(t *testing.T) {
 	maybe := cty.UnknownVal(cty.String)
 	obj := cty.ObjectVal(bindings{"nullable": maybe})
 	ctx := &hcl.EvalContext{Variables: bindings{"each": cty.ObjectVal(bindings{"value": obj})}}
-	m := &module{session: &session{Options: Options{Strict: true}}, items: map[string]*decl{
+	m := &module{session: &session{Strict: true}, items: map[string]*decl{
 		"var.x": {done: true, val: maybe}, "local.x": {done: true, val: maybe},
 		"var.null": {done: true, val: cty.NullVal(cty.String)}, "var.object": {done: true, val: obj},
 		"var.sure": {done: true, val: cty.UnknownVal(cty.String).RefineNotNull()},
@@ -102,7 +102,7 @@ func TestValueX2NullValidation(t *testing.T) {
 }
 
 func TestValueX2OptionalLiteralKeys(t *testing.T) {
-	m := &module{session: &session{Options: Options{Strict: true}}}
+	m := &module{session: &session{Strict: true}}
 	defs := &typeexpr.Defaults{DefaultValues: map[string]cty.Value{
 		"plain": cty.StringVal("fallback"), "none": cty.NullVal(cty.String), "4": cty.StringVal("fallback"),
 	}}

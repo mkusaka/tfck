@@ -27,7 +27,7 @@ func FuzzEval2VariableFile(f *testing.F) {
 		if json {
 			name += ".json"
 		}
-		m := &module{session: &session{ctx: t.Context(), Options: Options{Files: map[string][]byte{name: []byte(src)}}}}
+		m := &module{session: &session{ctx: t.Context(), Files: map[string][]byte{name: []byte(src)}}}
 		old := cty.StringVal("base")
 		base := assumption{values: map[string]input{"key": {v: old}}, sources: map[string][]byte{}}
 		got, ok := m.withVariableFile(base, name)

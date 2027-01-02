@@ -76,7 +76,7 @@ func TestDiagnoseBase(t *testing.T) {
 				t.Fatal(code, out.String(), errOut.String())
 			}
 			var got []string
-			for _, m := range regexp.MustCompile("(?m)^(app/)?main.tf:(\\d+):\\d+ warning \\[(TFCK_(?:UNMOVED|INTERFACE))\\]").FindAllStringSubmatch(out.String(), -1) {
+			for _, m := range regexp.MustCompile(`(?m)^(app/)?main.tf:(\d+):\d+ warning \[(TFCK_(?:UNMOVED|INTERFACE))\]`).FindAllStringSubmatch(out.String(), -1) {
 				got = append(got, m[1]+m[3]+":"+m[2])
 			}
 			slices.Sort(got)

@@ -12,7 +12,7 @@ func TestRange(t *testing.T) {
 
 // Enumerate every possible concretization of each partially known count.
 func TestCardinality(t *testing.T) {
-	for low := 0; low <= 10; low++ {
+	for low := range 11 {
 		for high := low; high <= 10; high++ {
 			for _, exact := range []bool{false, true} {
 				ok, invalid := false, false
@@ -34,7 +34,7 @@ func TestCardinality(t *testing.T) {
 
 func TestConditionalPresence(t *testing.T) {
 	for _, values := range [][]bool{{true}, {false}, {true, false}} {
-		for low := 0; low <= 3; low++ {
+		for low := range 4 {
 			for high := low; high <= 3; high++ {
 				for _, requireSubject := range []bool{false, true} {
 					ok, invalid := false, false

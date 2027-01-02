@@ -403,17 +403,17 @@ func separator(r rune) bool {
 }
 func (m *module) completion(idx *index, pos int) any {
 	prefix := idx.text[len(strings.TrimRightFunc(idx.text[:pos], func(c rune) bool { return !separator(c) })):pos]
-	root, partial, ok := strings.Cut(prefix, ".")
+	partial := prefix
+	root, _, ok := strings.Cut(prefix, ".")
 	candidates := map[string]bool{}
 	if idx.input {
-		root, partial, ok = "var", prefix, true
+		root, ok = "var", true
 		for k := range m.addresses {
 			if name, found := strings.CutPrefix(k, "var."); found {
 				candidates[name] = true
 			}
 		}
 	} else if !ok {
-		partial = prefix
 		for k := range builtin.Functions("") {
 			candidates[k] = true
 		}

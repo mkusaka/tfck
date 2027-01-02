@@ -139,8 +139,8 @@ func TestSelectedFix(t *testing.T) {
 			t.Error(args, code, out, stderr)
 		}
 	}
-	at := strings.LastIndex(source, "nmae")
-	want := source[:at] + "name" + source[at+4:]
+	before, after, _ := strings.CutLast(source, "nmae")
+	want := before + "name" + after
 	if code, out, stderr := runAt(t, "main.tf:3:1 --fix"); code != 0 || fixRead(t, root, "main.tf") != want {
 		t.Fatal(code, out, stderr, fixRead(t, root, "main.tf"))
 	}

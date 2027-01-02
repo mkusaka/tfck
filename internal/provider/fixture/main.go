@@ -127,7 +127,7 @@ func (fixtureProvider) ValidateResourceConfig(_ context.Context, req *v6.Validat
 		return validateProbe(req)
 	}
 	result := &v6.ValidateResourceConfigResponse{}
-	schema, _ := (fixtureProvider{}).GetProviderSchema(nil, nil)
+	schema, _ := (fixtureProvider{}).GetProviderSchema(context.Background(), nil)
 	v, err := req.Config.Unmarshal(schema.ResourceSchemas["fixture_item"].ValueType())
 	if err != nil {
 		return nil, err

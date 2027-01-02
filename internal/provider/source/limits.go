@@ -63,7 +63,7 @@ func (s *reader) texts(sc scope, e ast.Expr, depth int) (out []string, ok bool) 
 		}
 		fun, typ := typeArgument(call.Fun)
 		callee := s.callee(sc.file, &ast.CallExpr{Fun: fun})
-		name := ""
+		var name string
 		if callee != nil {
 			name = callee.decl.Name.Name
 		} else if name = identName(fun); name != "append" {

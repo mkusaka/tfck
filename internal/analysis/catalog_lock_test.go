@@ -96,7 +96,7 @@ resource "aws_sqs_queue" "sample" { delay_seconds = 999 }`),
 		}
 	})
 	t.Run("only provider codes carry provenance", func(t *testing.T) {
-		s := &session{Options: Options{Provider: r}, seen: map[string]bool{}, ruleSource: "aws_sqs_queue"}
+		s := &session{Provider: r, seen: map[string]bool{}, ruleSource: "aws_sqs_queue"}
 		s.add("TFCK_SCOPE", "deferred", "not checked", hcl.Range{})
 		if d := s.report.Diagnostics[0]; d.Provider != "" || d.ProviderVersion != "" {
 			t.Fatal("unrelated finding inherited catalog provenance")

@@ -66,7 +66,7 @@ func FuzzTerraformTestFile(f *testing.F) {
 			generated = fmt.Sprintf(`{"variables":{"sample":-1},"run":{"check":{"command":"plan","variables":{"sample":%d}}}}`, value)
 			parse = func(text string) (*hcl.File, hcl.Diagnostics) { return hcljson.Parse([]byte(text), name) }
 		}
-		s := &session{Options: Options{syntaxMemo: new(syntaxMemo)}, ctx: t.Context(), seen: map[string]bool{}, sources: map[string][]byte{}}
+		s := &session{syntaxMemo: new(syntaxMemo), ctx: t.Context(), seen: map[string]bool{}, sources: map[string][]byte{}}
 		m := &module{session: s, base: &hcl.EvalContext{}}
 		f, ds := parse(generated)
 		if ds.HasErrors() {
@@ -107,7 +107,7 @@ func FuzzJSONActionConfig(f *testing.F) {
 			t.Skip()
 		}
 		key := provider.ResourceKey("registry.terraform.io/hashicorp/ex", "action.ex_run")
-		s := &session{Options: Options{Provider: reg, syntaxMemo: new(syntaxMemo)}, seen: map[string]bool{}, sources: map[string][]byte{}, ctx: t.Context(), budget: 100}
+		s := &session{Provider: reg, syntaxMemo: new(syntaxMemo), seen: map[string]bool{}, sources: map[string][]byte{}, ctx: t.Context(), budget: 100}
 		m := &module{session: s, base: &hcl.EvalContext{}}
 		f, ds := hcljson.Parse([]byte(fmt.Sprintf(`{"arg":1,"step":[{"n":%d}]}`, n)), "main.tf.json")
 		if ds.HasErrors() {

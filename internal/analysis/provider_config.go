@@ -59,7 +59,6 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 	local := b.Labels[0]
 	address := m.localProviderAddress(local)
 	meta, config := m.configBody(b.Body, providerMeta)
-	attrs := attributes(config)
 	ref := local
 	if alias := meta.Attributes["alias"]; alias != nil {
 		v, ds := alias.Expr.Value(nil)
@@ -83,7 +82,7 @@ func (m *module) checkProviderConfig(b *hcl.Block) {
 	}
 	t := m.Provider.Type(key)
 	config = m.nativeConfig(config, key)
-	attrs = m.attributesOf(config)
+	attrs := m.attributesOf(config)
 	vals := bindings{}
 	for _, name := range sorted(attrs) {
 		a := attrs[name]

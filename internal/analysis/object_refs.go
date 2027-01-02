@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -128,9 +129,9 @@ func (m *module) checkCalls(e hcl.Expression) {
 		switch {
 		case x.ExpandFinal:
 		case len(x.Args) < least:
-			add("Not enough function arguments for "+name, provider.Details{Expected: fmt.Sprintf("at least %d", least), Actual: fmt.Sprint(len(x.Args))}, x.CloseParenRange)
+			add("Not enough function arguments for "+name, provider.Details{Expected: fmt.Sprintf("at least %d", least), Actual: strconv.Itoa(len(x.Args))}, x.CloseParenRange)
 		case len(x.Args) > least && f.VarParam() == nil:
-			add("Too many function arguments for "+name, provider.Details{Expected: fmt.Sprint(least), Actual: fmt.Sprint(len(x.Args))}, x.Args[least].Range())
+			add("Too many function arguments for "+name, provider.Details{Expected: strconv.Itoa(least), Actual: strconv.Itoa(len(x.Args))}, x.Args[least].Range())
 		}
 		return nil
 	})
