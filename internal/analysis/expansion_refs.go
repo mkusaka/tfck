@@ -278,6 +278,45 @@ func (w *expansionWalk) expr(m *module, e hcl.Expression, path hcl.Traversal, ke
 				return walk(x.Args[0], nil, keys)
 			}
 		}
+		if !x.ExpandFinal && len(x.Args) > 0 {
+			first := x.Args[0]
+			switch name {
+			case "sort", "reverse", "slice", "formatlist": // As long as the lists, with unknown elements.
+				if len(path) == 0 && keys {
+					lists := x.Args
+					dep := expansionPlan
+					switch name {
+					case "slice":
+						lists, dep = x.Args[:1], values(x.Args[1:], false)
+					case "formatlist":
+						lists, dep = x.Args[1:], value(first)
+						if dep == expansionApply {
+							dep = expansionPlan // Only the texts depend on it.
+						}
+					}
+					return max(dep, values(lists, true))
+				}
+			case "one":
+				return walk(first, elementPath(path), keys)
+			case "element":
+				if lit := literal(x.Args[len(x.Args)-1]); len(x.Args) == 2 && lit != nil {
+					return walk(first, append(hcl.Traversal{hcl.TraverseIndex{Key: lit.Val}}, path...), keys)
+				}
+			case "lookup":
+				if key := constantText(x.Args[min(1, len(x.Args)-1)]); len(x.Args) > 1 && key != "" {
+					if dep := walk(first, append(hcl.Traversal{hcl.TraverseIndex{Key: cty.StringVal(key)}}, path...), keys); dep == expansionApply {
+						return dep
+					}
+				}
+			case "try", "can", "coalesce": // Whether the first one counts is not known either.
+				if dep := value(first); dep == expansionApply {
+					return dep
+				}
+			}
+			if wholeResult[name] || name == "flatten" && !keys && len(path) == 0 || (name == "sort" || name == "reverse" || name == "slice" || name == "formatlist") && !keys {
+				return values(x.Args, false)
+			}
+		}
 		if !x.ExpandFinal && len(path) == 0 {
 			switch name {
 			case "merge", "concat":
@@ -296,6 +335,25 @@ func (w *expansionWalk) expr(m *module, e hcl.Expression, path hcl.Traversal, ke
 		}
 	}
 	return expansionUnknown
+}
+
+// wholeResult lists functions whose result is unknown as a whole, including its
+// length, if any part of an argument is. Checked with terraform plan.
+var wholeResult = map[string]bool{
+	"abs": true, "base64decode": true, "base64encode": true, "base64gzip": true, "base64sha256": true, "base64sha512": true, "basename": true,
+	"ceil": true, "chomp": true, "cidrhost": true, "cidrnetmask": true, "cidrsubnet": true, "compact": true, "dirname": true, "distinct": true,
+	"endswith": true, "floor": true, "format": true, "formatdate": true, "indent": true, "join": true, "jsondecode": true, "jsonencode": true,
+	"lower": true, "matchkeys": true, "md5": true, "parseint": true, "regex": true, "regexall": true, "replace": true, "setintersection": true,
+	"setsubtract": true, "setunion": true, "sha1": true, "sha256": true, "sha512": true, "split": true, "startswith": true, "strcontains": true,
+	"strrev": true, "substr": true, "title": true, "trim": true, "trimprefix": true, "trimspace": true, "trimsuffix": true, "upper": true,
+	"urlencode": true, "uuidv5": true, "yamldecode": true, "yamlencode": true,
+}
+
+func constantText(e hcl.Expression) string {
+	if v, ds := e.Value(nil); !ds.HasErrors() && v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
+		return v.AsString()
+	}
+	return ""
 }
 
 func joinTraversal(a, b hcl.Traversal) hcl.Traversal {

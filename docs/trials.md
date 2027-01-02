@@ -25,7 +25,7 @@ With 1,800 mistakes in up to 95 modules for AWS, Google Cloud and Azure, Terrafo
 
 The same mistakes were put into 33 examples of public AWS and Google Cloud modules, which set realistic inputs and call the module in their repository. `terraform test` with mock providers then planned each without credentials. In concrete mode, of 393 mistakes that fail `validate` or the plan, tfck reports 388 as errors and 2 as warnings. It misses 3: two values in the rules of a default network ACL, which it reads now, and `element` on an empty list in a resource whose count depends on a data source. All 18 errors of tfck in examples that still could be planned point to the mistake, in code that the plan did not evaluate.
 
-A second run changed values instead of names: empty and null values, numbers out of range, other types, duplicate and missing entries, and values that are only known after apply. It used 330 public examples that can be planned with mock providers, without credentials or a network. Of 313 changes that made the plan fail, tfck reports 296 as errors and 10 as warnings. Eight of the other 17 lead a value that is only known after apply through several locals or modules to a `count` or `for_each`.
+A second run changed values instead of names: empty and null values, numbers out of range, other types, duplicate and missing entries, and values that are only known after apply. It used 330 public examples that can be planned with mock providers, without credentials or a network. Of 653 changes that made the plan fail, tfck reports 606 as errors and 33 as warnings, most of the latter for values that are only known after apply and reach a `count` or `for_each`. It says nothing about 14, each for another reason.
 
 ### Failing plans
 

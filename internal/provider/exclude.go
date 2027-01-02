@@ -176,6 +176,45 @@ func lacks(re *syntax.Regexp, r rune) bool {
 }
 
 // HasAttribute reports whether references can read a name from a type.
+// OtherKind returns the resource type that an argument is named after, such as
+// aws_subnet for subnet_id, if the ID of the given type is a mistake there. The
+// name alone has to decide, so a type with a word of that name, such as
+// aws_default_subnet, and one that is deprecated do not count.
+func (r *Registry) OtherKind(resource, argument, from string) string {
+	argument = argument[strings.LastIndexByte(argument, '.')+1:]
+	kind, ok := strings.CutSuffix(strings.TrimSuffix(argument, "s"), "_id")
+	if !ok {
+		return ""
+	}
+	address, typ := resourceParts(qualifiedResource(resource))
+	other, given := resourceParts(qualifiedResource(from))
+	typ, given = strings.TrimPrefix(typ, "data."), strings.TrimPrefix(given, "data.")
+	prefix, _, _ := strings.Cut(typ, "_")
+	if address != other || !strings.HasPrefix(given, prefix+"_") {
+		return ""
+	}
+	// The name can have more words in front, as in source_security_group_id.
+	want := prefix + "_" + kind
+	b := r.declaredSchema(ResourceKey(address, want))
+	for b == nil {
+		if _, kind, ok = strings.Cut(kind, "_"); !ok {
+			return ""
+		}
+		want = prefix + "_" + kind
+		b = r.declaredSchema(ResourceKey(address, want))
+	}
+	if b.deprecated {
+		return ""
+	}
+	words := strings.Split(given, "_")[1:]
+	for _, word := range strings.Split(want, "_")[1:] {
+		if slices.Contains(words, word) {
+			return "" // Related, such as aws_kms_alias for kms_key_id.
+		}
+	}
+	return want
+}
+
 func (r *Registry) HasAttribute(resource, name string) bool {
 	_, ok := r.field(resource, name)
 	return ok

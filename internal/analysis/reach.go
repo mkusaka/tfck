@@ -282,7 +282,7 @@ func (r *reach) attribute(m *module, d *decl, tr hcl.Traversal, field []string, 
 		return
 	}
 	resource := m.resourceSchema(d.block, attrs)
-	if attrs[field[0]] == nil && (field[0] != "id" || m.Provider.ID(resource) == nil) {
+	if attrs[field[0]] == nil && (field[0] != "id" || !m.Provider.HasAttribute(resource, "id")) {
 		return
 	}
 	r.attributes = append(r.attributes, attributeReach{resource, field[0], referenceKey(tr), tr.SourceRange()})
@@ -435,6 +435,15 @@ func (m *module) checkReachable(resource, path string, attrs hcl.Attributes, sco
 		if len(rules) == 0 && !live && want == cty.DynamicPseudoType || len(m.syntaxOf(a.Expr).variables) == 0 {
 			continue
 		}
+		if list, ok := unparen(a.Expr).(*hclsyntax.TupleConsExpr); ok && strings.HasSuffix(name, "_ids") {
+			for _, e := range list.Exprs {
+				r := reach{steps: 64}
+				r.walk(m, e, nil, nil)
+				for _, from := range r.attributes {
+					m.reportAttribute(from, nil, resource, path+name, e.Range())
+				}
+			}
+		}
 		if v := m.valueForMarks(a.Expr, scope); v.IsKnown() || v.ContainsMarked() {
 			continue
 		}
@@ -532,14 +541,24 @@ func (m *module) reportAttribute(from attributeReach, rules []provider.Constrain
 		limits = m.Provider.ID(from.resource)
 	}
 	has, wants, ok := provider.Excludes(limits, rules)
+	kind := ""
+	if !ok && from.path == "id" && !slices.ContainsFunc(rules, func(c provider.Constraint) bool { return c.Kind == "regex" || c.Kind == "format" }) {
+		kind = m.Provider.OtherKind(resource, name, from.resource) // Nothing but the name tells.
+	}
 	key := probeKey{"reach " + resource, name, from.address + "." + from.path, from.at}
-	if !ok || m.probed[key] {
+	if !ok && kind == "" || m.probed[key] {
 		return
 	}
 	if m.probed == nil {
 		m.probed = map[probeKey]bool{}
 	}
 	m.probed[key] = true
+	if kind != "" {
+		m.possible++
+		m.addDetails(provider.Details{Expected: "the ID of " + kind, Actual: from.address + ".id"}, "TFCK_VALUE", "warning", from.address+".id is the ID of another kind of resource than "+name+" is named after", from.at, use)
+		m.possible--
+		return
+	}
 	details := provider.Details{Expected: wants.Expectation(name), Actual: has.Expectation(from.path)}
 	if other := strings.ToLower(wants.Pattern); wants.Kind == "format" && m.Provider.HasAttribute(from.resource, other) {
 		details.Expected += ", such as " + from.address + "." + other
