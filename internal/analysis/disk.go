@@ -1,12 +1,14 @@
 package analysis
 
 import (
+	"crypto/sha256"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/mkusaka/tfck/internal/builtin"
 )
 
@@ -17,7 +19,9 @@ type Disk struct {
 	files, dirs, links, manifests, locks, prints memo
 	functions                                    builtin.Reads
 	pure                                         pureValues
-	Costs                                        *Costs // Optional.
+	syntax                                       memo       // Parsed files by name and content.
+	facts                                        syntaxMemo // About these files.
+	Costs                                        *Costs     // Optional.
 }
 
 func (d *Disk) ReadFile(path string) ([]byte, error) {
@@ -38,6 +42,22 @@ func (d *Disk) ReadDir(path string) ([]os.DirEntry, error) {
 		}
 		return entries, err
 	})
+}
+
+type syntaxTree struct {
+	file        *hcl.File
+	diagnostics hcl.Diagnostics
+}
+
+// parsed keeps a syntax tree for other roots that see the same file under the
+// same name, such as the module that all examples call.
+func (d *Disk) parsed(name string, src []byte, parse func() (*hcl.File, hcl.Diagnostics)) (*hcl.File, hcl.Diagnostics) {
+	digest := sha256.Sum256(src)
+	t, _ := once(&d.syntax, name+"\x00"+string(digest[:]), func() (syntaxTree, error) {
+		f, ds := parse()
+		return syntaxTree{f, ds}, nil
+	})
+	return t.file, t.diagnostics
 }
 
 func (d *Disk) evalSymlinks(path string) (string, error) {
