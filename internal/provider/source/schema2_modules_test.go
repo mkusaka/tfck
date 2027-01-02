@@ -40,14 +40,14 @@ func TestRangeRetriesAndClosesBody(t *testing.T) {
 			http.DefaultClient = &http.Client{Transport: schema2Transport(func(r *http.Request) (*http.Response, error) {
 				attempts++
 				if mode == "retry" && attempts == 3 {
-					return &http.Response{StatusCode: 206, Header: http.Header{"Content-Range": []string{"bytes 0-3/4"}}, Body: io.NopCloser(strings.NewReader("test"))}, nil
+					return &http.Response{StatusCode: http.StatusPartialContent, Header: http.Header{"Content-Range": []string{"bytes 0-3/4"}}, Body: io.NopCloser(strings.NewReader("test"))}, nil
 				}
 				if mode == "cancel from transport" {
 					cancel()
 				}
 				body := new(schema2ReadError)
 				bodies = append(bodies, body)
-				return &http.Response{StatusCode: 206, Header: http.Header{"Content-Range": []string{"bytes 0-3/4"}}, Body: body}, nil
+				return &http.Response{StatusCode: http.StatusPartialContent, Header: http.Header{"Content-Range": []string{"bytes 0-3/4"}}, Body: body}, nil
 			})}
 			r := &rangeReader{ctx: ctx, url: "https://example.com/archive.zip"}
 			for range 2 {

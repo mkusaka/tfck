@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,7 +115,7 @@ func TestStopCancelsPendingAnalyzer(t *testing.T) {
 				send(object{"method": "shutdown", "id": 1})
 				select {
 				case response := <-output:
-					if !bytes.Contains([]byte(response), []byte(`"result":null`)) {
+					if !strings.Contains(response, `"result":null`) {
 						t.Fatal("invalid shutdown response")
 					}
 				case <-time.After(3 * time.Second):

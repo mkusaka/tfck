@@ -135,7 +135,7 @@ func run(dir string, by []string, only *regexp.Regexp, jobs int) (int, error) {
 	var suites []suite
 	for i, d := range append([]string{dir}, by...) {
 		s := suite{dir: d, binary: filepath.Join(scratch, "test"+strconv.Itoa(i))}
-		if out, err := exec.Command("go", "test", "-c", "-overlay", filepath.Join(scratch, "overlay.json"), "-o", s.binary, "./"+filepath.ToSlash(filepath.Clean(d))).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(context.Background(), "go", "test", "-c", "-overlay", filepath.Join(scratch, "overlay.json"), "-o", s.binary, "./"+filepath.ToSlash(filepath.Clean(d))).CombinedOutput(); err != nil {
 			return 0, fmt.Errorf("build %s: %s", d, out)
 		}
 		out, err := s.command(context.Background(), "-test.list", ".").Output()

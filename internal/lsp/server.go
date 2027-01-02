@@ -659,15 +659,15 @@ func (s *server) answerDocument(msg message, root, name string, w *workspace, p 
 		if err != nil {
 			return nil, 0
 		}
-		result, code := m.request(msg.Method, root, name, open, p)
+		result, code := m.request(msg.Method, name, p)
 		if more, ok := result.([]object); ok && len(items) > 0 {
-			result = append(items, more...)
+			result = slices.Concat(items, more)
 		}
 		return result, code
 	})
 }
 
-func (m *module) request(method, root, name string, open map[string]buffer, p params) (any, int) {
+func (m *module) request(method, name string, p params) (any, int) {
 	idx := m.files[name]
 	if name == ".terraform.lock.hcl" {
 		return nil, 0

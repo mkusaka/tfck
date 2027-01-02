@@ -229,7 +229,7 @@ locals { y = local.missing }
 	} {
 		d := m.files[tc.name].document
 		i := strings.Index(d.text, tc.needle)
-		got, code := m.request("textDocument/hover", ".", tc.name, nil, params{Position: d.pos(i + tc.edge)})
+		got, code := m.request("textDocument/hover", tc.name, params{Position: d.pos(i + tc.edge)})
 		if code != 0 {
 			t.Fatalf("hover returned %d", code)
 		}

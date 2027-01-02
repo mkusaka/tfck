@@ -106,9 +106,9 @@ output "four" { value = local.ordinary }
 	}
 	for _, name := range []string{"local.marked", "local.ephemeral", "local.protected", "local.ordinary"} {
 		i := strings.Index(source, name)
-		hover, _ := m.request("textDocument/hover", ".", "main.tf", nil, params{Position: d.pos(i + len(name))})
+		hover, _ := m.request("textDocument/hover", "main.tf", params{Position: d.pos(i + len(name))})
 		// Request member completion at the same expression with a trailing dot.
-		completion, _ := m.request("textDocument/completion", ".", "main.tf", nil, params{Position: d.pos(i + len(name))})
+		completion, _ := m.request("textDocument/completion", "main.tf", params{Position: d.pos(i + len(name))})
 		members := m.completion(parse("main.tf", newDocument(name+".")), len(name)+1)
 		for _, result := range []any{hover, completion, members} {
 			encoded, err := json.Marshal(result)
@@ -143,7 +143,7 @@ func TestNavigation(t *testing.T) {
 			}
 			return v
 		}
-		v, code := m.request("textDocument/"+method, t.TempDir(), "b.tf", nil, p)
+		v, code := m.request("textDocument/"+method, "b.tf", p)
 		if code != 0 {
 			t.Fatalf("%s failed", method)
 		}
@@ -426,7 +426,7 @@ locals {
 		"var.cfg.nested.n":    "missing or null uses the default",
 	} {
 		p := params{Position: d.pos(strings.LastIndex(source, path) + len(path))}
-		result, code := m.request("textDocument/hover", "", "main.tf", nil, p)
+		result, code := m.request("textDocument/hover", "main.tf", p)
 		if code != 0 {
 			t.Fatal(path)
 		}

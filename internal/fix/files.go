@@ -133,7 +133,7 @@ func withParent(root *os.Root, name string, fn func(*os.Root, string) error) err
 		if err != nil {
 			return errors.New("cannot open source directory")
 		}
-		defer sub.Close()
+		defer sub.Close() //nolint:gocritic // fn needs the last one, and it pins the others.
 		opened, err := sub.Stat(".")
 		if err != nil || !os.SameFile(st, opened) {
 			return errors.New("source directory changed before writing")

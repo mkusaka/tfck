@@ -201,7 +201,7 @@ func TestTypesAndContracts(t *testing.T) {
 		{75, "count.", ""},
 	} {
 		at := position{tc.line, strings.Index(lines[tc.line], tc.after) + len(tc.after)}
-		result, code := m.request("textDocument/hover", "", "main.tf", nil, params{Position: at})
+		result, code := m.request("textDocument/hover", "main.tf", params{Position: at})
 		got := ""
 		if h, ok := result.(object); ok {
 			r := h["range"].(span)

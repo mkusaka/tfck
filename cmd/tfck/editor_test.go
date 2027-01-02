@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"github.com/mkusaka/tfck/internal/provider"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +9,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/mkusaka/tfck/internal/provider"
 
 	"github.com/mkusaka/tfck/internal/analysis"
 	"github.com/mkusaka/tfck/internal/lsp"

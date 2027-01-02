@@ -125,15 +125,15 @@ func FuzzReplacementTemplate(f *testing.F) {
 		}
 		part := string(hclwrite.TokensForValue(cty.StringVal("x" + suffix)).Bytes())
 		tmpl := `"${var.name}` + part[1:]
-		a, ok := templateText(nil, block2Expr(t, tmpl))
-		b, ok2 := templateText(nil, block2Expr(t, "("+tmpl+")"))
-		c, ok3 := templateText(nil, block2Expr(t, strings.Replace(tmpl, "var.name", "var.other", 1)))
-		d, ok4 := templateText(nil, block2Expr(t, strings.TrimSuffix(tmpl, `"`)+`z"`))
+		a, ok := templateText(block2Expr(t, tmpl))
+		b, ok2 := templateText(block2Expr(t, "("+tmpl+")"))
+		c, ok3 := templateText(block2Expr(t, strings.Replace(tmpl, "var.name", "var.other", 1)))
+		d, ok4 := templateText(block2Expr(t, strings.TrimSuffix(tmpl, `"`)+`z"`))
 		if !ok || !ok2 || !ok3 || !ok4 || a != b || a.literals != c.literals || a.references == c.references || a.literals == d.literals || a.references != d.references {
 			t.Fatalf("template parts do not track text and references independently: %q", tmpl)
 		}
 		if e, ds := hclsyntax.ParseExpression([]byte(src), "main.tf", hcl.InitialPos); !ds.HasErrors() {
-			_, _ = templateText(nil, e)
+			_, _ = templateText(e)
 		}
 	})
 }

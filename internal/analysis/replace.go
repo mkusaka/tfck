@@ -271,14 +271,14 @@ func changedArgument(old, now *objectEntry, was, is *hcl.Attribute, t cty.Type) 
 		}
 		return details, !a.RawEquals(b)
 	}
-	a, ok := templateText(old.owner, was.Expr)
-	b, ok2 := templateText(now.owner, is.Expr)
+	a, ok := templateText(was.Expr)
+	b, ok2 := templateText(is.Expr)
 	return provider.Details{}, ok && ok2 && a.references == b.references && a.literals != b.literals
 }
 
 type templateParts struct{ literals, references string }
 
-func templateText(m *module, e hcl.Expression) (out templateParts, ok bool) {
+func templateText(e hcl.Expression) (out templateParts, ok bool) {
 	t, ok := unparen(e).(*hclsyntax.TemplateExpr)
 	if !ok {
 		return out, false

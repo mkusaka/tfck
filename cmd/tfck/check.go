@@ -376,7 +376,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		if betweenErr != nil {
 			return fail(errors.New("Analysis unavailable. Check input files."))
 		}
-		roots, reports = append(roots, where.top), append(reports, between)
+		roots, reports = append(roots, where.top), append(reports, between) //nolint:makezero // Each root has filled its report by now.
 	}
 	merged := analysis.Report{Version: "1.0", Diagnostics: []analysis.Diagnostic{}}
 	seen, hidden := map[string]bool{}, map[string]bool{}

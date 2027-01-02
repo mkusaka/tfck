@@ -1,14 +1,41 @@
 version: "2"
 linters:
-  # The default ones, and some that find slips or work done for nothing.
+  # The default ones, and others that find mistakes or work done for nothing.
+  # Left out are those about style, and those whose findings here are intended:
+  # nilerr and nilnil (what cannot be read is skipped), forcetypeassert (values
+  # of sync.Map), exhaustive (tokens of HCL).
   enable:
+    # Mistakes
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - durationcheck
     - errorlint
+    - fatcontext
+    - gocheckcompilerdirectives
+    - gochecksumtype
+    - gocritic
+    - gosec
+    - makezero
+    - misspell
+    - nilnesserr
+    - noctx
+    - nolintlint
+    - nosprintfhostport
+    - reassign
+    - unparam
+    - usetesting
+    - wastedassign
+    # Newer or faster ways to say the same
+    - exptostd
     - intrange
+    - mirror
     - modernize
     - perfsprint
     - prealloc
     - unconvert
-    - wastedassign
+    - usestdlibvars
   settings:
     errcheck:
       exclude-functions:
@@ -24,6 +51,32 @@ linters:
         # Their visitors return no diagnostics.
         - github.com/hashicorp/hcl/v2/hclsyntax.VisitAll
         - github.com/hashicorp/hcl/v2/hclsyntax.Walk
+    gocritic:
+      enabled-tags: [diagnostic, performance]
+      disabled-checks:
+        - commentedOutCode # Comments quote the code of providers.
+        - hugeParam # The values are copied rarely. Profiles show none of them.
+        - ifElseChain
+        - rangeValCopy
+        - sloppyReassign
+        - weakCond # Matches of a regular expression have a fixed length.
+    gosec:
+      excludes:
+        - G104 # See errcheck.
+        - G110 # Archives of the user's own repository.
+        - G115 # Lengths and bounds that were checked.
+        - G204 # Running terraform, git and providers is the purpose.
+        - G301 # Directories of the user's configuration.
+        - G304 # So is reading the files that are named.
+        - G401 # Terraform has functions for md5 and sha1.
+        - G501
+        - G505
+        - G602 # Does not follow conditions on the length.
+        - G702
+        - G703
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     perfsprint:
       # Only what saves allocations in numbers, not the style of errors.
       errorf: false
@@ -39,7 +92,7 @@ linters:
       - path: (_policy|internal/provider/range)\.go
         linters: [intrange, modernize]
       - path: _test\.go
-        linters: [errcheck, errorlint, prealloc, perfsprint]
+        linters: [errcheck, errorlint, fatcontext, gocritic, gosec, misspell, noctx, perfsprint, prealloc, unparam]
     paths:
       - internal/builtin/flate125 # Copied from Go.
 issues:
