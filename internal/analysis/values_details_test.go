@@ -22,7 +22,7 @@ func TestValuesEvaluationDetails(t *testing.T) {
 		"idxKeyT":       {"locals { l = [1] }\noutput \"v\" { value = local.l[\"a\"] }", "||"},
 		"idxKeyM":       {"locals { m = { a = 1 } }\noutput \"v\" { value = local.m[[1]] }", "string|tuple([number])|"},
 		"idxNull":       {"locals { m = { a = 1 } }\noutput \"v\" { value = local.m[null] }", "||"},
-		"idxMissing":    {"locals { l = [1] }\noutput \"v\" { value = local.l[3] }", "||"},
+		"idxMissing":    {"locals { l = [1] }\noutput \"v\" { value = local.l[3] }", "index 0|3|"},
 		"argAbs":        {"output \"v\" { value = abs(\"a\") }", "number|string|"},
 		"argSecond":     {"output \"v\" { value = replace(\"a\", [], \"b\") }", "string|tuple([])|"},
 		"argVariadic":   {"output \"v\" { value = max(1, \"a\") }", "number|string|"},

@@ -64,10 +64,23 @@ func TestListsFromFunctions(t *testing.T) {
 		"a": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Listed(), false)}",
 		"b": "{Type: schema.TypeString, Optional: true, ValidateFunc: verify.InSlice(verify.Listed(), true)}",
 		"c": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Number(), false)}",
+		"d": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.AppendUnique(verify.Listed(), \"z\"), false)}",
+		"e": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(append(verify.Listed(), word), false)}",
+		"f": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Slice(names.Mode.Values(\"\")...), true)}",
+		"g": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Slice(names.Mode(\"\").Values()...), false)}",
+		"h": "{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice(verify.Without(verify.Listed(), \"x\"), false)}",
+		"i": "twice()",
+		"j": "{Type: schema.TypeSet, Optional: true, Elem: &schema.Resource{SchemaFunc: func() map[string]*schema.Schema { return map[string]*schema.Schema{\"k\": {Type: schema.TypeInt, Required: true, ValidateFunc: validation.IntAtMost(3)}} }}}",
 	}).Limits
 	want := map[string][]Limit{
-		"a": {{Kind: "enum", Values: []string{"x", "y"}}},
-		"b": {{Kind: "enum", Values: []string{"x", "y"}, IgnoreCase: true}},
+		"a":   {{Kind: "enum", Values: []string{"x", "y"}}},
+		"b":   {{Kind: "enum", Values: []string{"x", "y"}, IgnoreCase: true}},
+		"d":   {{Kind: "enum", Values: []string{"x", "y", "z"}}},
+		"e":   {{Kind: "enum", Values: []string{"x", "y", "w"}}},
+		"f":   {{Kind: "enum", Values: []string{"ON", "OFF"}, IgnoreCase: true}},
+		"g":   {{Kind: "enum", Values: []string{"ON", "OFF"}}},
+		"i":   {{Kind: "length_range", Min: 1, Max: 2}},
+		"j.k": {{Kind: "integer_range", Min: math.MinInt64, Max: 3}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)

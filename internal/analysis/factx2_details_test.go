@@ -303,7 +303,7 @@ func TestIndexDiagnosticTypes(t *testing.T) {
 	}{
 		{`list[bad]`, provider.Details{Expected: "number", Actual: "tuple([])"}},
 		{`map[bad]`, provider.Details{Expected: "string", Actual: "tuple([])"}},
-		{`map[absent]`, provider.Details{}}, {`secret[bad]`, provider.Details{}},
+		{`map[absent]`, provider.Details{Expected: "a", Actual: `"absent"`}}, {`secret[bad]`, provider.Details{}},
 	} {
 		e := block2Expr(t, tc.src)
 		_, ds := e.Value(ctx)

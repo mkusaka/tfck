@@ -373,7 +373,10 @@ func typeDetails(expr hcl.Expression, d *hcl.Diagnostic) provider.Details {
 		expected = "bool"
 	case "Iteration over non-iterable value", "Iteration over null value":
 		expected = "list, set, tuple, map or object"
-	case "Invalid index":
+	case "Invalid index", "Missing map element":
+		if details := traversalDetails(actual, d.EvalContext); details.Expected != "" {
+			return details
+		}
 		if index, ok := actual.(*hclsyntax.IndexExpr); ok {
 			v := diagnosticValue(index.Collection, d.EvalContext)
 			if v != cty.NilVal && !v.ContainsMarked() {
@@ -386,8 +389,12 @@ func typeDetails(expr hcl.Expression, d *hcl.Diagnostic) provider.Details {
 					return provider.Details{Expected: "list, tuple, map or object", Actual: diagnosticType(v)}
 				}
 				if key != cty.NilVal {
-					if _, err := convert.Convert(key, want); err != nil || key.IsNull() {
+					converted, err := convert.Convert(key, want)
+					if err != nil || key.IsNull() {
 						return provider.Details{Expected: provider.TypeName(want), Actual: diagnosticType(key)}
+					}
+					if v.IsKnown() && !v.IsNull() && converted.IsKnown() && !converted.ContainsMarked() {
+						return availableKeys(v, converted)
 					}
 				}
 			}
@@ -397,6 +404,75 @@ func typeDetails(expr hcl.Expression, d *hcl.Diagnostic) provider.Details {
 		return provider.Details{}
 	}
 	return provider.Details{Expected: expected, Actual: diagnosticType(diagnosticValue(actual, d.EvalContext))}
+}
+
+// traversalDetails finds the step with a missing key, as in var.rules[0]["port"].
+func traversalDetails(e hcl.Expression, ctx *hcl.EvalContext) provider.Details {
+	var v cty.Value
+	var steps hcl.Traversal
+	switch x := e.(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		root, ds := x.Traversal[:1].TraverseAbs(ctx)
+		if ds.HasErrors() {
+			return provider.Details{}
+		}
+		v, steps = root, x.Traversal[1:]
+	case *hclsyntax.RelativeTraversalExpr:
+		v, steps = diagnosticValue(x.Source, ctx), x.Traversal
+	}
+	for _, step := range steps {
+		if v == cty.NilVal || v.ContainsMarked() || !v.IsKnown() || v.IsNull() {
+			break
+		}
+		next, ds := step.TraversalStep(v)
+		if !ds.HasErrors() {
+			v = next
+			continue
+		}
+		key, want := cty.NilVal, cty.String
+		switch s := step.(type) {
+		case hcl.TraverseIndex:
+			key = s.Key
+		case hcl.TraverseAttr:
+			key = cty.StringVal(s.Name)
+		}
+		if t := v.Type(); t.IsListType() || t.IsTupleType() {
+			want = cty.Number
+		} else if !t.IsMapType() && !t.IsObjectType() {
+			break
+		}
+		if converted, err := convert.Convert(key, want); key != cty.NilVal && err == nil && converted.IsKnown() && !converted.IsNull() {
+			return availableKeys(v, converted)
+		}
+		break
+	}
+	return provider.Details{}
+}
+
+// availableKeys says what a collection has instead of a missing key.
+func availableKeys(v, key cty.Value) provider.Details {
+	n := v.LengthInt()
+	if key.Type() == cty.String {
+		names := provider.Names(key.AsString(), func(yield func(string) bool) {
+			for it := v.ElementIterator(); it.Next(); {
+				if k, _ := it.Element(); !k.IsKnown() || k.IsMarked() || !yield(k.AsString()) {
+					return
+				}
+			}
+		})
+		if n == 0 {
+			names.Expected = "a key, but there is none"
+		}
+		return provider.Details{Expected: names.Expected, Actual: provider.Display(key)}
+	}
+	expected := "index from 0 to " + strconv.Itoa(n-1)
+	switch n {
+	case 0:
+		expected = "an element, but there is none"
+	case 1:
+		expected = "index 0"
+	}
+	return provider.Details{Expected: expected, Actual: provider.Display(key)}
 }
 
 func functionArgumentType(expr hcl.Expression, d *hcl.Diagnostic) (string, hcl.Expression) {

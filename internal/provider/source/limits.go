@@ -56,10 +56,47 @@ func (s *reader) texts(sc scope, e ast.Expr, depth int) (out []string, ok bool) 
 	if v, found := s.variable(sc, e); found && depth < 6 {
 		return s.texts(v.in, v.expr, depth+1)
 	}
-	if call, ok := e.(*ast.CallExpr); ok && call.Ellipsis == token.NoPos {
+	if call, ok := e.(*ast.CallExpr); ok {
+		if values := s.enumValues(sc, call); values != nil {
+			return values, true
+		}
 		fun, typ := typeArgument(call.Fun)
 		callee := s.callee(sc.file, &ast.CallExpr{Fun: fun})
+		name := ""
+		if callee != nil {
+			name = callee.decl.Name.Name
+		} else if name = identName(fun); name != "append" {
+			return nil, false
+		}
+		if name == "append" || name == "Append" || name == "AppendUnique" {
+			// Append(Values[T](), "a", "b")
+			if call.Ellipsis != token.NoPos || len(call.Args) == 0 {
+				return nil, false
+			}
+			out, ok := s.texts(sc, call.Args[0], depth+1)
+			if !ok || depth > 5 {
+				return nil, false
+			}
+			out = slices.Clone(out)
+			for _, e := range call.Args[1:] {
+				text, ok := s.text(sc, e)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, text)
+			}
+			return out, true
+		}
 		if !returnsStrings(callee) {
+			return nil, false
+		}
+		if call.Ellipsis != token.NoPos { // Slice(T.Values("")...)
+			if params := callee.decl.Type.Params.List; len(call.Args) == 1 && len(params) == 1 && callee.decl.Type.TypeParams != nil {
+				if inner, ok := call.Args[0].(*ast.CallExpr); ok {
+					values := s.enumValues(sc, inner)
+					return values, values != nil
+				}
+			}
 			return nil, false
 		}
 		if typ == nil && len(call.Args) == 0 && callee.decl.Type.TypeParams == nil && callee.decl.Body != nil && len(callee.decl.Body.List) == 1 && depth < 6 {
@@ -104,6 +141,21 @@ func (s *reader) texts(sc scope, e ast.Expr, depth int) (out []string, ok bool) 
 		out = append(out, text)
 	}
 	return out, len(out) > 0
+}
+
+// enumValues reads T("").Values() and the method expression T.Values("").
+func (s *reader) enumValues(sc scope, call *ast.CallExpr) []string {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Values" || call.Ellipsis != token.NoPos {
+		return nil
+	}
+	typ := sel.X
+	if value, ok := typ.(*ast.CallExpr); ok && len(call.Args) == 0 && len(value.Args) == 1 {
+		typ = value.Fun
+	} else if len(call.Args) != 1 {
+		return nil
+	}
+	return s.valuesOf(sc, typ)
 }
 
 func (s *reader) text(sc scope, e ast.Expr) (string, bool) {
