@@ -45,6 +45,8 @@ func (c Constraint) permitsText(text string) bool {
 		return c.lists(text)
 	case "regex":
 		return c.pattern == nil || c.pattern.MatchString(text)
+	case "not_regex":
+		return c.pattern == nil || !c.pattern.MatchString(text)
 	case "format":
 		return c.formatted(text)
 	case "length_range":

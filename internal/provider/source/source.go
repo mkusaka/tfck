@@ -1169,6 +1169,9 @@ func (s *reader) facts(typ string, names []string) Facts {
 			continue
 		}
 		for _, x := range s.packages[r.schema.file.dir].replaced {
+			if strings.Contains(path.Base(x.file.name), "data_source") != data {
+				continue
+			}
 			if name := s.name(x.file, x.name); name != "" && len(r.schema.fields[name].groups)+len(r.schema.fields[name].limits) > 0 {
 				maps.DeleteFunc(out.Limits, func(path string, _ []Limit) bool { return path == name || strings.HasPrefix(path, name+".") })
 			}

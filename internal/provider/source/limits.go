@@ -159,6 +159,11 @@ func (s *reader) enumValues(sc scope, call *ast.CallExpr) []string {
 }
 
 func (s *reader) text(sc scope, e ast.Expr) (string, bool) {
+	if v, ok := s.variable(sc, e); ok {
+		if _, written := v.expr.(*ast.BasicLit); written {
+			return s.text(v.in, v.expr)
+		}
+	}
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		text, err := strconv.Unquote(x.Value)
@@ -524,6 +529,9 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return nil
 	}
 	name, args := helperName(sc, call.Fun), call.Args
+	if name == "" {
+		name = s.passedOn(s.callee(sc.file, call))
+	}
 	if name == "stringvalidator.OneOf" || name == "stringvalidator.OneOfCaseInsensitive" {
 		list := ast.Expr(&ast.CompositeLit{Type: &ast.ArrayType{}, Elts: args})
 		if call.Ellipsis != token.NoPos {
@@ -607,10 +615,18 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return bounded("length_range", args[0], nil)
 	case name == "StringLenAtMost" && len(args) == 1:
 		return bounded("length_range", nil, args[0])
-	case name == "StringMatch" && len(args) == 2:
-		if compile, ok := args[0].(*ast.CallExpr); ok && len(compile.Args) == 1 {
+	case (name == "StringMatch" || name == "StringDoesNotMatch") && len(args) == 2:
+		in, pattern := sc, args[0]
+		for range 6 { // A variable, or a parameter of the provider's own helper.
+			v, ok := s.variable(in, pattern)
+			if !ok {
+				break
+			}
+			in, pattern = v.in, v.expr
+		}
+		if compile, ok := pattern.(*ast.CallExpr); ok && len(compile.Args) == 1 {
 			if sel, ok := compile.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "MustCompile" {
-				return s.pattern(sc, compile.Args[0])
+				return s.pattern(in, compile.Args[0], name == "StringDoesNotMatch")
 			}
 		}
 	}
@@ -631,12 +647,12 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 		return nil
 	}
 	switch callee.decl.Name.Name {
-	case "StringMatch", "StringMatchDiag", "RegexMatches":
+	case "StringMatch", "StringMatchDiag", "RegexMatches", "StringDoesNotMatch", "StringDoesNotMatchDiag":
 		// The provider's own version of the usual helper, which takes the text
 		// of the pattern and compiles it later.
 		params := callee.decl.Type.Params.List
 		if len(args) == 2 && len(params) == 1 && len(params[0].Names) == 2 && typeName(params[0].Type) == "string" {
-			return s.pattern(sc, args[0])
+			return s.pattern(sc, args[0], strings.HasPrefix(callee.decl.Name.Name, "StringDoesNot"))
 		}
 	}
 	if len(callee.decl.Body.List) != 1 {
@@ -668,12 +684,16 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	return s.limits(inner, ret.Results[0], depth+1)
 }
 
-func (s *reader) pattern(sc scope, e ast.Expr) []Limit {
+func (s *reader) pattern(sc scope, e ast.Expr, rejects bool) []Limit {
+	kind := "regex"
+	if rejects {
+		kind = "not_regex"
+	}
 	text, ok := s.text(sc, e)
 	if _, err := regexp.Compile(text); !ok || text == "" || err != nil {
 		return nil
 	}
-	return []Limit{{Kind: "regex", Pattern: text}}
+	return []Limit{{Kind: kind, Pattern: text}}
 }
 
 // localNames collects what functions of a file declare.
@@ -813,4 +833,23 @@ func (a *Facts) addLimits(path string, f argument, sdkPrefix string, member func
 		}
 		add(prefix+subject, c)
 	}
+}
+
+// passedOn names the SDK's validator behind a function of the provider that
+// only passes on its list of arguments:
+//
+//	func All(validators ...Func) Func { return validation.All(validators...) }
+func (s *reader) passedOn(f *goFunc) string {
+	if f == nil || f.decl.Body == nil || len(f.decl.Body.List) != 1 || len(f.decl.Type.Params.List) != 1 || len(f.decl.Type.Params.List[0].Names) != 1 {
+		return ""
+	}
+	ret, ok := f.decl.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return ""
+	}
+	call, ok := ret.Results[0].(*ast.CallExpr)
+	if !ok || call.Ellipsis == token.NoPos || len(call.Args) != 1 || identName(call.Args[0]) != f.decl.Type.Params.List[0].Names[0].Name {
+		return ""
+	}
+	return helperName(scope{file: f.file}, call.Fun)
 }
