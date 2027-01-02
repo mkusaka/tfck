@@ -273,7 +273,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		sample := sameValue(samples)
 		m.possible--
 		stringSet := t.IsSetType() && t.ElementType() == cty.String
-		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
+		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType() || m.alwaysMapping(x.Expr, 0), stringSet)
 		if warn {
 			m.applyKeys("Instance keys may depend on an attribute computed at apply. If one plan creates that object as well, Terraform rejects it", x.Range)
 		}
@@ -622,7 +622,7 @@ func (m *module) nested(body hcl.Body, scope bindings, vals bindings, sources *[
 			if payload != cty.NilVal {
 				value = payload
 			}
-			if value.Type() == cty.DynamicPseudoType {
+			if value.Type() == cty.DynamicPseudoType && m.readsUnguarded(contents[0].Body, iter) {
 				m.add("TFCK_DYNAMIC", "deferred", "Dynamic block element type is unknown", a.Range)
 			}
 			if reserve() {
@@ -769,7 +769,7 @@ func nestedValue(group provider.BlockGroup) cty.Value {
 }
 
 func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config hcl.Body, scope bindings, instance int) cty.Value {
-	if m.Disk != nil && m.Disk.Costs != nil && m.current != nil {
+	if m.Disk != nil && m.Disk.Costs != nil && m.current != nil && !inInstalledModule(m.current.pos.Filename) {
 		m.Disk.Costs.instance(key, m.current, !m.validating)
 	}
 	address := m.resourceProvider(b.Labels[0], meta["provider"])

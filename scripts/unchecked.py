@@ -17,7 +17,10 @@ import sys
 
 
 def measure(tfck, module):
-    run = subprocess.run([tfck, ".", "--offline", "--format", "json"], cwd=module, capture_output=True, text=True,
+    # Fixtures for tests are often no modules by themselves.
+    places = ["*.tf"] + sorted(d.name for d in os.scandir(module) if d.is_dir() and d.name[0] != "." and d.name != "test"
+                               and any(name.endswith(".tf") for _, _, names in os.walk(d) for name in names))
+    run = subprocess.run([tfck, *places, "--offline", "--format", "json"], cwd=module, capture_output=True, text=True,
                          env={**os.environ, "TFCK_SLOWEST": "0"}, timeout=300)
     report = json.loads(run.stdout)
     resources, empty = map(int, re.search(r"(\d+) resources, (\d+) of them without instances", run.stderr).groups())

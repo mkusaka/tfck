@@ -57,7 +57,7 @@ dynamic "rule" {
 		deferred int
 	}{
 		{cty.UnknownVal(cty.List(cty.String)), 0},
-		{cty.DynamicVal, 1},
+		{cty.DynamicVal, 0}, // As for an argument, any value can be right.
 		{cty.TupleVal([]cty.Value{cty.StringVal("x"), cty.StringVal("y")}), 1},
 	} {
 		vals, r := evaluateNested(t, source, bindings{"members": tc.members}, 1)
@@ -334,7 +334,7 @@ func TestBoundedDynamicCardinality(t *testing.T) {
 		{"single", `var.entry[*].name`, "", nil},
 		{"single", `lookup({rule = local.optional}, "rule", ["fallback", "fallback"])`, "", nil},
 		{"single", `lookup({(1) = local.optional}, "1")`, "", nil},
-		{"single", `try(var.entry.missing, local.optional)`, "", []string{"TFCK-V008:deferred:unknown", "TFCK_DYNAMIC:deferred:unknown"}},
+		{"single", `try(var.entry.missing, local.optional)`, "", []string{"TFCK-V008:deferred:unknown"}},
 		{"single", `try(local.optional, ["fallback"])`, "", nil},
 		{"single", `coalesce(var.on ? tolist(["one"]) : null, tolist(["fallback"]))`, "", nil},
 		{"single", `concat(local.optional, ["second"])`, "", []string{"TFCK-V008:deferred:unknown"}},

@@ -36,7 +36,7 @@ Every finding has one of these codes. `tfck docs CODE` prints the entry and what
 | `TFCK_DEFAULT_NON_NULL` | info |  | An input that cannot be null has a default, so no caller has to supply a value. |
 | `TFCK_DUPLICATE` | error |  | Two declarations have the same address. |
 | `TFCK_DUPLICATE_KEY` | warning | unsafe | An object sets the same key twice. The last entry wins. |
-| `TFCK_DYNAMIC` | error |  | A dynamic block is invalid, or the type of its elements is unknown. |
+| `TFCK_DYNAMIC` | error |  | A dynamic block is invalid, or its content needs attributes of elements with an unknown type. |
 | `TFCK_EACH` | error |  | for_each is no map, object or set of strings. |
 | `TFCK_ENUM` | warning |  | A validation permits a string that the provider rejects. |
 | `TFCK_EPHEMERAL` | error |  | An ephemeral value reaches a place that stores it. |
@@ -83,6 +83,7 @@ Every finding has one of these codes. `tfck docs CODE` prints the entry and what
 | `TFCK_SCHEMA` | deferred |  | No schema of the provider is available. |
 | `TFCK_SCOPE` | deferred |  | A check needs something that static analysis does not have. |
 | `TFCK_SENSITIVE` | error |  | A sensitive value reaches a place that prints or compares it. |
+| `TFCK_SPELLING` | warning |  | An attribute of a value with the type any is probably misspelled. |
 | `TFCK_TEST` | error |  | A test file is invalid, or an assertion fails for its values. |
 | `TFCK_TRY` | warning | unsafe | A later argument of try can never be selected. |
 | `TFCK_TYPE` | error |  | A value does not match a declared type, or the type is invalid. |

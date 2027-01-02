@@ -7,7 +7,8 @@ compare what terraform validate and tfck report.
 The modules need no module calls. Their providers are downloaded, or taken from
 the plugin cache of Terraform. Nothing is planned, so no credentials are used.
 It exits 1 if tfck misses more than N errors that Terraform finds, 0 by default,
-or if Terraform finds none in a quarter of the mistakes, which then test little.
+or if Terraform finds none in a quarter of the mistakes, which then test little,
+or if a comparison failed to run.
 """
 import argparse
 import collections
@@ -99,7 +100,17 @@ def mistake(rng, module):
     return kind, name, text[:m.start()] + new + text[m.end():], f"{name}:{line} {m.group(0).strip()} -> {new.strip()}"
 
 
+def places(found):
+    return {(os.path.normpath(d["range"]["filename" if "filename" in d["range"] else "file"]),
+             line(d["range"])) for d in found if d.get("range")}
+
+
+def line(where):
+    return where["start"]["line"] if "start" in where else where["line"]
+
+
 def compare(module, change, target, terraform, tfck):
+    """tfck has to point to the mistake, or to a place that Terraform names."""
     kind, name, text, label = change
     os.mkdir(target)
     for entry in os.listdir(module):
@@ -117,7 +128,8 @@ def compare(module, change, target, terraform, tfck):
         return None
     finally:
         shutil.rmtree(target)
-    return kind, bool(theirs), bool(ours), label, theirs[0]["summary"] if theirs else ""
+    expected = places(theirs) | {(name, int(re.match(r"[^:]+:(\d+)", label).group(1)))}
+    return kind, bool(theirs), bool(places(ours) & expected), label, theirs[0]["summary"] if theirs else ""
 
 
 def main():
@@ -142,6 +154,7 @@ def main():
             if change and len(changes) < count:
                 changes.append((module, change, os.path.join(work, f"change{len(changes)}")))
         results = [r for r in pool.map(lambda c: compare(*c, terraform, tfck), changes) if r]
+    lost = count - len(results)
     table = collections.defaultdict(collections.Counter)
     for kind, theirs, ours, _, _ in results:
         table[kind]["both" if theirs and ours else "terraform only" if theirs else "tfck only" if ours else "neither"] += 1
@@ -152,8 +165,8 @@ def main():
     for _, _, _, label, summary in missed:
         print("missed:", label, "|", summary)
     found = sum(r[1] for r in results)
-    print(f"{found} errors of Terraform, {len(missed)} missed by tfck")
-    sys.exit(1 if len(missed) > args.allow or 4 * found < len(results) else 0)
+    print(f"{found} errors of Terraform, {len(missed)} missed by tfck, {lost} mistakes could not be compared")
+    sys.exit(1 if len(missed) > args.allow or 4 * found < len(results) or lost else 0)
 
 
 if __name__ == "__main__":

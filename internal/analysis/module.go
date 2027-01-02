@@ -507,6 +507,9 @@ func (m *module) run() {
 	m.duplicateProviders()
 	if m.assume == nil {
 		m.checkProviderAliases()
+		if !m.dormant {
+			m.checkSpelling()
+		}
 	}
 	for _, child := range m.children {
 		child.run()

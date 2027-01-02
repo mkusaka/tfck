@@ -567,3 +567,26 @@ func (m *module) applyKeys(message string, r hcl.Range) {
 	m.add("TFCK_APPLY_KEYS", "warning", message, r)
 	m.possible--
 }
+
+// alwaysMapping reports whether an expression gives a map or an object, or fails,
+// whatever the type of its inputs is.
+func (m *module) alwaysMapping(e hcl.Expression, depth int) bool {
+	if depth > 24 {
+		return false
+	}
+	switch x := unparen(e).(type) {
+	case *hclsyntax.ObjectConsExpr:
+		return true
+	case *hclsyntax.ForExpr:
+		return x.KeyExpr != nil
+	case *hclsyntax.ConditionalExpr:
+		return m.alwaysMapping(x.TrueResult, depth+1) && m.alwaysMapping(x.FalseResult, depth+1)
+	case *hclsyntax.FunctionCallExpr:
+		name := strings.TrimPrefix(x.Name, "core::")
+		return name == "merge" || name == "tomap"
+	case *hclsyntax.ScopeTraversalExpr:
+		d := m.items[referenceKey(x.Traversal)]
+		return d != nil && d.expr != nil && len(x.Traversal) == 2 && m.alwaysMapping(d.expr, depth+1)
+	}
+	return false
+}
