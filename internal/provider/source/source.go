@@ -66,6 +66,7 @@ type goPackage struct {
 	computed   map[string]literalValue // Constants made of others.
 	values     map[string][]string     // Of string enumerations, by type.
 	vars       map[string]literalValue
+	declared   map[string]declaration // Variables.
 	funcs      map[string]*goFunc
 	methods    map[string]*ast.FuncDecl  // By type and name, such as T.Values.
 	origin     map[*ast.FuncDecl]*goFile // Of methods.
@@ -77,6 +78,11 @@ type goPackage struct {
 	planned []plannedResult
 	// replaced names the arguments that a function changes in a schema.
 	replaced []plannedResult
+}
+
+type declaration struct {
+	file *goFile
+	spec *ast.ValueSpec
 }
 
 // plannedResult is the name in a call diff.SetNew(name, value).
@@ -98,13 +104,15 @@ type goFile struct {
 type goFunc struct {
 	decl *ast.FuncDecl
 	file *goFile
-	refs []*goFunc // Cached by references.
+	refs []*goFunc               // Cached by references.
+	vars map[*ast.ValueSpec]bool // Cached by variables.
 }
 
 type schemaLiteral struct {
 	file   *goFile
 	fn     *goFunc // That contains it, unless it is a method or a variable.
 	fields map[string]argument
+	vars   *ast.GenDecl // That contains it.
 }
 
 type argument struct {
@@ -275,7 +283,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &goPackage{consts: map[string]string{}, computed: map[string]literalValue{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, origin: map[*ast.FuncDecl]*goFile{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, computed: map[string]literalValue{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, origin: map[*ast.FuncDecl]*goFile{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, declared: map[string]declaration{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
@@ -330,6 +338,9 @@ func (s *reader) declare(f *goFile) {
 			if d.Tok == token.VAR {
 				for _, spec := range d.Specs {
 					v := spec.(*ast.ValueSpec)
+					for _, name := range v.Names {
+						p.declared[name.Name] = declaration{f, v}
+					}
 					for i := 0; i < len(v.Names) && i < len(v.Values); i++ {
 						p.vars[v.Names[i].Name] = literalValue{v.Values[i], scope{file: f}}
 					}
@@ -376,6 +387,7 @@ func (s *reader) collect(f *goFile) {
 }
 
 func (s *reader) collectFrom(f *goFile, fn *goFunc, d ast.Decl) {
+	vars, _ := d.(*ast.GenDecl)
 	ast.Inspect(d, func(n ast.Node) bool {
 		if formerSchema(n) != nil {
 			return false
@@ -395,7 +407,7 @@ func (s *reader) collectFrom(f *goFile, fn *goFunc, d ast.Decl) {
 		if fields == nil {
 			return true
 		}
-		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fn, fields})
+		s.packages[f.dir].candidates = append(s.packages[f.dir].candidates, schemaLiteral{f, fn, fields, vars})
 		return false
 	})
 }
@@ -576,7 +588,7 @@ func (s *reader) assembled(typ string) (out []schemaLiteral) {
 			maps.Copy(fields, found)
 		}
 		if len(fields) > 0 {
-			out = append(out, schemaLiteral{v.in.file, f, fields})
+			out = append(out, schemaLiteral{v.in.file, f, fields, nil})
 		}
 	}
 	return out
@@ -643,6 +655,43 @@ func (s *reader) references(f *goFunc) []*goFunc {
 		return true
 	})
 	return f.refs
+}
+
+// variables returns the variables of packages that functions refer to, also
+// through the values of others.
+func (s *reader) variables(from map[*goFunc]bool) map[*ast.ValueSpec]bool {
+	out := map[*ast.ValueSpec]bool{}
+	var follow func(f *goFile, n ast.Node, found map[*ast.ValueSpec]bool)
+	follow = func(f *goFile, n ast.Node, found map[*ast.ValueSpec]bool) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			p, name := s.packages[f.dir], ""
+			switch x := n.(type) {
+			case *ast.Ident:
+				name = x.Name
+			case *ast.SelectorExpr:
+				if alias, ok := x.X.(*ast.Ident); ok {
+					if other := s.imported(f, alias.Name); other != nil {
+						p, name = other, x.Sel.Name
+					}
+				}
+			}
+			if v := p.declared[name]; v.spec != nil && !found[v.spec] {
+				found[v.spec] = true
+				follow(v.file, v.spec, found)
+			}
+			return true
+		})
+	}
+	for f := range from {
+		if f.vars == nil {
+			f.vars = map[*ast.ValueSpec]bool{}
+			if f.decl.Body != nil {
+				follow(f.file, f.decl.Body, f.vars)
+			}
+		}
+		maps.Copy(out, f.vars)
+	}
+	return out
 }
 
 // formerSchema returns the schema from which a provider upgrades or moves a state.
@@ -1025,12 +1074,19 @@ func (s *reader) facts(typ string, names []string) Facts {
 	// Small providers build type names at run time, so none is written out.
 	unnamed := !slices.ContainsFunc(slices.Collect(maps.Values(s.packages)), func(p *goPackage) bool { return p.mentions[typ] })
 	registered := s.implementations(typ)
+	var used map[*ast.ValueSpec]bool
+	if registered != nil {
+		used = s.variables(registered)
+	}
 	for dir, p := range s.packages {
 		if len(p.candidates) == 0 || !unnamed && !p.mentions[typ] && !s.mentionedAbove(dir, typ) {
 			continue
 		}
 		for _, c := range p.candidates {
 			if registered != nil && (c.fn != nil && !registered[c.fn] || c.fn == nil && !slices.ContainsFunc(slices.Collect(maps.Keys(registered)), func(f *goFunc) bool { return f.file.dir == dir })) {
+				continue
+			}
+			if registered != nil && c.vars != nil && !slices.ContainsFunc(c.vars.Specs, func(x ast.Spec) bool { v, ok := x.(*ast.ValueSpec); return ok && used[v] }) {
 				continue
 			}
 			shared := 0

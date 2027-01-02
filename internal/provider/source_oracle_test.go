@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,7 @@ func TestLimitsMatchProvider(t *testing.T) {
 		return found, true
 	}
 	rejected, skipped, lists := 0, 0, 0
+	near := map[string]bool{} // Patterns that were tried with almost matching texts.
 	for typ, facts := range types {
 		b := schemas[typ]
 		if b == nil {
@@ -195,6 +197,12 @@ func TestLimitsMatchProvider(t *testing.T) {
 				}
 				if len(tries) == 0 {
 					skipped++
+				}
+				if c.Kind == "regex" && !near[c.Pattern] {
+					near[c.Pattern] = true
+					for _, text := range nearMisses(c, limits) {
+						tries = append(tries, cty.StringVal(text))
+					}
 				}
 				for _, bad := range tries {
 					config, ok := only(b.ty, strings.Split(path, "."), bad)
@@ -350,6 +358,66 @@ func outside(c source.Limit, all []source.Limit) (cty.Value, bool) {
 		}
 	}
 	return cty.NilVal, false
+}
+
+// nearMisses returns texts that a pattern barely rules out. A pattern that is
+// too strict shows there, and not with a text that is plainly wrong.
+func nearMisses(c source.Limit, all []source.Limit) (out []string) {
+	pattern := regexp.MustCompile(c.Pattern)
+	parsed, err := syntax.Parse(c.Pattern, syntax.Perl)
+	if err != nil {
+		return nil
+	}
+	text := sample(parsed)
+	if text == "" || !pattern.MatchString(text) {
+		return nil
+	}
+	for _, near := range []string{strings.ToUpper(text), strings.ToLower(text), strings.TrimPrefix(text, "/"), "/" + text, text + "/", text + "/x", strings.Replace(text, "/", "//", 1), text + "-", "-" + text, text + ".", "1" + text, text + "\n", text[:len(text)-1]} {
+		if near != "" && !pattern.MatchString(near) && !slices.Contains(out, near) && !slices.ContainsFunc(all, func(other source.Limit) bool {
+			return other.Kind == "length_range" && (int64(len(near)) < other.Min || int64(len(near)) > other.Max)
+		}) {
+			out = append(out, near)
+		}
+	}
+	return out
+}
+
+// sample returns a short text for a pattern. The caller has to check it.
+func sample(re *syntax.Regexp) string {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return string(re.Rune)
+	case syntax.OpCharClass:
+		for _, r := range "a1A" {
+			for i := 0; i < len(re.Rune); i += 2 {
+				if re.Rune[i] <= r && r <= re.Rune[i+1] {
+					return string(r)
+				}
+			}
+		}
+		if len(re.Rune) > 0 {
+			return string(re.Rune[0])
+		}
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return "a"
+	case syntax.OpCapture, syntax.OpPlus:
+		return sample(re.Sub[0])
+	case syntax.OpRepeat:
+		return strings.Repeat(sample(re.Sub[0]), re.Min)
+	case syntax.OpConcat:
+		var out strings.Builder
+		for _, sub := range re.Sub {
+			out.WriteString(sample(sub))
+		}
+		return out.String()
+	case syntax.OpAlternate:
+		for _, sub := range re.Sub {
+			if text := sample(sub); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
 }
 
 // only builds a configuration in which the value at a path is all that is set.

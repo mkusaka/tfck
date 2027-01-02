@@ -15,14 +15,14 @@ func TestReferencesThatNeverFit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "schema.json")
 	const str = `{"type":"string","optional":true}`
 	if err := os.WriteFile(path, []byte(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/example":{"provider":{"block":{}},"resource_schemas":{
-		"example_role":{"block":{"attributes":{"name":`+str+`,"label":`+str+`,"arn":{"type":"string","computed":true}}}},
-		"example_cluster":{"block":{"attributes":{"role_arn":`+str+`,"label":`+str+`}}}}}}}`), 0600); err != nil {
+		"example_role":{"block":{"attributes":{"name":`+str+`,"label":`+str+`,"id":{"type":"string","computed":true},"arn":{"type":"string","computed":true}}}},
+		"example_cluster":{"block":{"attributes":{"role_id":`+str+`,"role_arn":`+str+`,"label":`+str+`}}}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	const key = "registry.terraform.io/hashicorp/example/"
 	facts := provider.SourceFacts{Types: map[string]source.Facts{
 		key + "example_role":    {Limits: map[string][]source.Limit{"name": {{Kind: "regex", Pattern: "^[a-z-]+$"}}}},
-		key + "example_cluster": {Limits: map[string][]source.Limit{"role_arn": {{Kind: "format", Pattern: "ARN", Optional: true}}}},
+		key + "example_cluster": {Limits: map[string][]source.Limit{"role_arn": {{Kind: "format", Pattern: "ARN", Optional: true}}, "role_id": {{Kind: "regex", Pattern: "^/?roles/[^/]+/?$"}}}},
 	}}
 	const prefix = "variable \"name\" { type = string }\n"
 	role := func(body string) string { return prefix + "resource \"example_role\" \"a\" {\n" + body + "\n}\n" }
@@ -30,6 +30,8 @@ func TestReferencesThatNeverFit(t *testing.T) {
 	named := role("name = var.name")
 	for _, tc := range []struct{ name, source, child, want string }{
 		{"name", named + cluster("example_role.a.name"), "", "example_role.a.arn"},
+		{"name for a path", named + "resource \"example_cluster\" \"a\" {\nrole_id = example_role.a.name\n}\n", "", "example_role.a.id"},
+		{"id", named + "resource \"example_cluster\" \"a\" {\nrole_id = example_role.a.id\n}\n", "", ""},
 		{"arn", named + cluster("example_role.a.arn"), "", ""},
 		{"argument without limits", role("label = var.name") + cluster("example_role.a.label"), "", ""},
 		{"argument that is not set", role("") + cluster("example_role.a.name"), "", ""},

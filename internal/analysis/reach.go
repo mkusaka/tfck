@@ -535,6 +535,8 @@ func (m *module) reportAttribute(from attributeReach, rules []provider.Constrain
 	details := provider.Details{Expected: wants.Expectation(name), Actual: has.Expectation(from.path)}
 	if other := strings.ToLower(wants.Pattern); wants.Kind == "format" && m.Provider.HasAttribute(from.resource, other) {
 		details.Expected += ", such as " + from.address + "." + other
+	} else if wants.Kind == "regex" && from.path != "id" && strings.HasSuffix(name, "_id") && m.Provider.HasAttribute(from.resource, "id") {
+		details.Expected += ", such as " + from.address + ".id"
 	}
 	m.possible++
 	m.addDetails(details, "TFCK_VALUE", "warning", from.address+"."+from.path+" cannot be a value that "+name+" accepts", from.at, use)
