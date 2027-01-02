@@ -19,7 +19,7 @@ The latest survey covered 146 public repositories with AWS, Google Cloud, Azure 
 python3 scripts/mistakes.py terraform ./tfck 400 1 path/to/module path/to/another
 ```
 
-With 1,800 mistakes in up to 95 modules for AWS, Google Cloud and Azure, Terraform reported 1,357 and tfck all of these. tfck reported 153 more, most of them in `dynamic` blocks, in `for` expressions over inputs and in data sources, which Terraform evaluates only with values. The rest are valid, such as an optional argument less, or show only in a plan. Three modules left out had errors of their own: one from upstream that `validate` accepts and a plan rejects, the other two from fixtures whose files had not been copied.
+With 1,800 mistakes in up to 95 modules for AWS, Google Cloud and Azure, Terraform reported 1,357 and tfck all of these. tfck reported 153 more, most of them in `dynamic` blocks, in `for` expressions over inputs and in data sources, which Terraform evaluates only with values. The rest are valid, such as an optional argument less, or show only in a plan. CI repeats 300 mistakes with other seeds for each push to main, and fails if tfck misses more than two errors. Three modules left out had errors of their own: one from upstream that `validate` accepts and a plan rejects, the other two from fixtures whose files had not been copied.
 
 ### Mistakes that only a plan finds
 

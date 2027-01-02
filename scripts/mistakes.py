@@ -2,12 +2,14 @@
 """Put one mistake at a time into modules that terraform validate accepts, and
 compare what terraform validate and tfck report.
 
-    mistakes.py TERRAFORM TFCK COUNT SEED MODULE_DIR...
+    mistakes.py [--allow N] TERRAFORM TFCK COUNT SEED MODULE_DIR...
 
 The modules need no module calls. Their providers are downloaded, or taken from
 the plugin cache of Terraform. Nothing is planned, so no credentials are used.
-It exits 1 if tfck misses an error that Terraform finds.
+It exits 1 if tfck misses more than N errors that Terraform finds, 0 by default,
+or if Terraform finds none in a quarter of the mistakes, which then test little.
 """
+import argparse
 import collections
 import concurrent.futures
 import json
@@ -119,8 +121,15 @@ def compare(module, change, target, terraform, tfck):
 
 
 def main():
-    terraform, tfck = (os.path.abspath(p) for p in sys.argv[1:3])
-    count, rng, sources = int(sys.argv[3]), random.Random(int(sys.argv[4])), sys.argv[5:]
+    parser = argparse.ArgumentParser(usage=__doc__)
+    parser.add_argument("--allow", type=int, default=0)
+    parser.add_argument("terraform", type=os.path.abspath)
+    parser.add_argument("tfck", type=os.path.abspath)
+    parser.add_argument("count", type=int)
+    parser.add_argument("seed", type=int)
+    parser.add_argument("modules", nargs="+")
+    args = parser.parse_args()
+    terraform, tfck, count, rng, sources = args.terraform, args.tfck, args.count, random.Random(args.seed), args.modules
     with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(os.cpu_count() // 2 or 1) as pool:
         copies = [os.path.join(work, f"module{i}") for i in range(len(sources))]
         modules = [m for m in pool.map(lambda p: prepare(*p, terraform, tfck), zip(sources, copies)) if m]
@@ -142,7 +151,9 @@ def main():
     missed = [r for r in results if r[1] and not r[2]]
     for _, _, _, label, summary in missed:
         print("missed:", label, "|", summary)
-    sys.exit(1 if missed else 0)
+    found = sum(r[1] for r in results)
+    print(f"{found} errors of Terraform, {len(missed)} missed by tfck")
+    sys.exit(1 if len(missed) > args.allow or 4 * found < len(results) else 0)
 
 
 if __name__ == "__main__":

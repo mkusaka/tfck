@@ -103,7 +103,7 @@ func (opt Options) withShared() Options {
 		opt.Disk = new(Disk)
 	}
 	if opt.syntaxMemo == nil {
-		opt.syntaxMemo = new(syntaxMemo)
+		opt.syntaxMemo = &opt.Disk.facts
 	}
 	return opt
 }
@@ -216,7 +216,7 @@ func (s *session) parse(name string, b []byte) parsed {
 	name = filepath.ToSlash(name)
 	s.readIgnores(name, b)
 	s.sources[name] = b
-	entry := s.Cache.parse(name, b, func() (*hcl.File, hcl.Diagnostics) {
+	parse := func() (*hcl.File, hcl.Diagnostics) {
 		if strings.HasSuffix(name, ".json") {
 			f, ds := hjson.Parse(b, name)
 			if f != nil && f.Body != nil {
@@ -229,6 +229,12 @@ func (s *session) parse(name string, b []byte) parsed {
 			simplifySyntax(f.Body.(*hclsyntax.Body))
 		}
 		return f, ds
+	}
+	entry := s.Cache.parse(name, b, func() (*hcl.File, hcl.Diagnostics) {
+		if s.Disk == nil {
+			return parse()
+		}
+		return s.Disk.parsed(name, b, parse)
 	})
 	s.syntaxDiags(entry.diagnostics)
 	return entry

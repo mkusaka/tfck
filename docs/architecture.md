@@ -53,7 +53,7 @@ Only debug and expression queries collect the full declaration graph. The output
 Symbolic diagnosis analyzes each root module once in general and once per [case](rules.md#cases), in parallel. Four things keep this fast:
 
 - Cases share source files, syntax trees and facts derived from syntax, and each case evaluates only the root declarations that depend on the assumed inputs. A property test compares this with evaluating everything.
-- Roots share the files and decoded resource types of a run, but not syntax trees: files of one name in parallel roots would evict each other.
+- Roots share the files, decoded resource types and syntax trees of a run. A tree belongs to a name and a content, so the examples of a module share what they all call.
 - Values of nested blocks are built in one pass and only where they are needed. Some provider types, such as web ACLs, have thousands of nested attributes, and comparing or copying such a type costs more than all checks. A property test compares the single pass with the general steps.
 - The command sets a garbage collection target of 400 percent, which trades memory for time in a short process. Above 512 MiB it collects more often. Set `GOGC` and `GOMEMLIMIT` to choose other values.
 
