@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -71,7 +70,7 @@ func TestCacheWriteIsAtomicAndViewClosesArchive(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	t.Setenv("TFCK_CACHE_DIR", dir)
 	id := cacheIdentity{cacheTestAddress, "1.2.3", cacheTestHash, schemaCacheFormat}
-	good := &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{"sample_item": {Block: &tfjson.SchemaBlock{}}}}
+	good := &providerSchema{ResourceTypes: map[string]tfjson.Schema{"sample_item": {Block: &tfjson.SchemaBlock{}}}}
 	if err := writeSchemaCache(t.Context(), id, good); err != nil {
 		t.Fatal(err)
 	}
@@ -82,15 +81,15 @@ func TestCacheWriteIsAtomicAndViewClosesArchive(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	badSchema := func(name string, b *tfjson.SchemaBlock) *typ.GetProviderSchemaResponse {
-		return &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{name: {Block: b}}}
+	badSchema := func(name string, b *tfjson.SchemaBlock) *providerSchema {
+		return &providerSchema{ResourceTypes: map[string]tfjson.Schema{name: {Block: b}}}
 	}
-	badFunction := &typ.GetProviderSchemaResponse{Functions: map[string]typ.FunctionDecl{"broken": {ReturnType: cty.Capsule("opaque", reflect.TypeFor[int]())}}}
+	badFunction := &providerSchema{Functions: map[string]*tfjson.FunctionSignature{"broken": {ReturnType: cty.Capsule("opaque", reflect.TypeFor[int]())}}}
 	for _, tc := range []struct {
 		name string
 		ctx  context.Context
 		id   cacheIdentity
-		doc  *typ.GetProviderSchemaResponse
+		doc  *providerSchema
 	}{
 		{"canceled", canceled, id, good},
 		{"invalid entry name", t.Context(), id, badSchema("bad/path", &tfjson.SchemaBlock{})},
@@ -146,7 +145,7 @@ func TestCachedTypeNamesAndMissingTypes(t *testing.T) {
 	for _, tc := range []struct{ address, name string }{{cacheTestAddress, "sample_item"}, {other, "other_item"}} {
 		id := cacheIdentity{tc.address, "1.2.3", cacheTestHash, schemaCacheFormat}
 		entry := tfjson.Schema{Block: &tfjson.SchemaBlock{}}
-		if err := writeSchemaCache(t.Context(), id, &typ.GetProviderSchemaResponse{
+		if err := writeSchemaCache(t.Context(), id, &providerSchema{
 			ResourceTypes: map[string]tfjson.Schema{tc.name: entry},
 			DataSources:   map[string]tfjson.Schema{tc.name: entry},
 		}); err != nil {

@@ -24,7 +24,6 @@ import (
 	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -67,22 +66,9 @@ type schemaEntry struct {
 
 // Live and cached schemas compile from the same entries. Only the live
 // registry attaches a validator to the resulting block.
-func schemaEntries(schema *typ.GetProviderSchemaResponse) iter.Seq2[string, schemaEntry] {
+func schemaEntries(schema *providerSchema) iter.Seq2[string, schemaEntry] {
 	return func(yield func(string, schemaEntry) bool) {
-		config := schemaEntry{Block: schema.Provider.Block, Functions: make(map[string]*tfjson.FunctionSignature, len(schema.Functions))}
-		param := func(p typ.FunctionParam) *tfjson.FunctionParameter {
-			return &tfjson.FunctionParameter{Name: p.Name, Type: p.Type, IsNullable: p.AllowNullValue}
-		}
-		for name, fn := range schema.Functions {
-			sig := &tfjson.FunctionSignature{ReturnType: fn.ReturnType}
-			for _, p := range fn.Parameters {
-				sig.Parameters = append(sig.Parameters, param(p))
-			}
-			if fn.VariadicParameter != nil {
-				sig.VariadicParameter = param(*fn.VariadicParameter)
-			}
-			config.Functions[name] = sig
-		}
+		config := schemaEntry{Block: schema.Provider.Block, Functions: schema.Functions}
 		if !yield(configName, config) {
 			return
 		}
@@ -128,7 +114,7 @@ func (e *schemaEntry) compile(name string) (*block, error) {
 	return b, nil
 }
 
-func writeSchemaCache(ctx context.Context, id cacheIdentity, schema *typ.GetProviderSchemaResponse) error {
+func writeSchemaCache(ctx context.Context, id cacheIdentity, schema *providerSchema) error {
 	dir := schemaCacheDir()
 	if dir == "" || ctx.Err() != nil {
 		return errSchemaCacheWrite

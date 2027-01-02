@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -159,7 +158,7 @@ func TestProvider32AtomicCacheCancellation(t *testing.T) {
 	t.Setenv("TFCK_CACHE_DIR", dir)
 	id := cacheIdentity{cacheTestAddress, "1.2.3", cacheTestHash, schemaCacheFormat}
 	id.Version += strings.Repeat("x", maxCacheIdentity-len(mustCacheJSON(t, id)))
-	if err := writeSchemaCache(t.Context(), id, &typ.GetProviderSchemaResponse{}); err != nil {
+	if err := writeSchemaCache(t.Context(), id, &providerSchema{}); err != nil {
 		t.Fatalf("cannot write archive at the identity limit: %v", err)
 	}
 	path := id.path(dir)
@@ -170,7 +169,7 @@ func TestProvider32AtomicCacheCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newSchema := &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{"sample_item": {Block: &tfjson.SchemaBlock{}}}}
+	newSchema := &providerSchema{ResourceTypes: map[string]tfjson.Schema{"sample_item": {Block: &tfjson.SchemaBlock{}}}}
 	for _, at := range []int{2, 4} {
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
@@ -203,7 +202,7 @@ func TestProvider32AssumedSourceFacts(t *testing.T) {
 	root := t.TempDir()
 	const name = "sample_item"
 	id := cacheIdentity{cacheTestAddress, "1.2.3", cacheTestHash, schemaCacheFormat}
-	doc := &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{name: {Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+	doc := &providerSchema{ResourceTypes: map[string]tfjson.Schema{name: {Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
 		"name": {AttributeType: cty.String, Optional: true},
 	}}}}}
 	if err := writeSchemaCache(t.Context(), id, doc); err != nil {
@@ -240,7 +239,7 @@ func TestProvider32DisabledCache(t *testing.T) {
 		t.Fatal("missing user cache directory should disable schema caches")
 	}
 	id := cacheIdentity{cacheTestAddress, "1.2.3", cacheTestHash, schemaCacheFormat}
-	if err := writeSchemaCache(t.Context(), id, &typ.GetProviderSchemaResponse{}); err != errSchemaCacheWrite {
+	if err := writeSchemaCache(t.Context(), id, &providerSchema{}); err != errSchemaCacheWrite {
 		t.Fatalf("schema write with no cache directory: %v", err)
 	}
 	if err := writeReplacements(lockedProvider{address: id.Address, version: id.Version}, nil, false); err != errSchemaCacheWrite {
@@ -286,7 +285,7 @@ func TestProvider32CachedOnlyWhileActive(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TFCK_CACHE_DIR", dir)
 	id := cacheIdentity{cacheTestAddress, "1.2.3", cacheTestHash, schemaCacheFormat}
-	if err := writeSchemaCache(t.Context(), id, &typ.GetProviderSchemaResponse{}); err != nil {
+	if err := writeSchemaCache(t.Context(), id, &providerSchema{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

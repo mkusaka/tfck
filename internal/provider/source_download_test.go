@@ -13,7 +13,6 @@ import (
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/mkusaka/tfck/internal/testutil"
 	"github.com/zclconf/go-cty/cty"
@@ -34,7 +33,7 @@ func TestReadProviderSources(t *testing.T) {
 	item := tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
 		"mode": attribute(), "name": attribute(), "arn": {AttributeType: cty.String, Computed: true}}}}
 	config := tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"region": attribute(), "label": attribute()}}}
-	if err := writeSchemaCache(t.Context(), cacheIdentity{address, "1.0.0", cacheTestHash, schemaCacheFormat}, &typ.GetProviderSchemaResponse{
+	if err := writeSchemaCache(t.Context(), cacheIdentity{address, "1.0.0", cacheTestHash, schemaCacheFormat}, &providerSchema{
 		Provider: config, ResourceTypes: map[string]tfjson.Schema{"sample_item": item},
 	}); err != nil {
 		t.Fatal(err)

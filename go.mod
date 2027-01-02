@@ -12,7 +12,6 @@ require (
 	github.com/hashicorp/terraform-json v0.25.0
 	github.com/hashicorp/terraform-plugin-go v0.30.0
 	github.com/hashicorp/terraform-registry-address v0.5.1
-	github.com/magodo/terraform-client-go v0.0.0-20260323231236-1eeb783fd85e
 	github.com/zclconf/go-cty v1.20.1
 	github.com/zclconf/go-cty-yaml v1.2.0
 	golang.org/x/mod v0.44.0

@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/mkusaka/tfck/internal/testutil"
 	"github.com/zclconf/go-cty/cty"
@@ -130,7 +129,7 @@ func TestProvider32SourceRetryAndResponseClose(t *testing.T) {
 	const version = "1.0.0"
 	root := t.TempDir()
 	lockFile(t, root, provider32Address, version)
-	if err := writeSchemaCache(t.Context(), cacheIdentity{provider32Address, version, cacheTestHash, schemaCacheFormat}, &typ.GetProviderSchemaResponse{
+	if err := writeSchemaCache(t.Context(), cacheIdentity{provider32Address, version, cacheTestHash, schemaCacheFormat}, &providerSchema{
 		ResourceTypes: map[string]tfjson.Schema{
 			"sample_empty": {Block: &tfjson.SchemaBlock{}},
 			"sample_item":  {Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"mode": {AttributeType: cty.String, Optional: true}}}},

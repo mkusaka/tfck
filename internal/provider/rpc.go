@@ -15,20 +15,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-plugin"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	v5 "github.com/hashicorp/terraform-plugin-go/tfprotov5"
-	v6 "github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
-	"github.com/magodo/terraform-client-go/tfclient"
-	"github.com/magodo/terraform-client-go/tfclient/tfprotov5/tf5client"
-	"github.com/magodo/terraform-client-go/tfclient/tfprotov6/tf6client"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
+	"github.com/mkusaka/tfck/internal/provider/tfplugin5"
+	"github.com/mkusaka/tfck/internal/provider/tfplugin6"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/msgpack"
+	"google.golang.org/grpc"
 )
 
 type connection struct {
-	raw    *tfclient.RawClient
+	plugin *plugin.Client
+	v5     tfplugin5.ProviderClient // Or v6, as the provider chooses.
+	v6     tfplugin6.ProviderClient
 	cancel context.CancelFunc
 }
 
@@ -78,7 +78,7 @@ func (r *Registry) attach(ctx context.Context, binaries []providerBinary) (cache
 	results := make([]struct {
 		client *connection
 		types  map[string]*block
-		schema *typ.GetProviderSchemaResponse
+		schema *providerSchema
 	}, len(binaries))
 	errs = make([]error, len(binaries))
 	var wg sync.WaitGroup
@@ -167,21 +167,38 @@ func launch(ctx context.Context, binaryPath string) (c *connection, stop func() 
 			cancel()
 		}
 	}()
-	raw, err := tfclient.NewRaw(tfclient.Option{
-		Cmd:          exec.CommandContext(lifetime, path),
-		Logger:       hclog.NewNullLogger(),
-		StartTimeout: 10 * time.Second,
-		Stderr:       io.Discard,
-		SyncStdout:   io.Discard,
-		SyncStderr:   io.Discard,
+	provider := plugin.PluginSet{"provider": clientPlugin{}}
+	client := plugin.NewClient(&plugin.ClientConfig{
+		// Providers refuse to start without this cookie.
+		MagicCookieKey:   "TF_PLUGIN_MAGIC_COOKIE",
+		MagicCookieValue: "d602bf8f470bc67ca7faa0386276bbdd4330efaf76d1a219cb4d6991ca9872b2",
+		VersionedPlugins: map[int]plugin.PluginSet{5: provider, 6: provider},
+		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
+		Cmd:              exec.CommandContext(lifetime, path),
+		Logger:           hclog.NewNullLogger(),
+		StartTimeout:     10 * time.Second,
+		Stderr:           io.Discard,
+		SyncStdout:       io.Discard,
+		SyncStderr:       io.Discard,
 	})
+	protocol, err := client.Client()
 	if err != nil {
 		return nil, nil, errAttach
 	}
-	return &connection{raw: raw, cancel: cancel}, func() bool { return deadline.Stop() && lifetime.Err() == nil }, nil
+	raw, err := protocol.Dispense("provider")
+	if err != nil {
+		return nil, nil, errAttach
+	}
+	started := &connection{plugin: client, cancel: cancel}
+	if conn := raw.(*grpc.ClientConn); client.NegotiatedVersion() == 5 {
+		started.v5 = tfplugin5.NewProviderClient(conn)
+	} else {
+		started.v6 = tfplugin6.NewProviderClient(conn)
+	}
+	return started, func() bool { return deadline.Stop() && lifetime.Err() == nil }, nil
 }
 
-func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, schema *typ.GetProviderSchemaResponse, err error) {
+func startProvider(ctx context.Context, binaryPath string) (c *connection, types map[string]*block, schema *providerSchema, err error) {
 	started, stop, err := launch(ctx, binaryPath)
 	if err != nil {
 		return nil, nil, nil, err
@@ -195,11 +212,9 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 			started.close()
 		}
 	}()
-	// The upstream schema adapter uses context.Background internally.
-	// Killing the subprocess bounds that initial exchange as well.
 	c = started
-	schema, err = c.discover()
-	if err != nil || schema == nil {
+	schema, err = c.discover(ctx)
+	if err != nil {
 		return nil, nil, nil, errAttach
 	}
 	types = make(map[string]*block, 1+len(schema.ResourceTypes)+len(schema.DataSources)+len(schema.EphemeralResourceTypes))
@@ -219,26 +234,16 @@ func startProvider(ctx context.Context, binaryPath string) (c *connection, types
 	return c, types, schema, nil
 }
 
-func (c *connection) discover() (*typ.GetProviderSchemaResponse, error) {
-	if client := c.raw.AsV5Client(); client != nil {
-		x, err := tf5client.New(nil, client, nil)
-		if err != nil {
-			return nil, errAttach
-		}
-		schema, _ := x.GetProviderSchema()
-		return schema, nil
+func (c *connection) discover(ctx context.Context) (*providerSchema, error) {
+	if c.v5 != nil {
+		return schemas5(ctx, c.v5)
 	}
-	x, err := tf6client.New(nil, c.raw.AsV6Client(), nil)
-	if err != nil {
-		return nil, errAttach
-	}
-	schema, _ := x.GetProviderSchema()
-	return schema, nil
+	return schemas6(ctx, c.v6)
 }
 
 func (c *connection) close() {
 	c.cancel()
-	c.raw.Kill()
+	c.plugin.Kill()
 }
 
 func (r *Registry) Close() {
@@ -275,40 +280,40 @@ func (c *connection) validate(ctx context.Context, resource string, config cty.V
 	if !showDetails {
 		config = cty.NilVal
 	}
-	if p := c.raw.AsV5Client(); p != nil {
-		return validate5(ctx, p, name, data, &v5.DynamicValue{MsgPack: mp}, config)
+	if c.v5 != nil {
+		return validate5(ctx, c.v5, name, data, &tfplugin5.DynamicValue{Msgpack: mp}, config)
 	}
-	return validate6(ctx, c.raw.AsV6Client(), name, data, &v6.DynamicValue{MsgPack: mp}, config)
+	return validate6(ctx, c.v6, name, data, &tfplugin6.DynamicValue{Msgpack: mp}, config)
 }
 
 func rpcFailure() []Diagnostic {
 	return []Diagnostic{{Code: "TFCK-V009", Severity: "deferred", Message: "Provider RPC validation did not complete."}}
 }
 
-func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, data bool, config *v5.DynamicValue, displayConfig cty.Value) []Diagnostic {
-	var ds []*v5.Diagnostic
+func validate5(ctx context.Context, p tfplugin5.ProviderClient, name string, data bool, config *tfplugin5.DynamicValue, displayConfig cty.Value) []Diagnostic {
+	var ds []*tfplugin5.Diagnostic
 	if name == configName && !data {
-		res, err := p.PrepareProviderConfig(ctx, &v5.PrepareProviderConfigRequest{Config: config})
+		res, err := p.PrepareProviderConfig(ctx, &tfplugin5.PrepareProviderConfig_Request{Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else if data {
-		res, err := p.ValidateDataSourceConfig(ctx, &v5.ValidateDataSourceConfigRequest{TypeName: name, Config: config})
+		res, err := p.ValidateDataSourceConfig(ctx, &tfplugin5.ValidateDataSourceConfig_Request{TypeName: name, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else if ephemeral, ok := strings.CutPrefix(name, "ephemeral."); ok {
-		res, err := p.ValidateEphemeralResourceConfig(ctx, &v5.ValidateEphemeralResourceConfigRequest{TypeName: ephemeral, Config: config})
+		res, err := p.ValidateEphemeralResourceConfig(ctx, &tfplugin5.ValidateEphemeralResourceConfig_Request{TypeName: ephemeral, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else {
-		res, err := p.ValidateResourceTypeConfig(ctx, &v5.ValidateResourceTypeConfigRequest{
+		res, err := p.ValidateResourceTypeConfig(ctx, &tfplugin5.ValidateResourceTypeConfig_Request{
 			TypeName: name, Config: config,
-			ClientCapabilities: &v5.ValidateResourceTypeConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+			ClientCapabilities: &tfplugin5.ClientCapabilities{WriteOnlyAttributesAllowed: true},
 		})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
@@ -317,39 +322,43 @@ func validate5(ctx context.Context, p tf5client.TFProtoV5Client, name string, da
 	}
 	var out []Diagnostic
 	for _, d := range ds {
-		if d == nil || d.Severity != v5.DiagnosticSeverityWarning && d.Severity != v5.DiagnosticSeverityError {
+		if d == nil || d.Severity != tfplugin5.Diagnostic_WARNING && d.Severity != tfplugin5.Diagnostic_ERROR {
 			out = append(out, rpcFailure()...)
 			continue
 		}
-		out = append(out, rpcDiagnostic(d.Severity == v5.DiagnosticSeverityWarning, d.Attribute, d.Summary, d.Detail, displayConfig))
+		path, err := path5(d.Attribute)
+		if err != nil {
+			return rpcFailure()
+		}
+		out = append(out, rpcDiagnostic(d.Severity == tfplugin5.Diagnostic_WARNING, path, d.Summary, d.Detail, displayConfig))
 	}
 	return out
 }
 
-func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, data bool, config *v6.DynamicValue, displayConfig cty.Value) []Diagnostic {
-	var ds []*v6.Diagnostic
+func validate6(ctx context.Context, p tfplugin6.ProviderClient, name string, data bool, config *tfplugin6.DynamicValue, displayConfig cty.Value) []Diagnostic {
+	var ds []*tfplugin6.Diagnostic
 	if name == configName && !data {
-		res, err := p.ValidateProviderConfig(ctx, &v6.ValidateProviderConfigRequest{Config: config})
+		res, err := p.ValidateProviderConfig(ctx, &tfplugin6.ValidateProviderConfig_Request{Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else if data {
-		res, err := p.ValidateDataResourceConfig(ctx, &v6.ValidateDataResourceConfigRequest{TypeName: name, Config: config})
+		res, err := p.ValidateDataResourceConfig(ctx, &tfplugin6.ValidateDataResourceConfig_Request{TypeName: name, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else if ephemeral, ok := strings.CutPrefix(name, "ephemeral."); ok {
-		res, err := p.ValidateEphemeralResourceConfig(ctx, &v6.ValidateEphemeralResourceConfigRequest{TypeName: ephemeral, Config: config})
+		res, err := p.ValidateEphemeralResourceConfig(ctx, &tfplugin6.ValidateEphemeralResourceConfig_Request{TypeName: ephemeral, Config: config})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
 		}
 		ds = res.Diagnostics
 	} else {
-		res, err := p.ValidateResourceConfig(ctx, &v6.ValidateResourceConfigRequest{
+		res, err := p.ValidateResourceConfig(ctx, &tfplugin6.ValidateResourceConfig_Request{
 			TypeName: name, Config: config,
-			ClientCapabilities: &v6.ValidateResourceConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+			ClientCapabilities: &tfplugin6.ClientCapabilities{WriteOnlyAttributesAllowed: true},
 		})
 		if err != nil || res == nil || ctx.Err() != nil {
 			return rpcFailure()
@@ -358,11 +367,15 @@ func validate6(ctx context.Context, p tf6client.TFProtoV6Client, name string, da
 	}
 	var out []Diagnostic
 	for _, d := range ds {
-		if d == nil || d.Severity != v6.DiagnosticSeverityWarning && d.Severity != v6.DiagnosticSeverityError {
+		if d == nil || d.Severity != tfplugin6.Diagnostic_WARNING && d.Severity != tfplugin6.Diagnostic_ERROR {
 			out = append(out, rpcFailure()...)
 			continue
 		}
-		out = append(out, rpcDiagnostic(d.Severity == v6.DiagnosticSeverityWarning, d.Attribute, d.Summary, d.Detail, displayConfig))
+		path, err := path6(d.Attribute)
+		if err != nil {
+			return rpcFailure()
+		}
+		out = append(out, rpcDiagnostic(d.Severity == tfplugin6.Diagnostic_WARNING, path, d.Summary, d.Detail, displayConfig))
 	}
 	return out
 }

@@ -95,7 +95,7 @@ func TestLiveProvider(t *testing.T) {
 	if view == r || view.CatalogAvailable("aws_sqs_queue") {
 		t.Fatal("expected a view with a stale catalog")
 	}
-	if r.clients[0].raw.AsV5Client() == nil || r.clients[2].raw.AsV6Client() == nil {
+	if r.clients[0].v5 == nil || r.clients[2].v6 == nil {
 		t.Fatal("unexpected protocol")
 	}
 	if r.Type("data.local_file") == cty.DynamicPseudoType {
@@ -260,7 +260,7 @@ func TestLiveSDK(t *testing.T) {
 	if err := r.Attach(t.Context(), binary); err != nil {
 		t.Fatal(err)
 	}
-	if r.clients[0].raw.AsV5Client() == nil || !r.Type("local_file").IsObjectType() {
+	if r.clients[0].v5 == nil || !r.Type("local_file").IsObjectType() {
 		t.Fatal("SDKv2 protocol or schema mismatch")
 	}
 	attrs := map[string]cty.Value{"filename": cty.StringVal("sample"), "content": cty.StringVal("value"), "file_permission": cty.StringVal("0600")}

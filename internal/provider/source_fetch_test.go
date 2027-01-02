@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -154,7 +153,7 @@ func TestReadProviderSourcesOffline(t *testing.T) {
 	t.Setenv("TFCK_CACHE_DIR", filepath.Join(t.TempDir(), "schemas"))
 	const private, public, done, partial = "registry.example/test/sample", publicRegistry + "/test/empty", "registry.example/test/done", publicRegistry + "/test/old"
 	block := tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"name": {AttributeType: cty.String, Optional: true}}}}
-	for address, schema := range map[string]*typ.GetProviderSchemaResponse{
+	for address, schema := range map[string]*providerSchema{
 		private: {ResourceTypes: map[string]tfjson.Schema{"sample_item": block}},
 		// Neither kind has arguments that could replace anything.
 		public: {Actions: map[string]tfjson.Schema{"empty_action": block}, EphemeralResourceTypes: map[string]tfjson.Schema{"empty_token": block}},

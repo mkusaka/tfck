@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -16,7 +15,7 @@ import (
 // that a lockfile needs.
 func CacheTestSchema(t *testing.T, address, version, resource, attribute string) string {
 	hash := "h1:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat(version+address, 32)[:32]))
-	schema := &typ.GetProviderSchemaResponse{Provider: tfjson.Schema{Block: &tfjson.SchemaBlock{}},
+	schema := &providerSchema{Provider: tfjson.Schema{Block: &tfjson.SchemaBlock{}},
 		ResourceTypes: map[string]tfjson.Schema{resource: {Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
 			attribute: {AttributeType: cty.String, Optional: true}}}}}}
 	if err := writeSchemaCache(t.Context(), cacheIdentity{address, version, hash, schemaCacheFormat}, schema); err != nil {

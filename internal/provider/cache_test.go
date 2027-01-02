@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
-	"github.com/magodo/terraform-client-go/tfclient/typ"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -41,12 +40,12 @@ func TestSchemaCacheLookup(t *testing.T) {
 	s.Identity = &tfjson.SchemaNestedAttributeType{NestingMode: "single", Attributes: map[string]*tfjson.SchemaAttribute{
 		"id": {AttributeType: cty.String, Required: true}, "region": {AttributeType: cty.String, Optional: true},
 	}}
-	schema := &typ.GetProviderSchemaResponse{
+	schema := &providerSchema{
 		ResourceTypes: map[string]tfjson.Schema{resource: s}, DataSources: group, EphemeralResourceTypes: group, Actions: group,
 		Provider: tfjson.Schema{Block: &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{"region": {AttributeType: cty.String, Required: true}}}},
-		Functions: map[string]typ.FunctionDecl{"label": {
-			Parameters:        []typ.FunctionParam{{Name: "value", Type: cty.String}},
-			VariadicParameter: &typ.FunctionParam{Name: "suffix", Type: cty.Number, AllowNullValue: true},
+		Functions: map[string]*tfjson.FunctionSignature{"label": {
+			Parameters:        []*tfjson.FunctionParameter{{Name: "value", Type: cty.String}},
+			VariadicParameter: &tfjson.FunctionParameter{Name: "suffix", Type: cty.Number, IsNullable: true},
 			ReturnType:        cty.Object(map[string]cty.Type{"value": cty.String}),
 		}},
 	}
@@ -256,17 +255,17 @@ func TestCachedEntriesAreChecked(t *testing.T) {
 	cancel()
 	for name, tc := range map[string]struct {
 		ctx    context.Context
-		schema *typ.GetProviderSchemaResponse
+		schema *providerSchema
 		id     cacheIdentity
 	}{
-		"canceled":  {canceled, &typ.GetProviderSchemaResponse{}, id},
-		"type name": {t.Context(), &typ.GetProviderSchemaResponse{ResourceTypes: map[string]tfjson.Schema{"a b": block}}, id}, "large header": {t.Context(), &typ.GetProviderSchemaResponse{}, cacheIdentity{strings.Repeat("a", maxCacheIdentity), "1.2.3", cacheTestHash, schemaCacheFormat}},
+		"canceled":  {canceled, &providerSchema{}, id},
+		"type name": {t.Context(), &providerSchema{ResourceTypes: map[string]tfjson.Schema{"a b": block}}, id}, "large header": {t.Context(), &providerSchema{}, cacheIdentity{strings.Repeat("a", maxCacheIdentity), "1.2.3", cacheTestHash, schemaCacheFormat}},
 	} {
 		if err := writeSchemaCache(tc.ctx, tc.id, tc.schema); err != errSchemaCacheWrite {
 			t.Error(name, err)
 		}
 	}
-	if err := writeSchemaCache(t.Context(), id, &typ.GetProviderSchemaResponse{}); err != nil {
+	if err := writeSchemaCache(t.Context(), id, &providerSchema{}); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]bool{

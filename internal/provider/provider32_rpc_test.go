@@ -174,7 +174,7 @@ func TestProvider32LiveAddressAndClose(t *testing.T) {
 		t.Fatalf("duplicate attach: %v, %d retained", err, len(r.clients))
 	}
 	conn := r.clients[0]
-	defer conn.raw.Kill()
+	defer conn.plugin.Kill()
 	pids := provider32PIDs(t, pidFile, 2)
 	var active int
 	for _, pid := range pids {
