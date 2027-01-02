@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	replacementFormat   = 36
+	replacementFormat   = 37
 	maxReplacementsFile = 16 << 20
 	publicRegistry      = "registry.terraform.io"
 )
@@ -137,7 +137,11 @@ func ReadProviderSources(ctx context.Context, root, base string, log io.Writer) 
 			fmt.Fprintf(log, "Provider source unavailable: %s: %v\n", name, err)
 			continue
 		}
-		fmt.Fprintf(log, "Read provider source: %s, %d resource types\n", name, len(types))
+		count := len(types)
+		if types[configName].Config {
+			count--
+		}
+		fmt.Fprintf(log, "Read provider source: %s, %d resource types\n", name, count)
 		if partial {
 			fmt.Fprintln(log, "Some lists of values are unavailable. Run the command again to add them.")
 		}
@@ -176,11 +180,13 @@ func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (
 	}
 	arguments := map[string][]string{}
 	if archive := view.cached.archive(p.address); archive != nil {
+		// The source of another version can have other arguments.
+		same := view.cached.providers[p.address].version == p.version
 		for typ := range archive.types {
-			if strings.ContainsAny(strings.TrimPrefix(typ, "data."), ".@") {
+			if typ == configName && !same || typ != configName && strings.ContainsAny(strings.TrimPrefix(typ, "data."), ".@") {
 				continue
 			}
-			if b := view.schema(ResourceKey(p.address, typ)); b != nil {
+			if b := view.declaredSchema(ResourceKey(p.address, typ)); b != nil && (typ != configName || b.ty.IsObjectType()) {
 				arguments[typ] = []string{}
 				for name, f := range b.fields {
 					if !f.readOnly {

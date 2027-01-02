@@ -16,6 +16,13 @@ import (
 type scope struct {
 	file   *goFile
 	params map[string]literalValue
+	unread *bool // Set only while reading provider configuration validators.
+}
+
+func (sc scope) markUnread() {
+	if sc.unread != nil {
+		*sc.unread = true
+	}
 }
 
 type literalValue struct {
@@ -356,8 +363,16 @@ func (s *reader) sizes(sc scope, validators []ast.Expr) (required bool, least, m
 // stringvalidator.ConflictsWith(path.MatchRoot("name")).
 func (s *reader) frameworkGroup(f *goFile, e ast.Expr, nested, object bool) (kind string, names []string) {
 	call, ok := e.(*ast.CallExpr)
-	if !ok || call.Ellipsis != token.NoPos || len(call.Args) == 0 {
+	if !ok || len(call.Args) == 0 {
 		return "", nil
+	}
+	args := call.Args
+	if call.Ellipsis != token.NoPos {
+		list, ok := args[len(args)-1].(*ast.CompositeLit)
+		if !ok {
+			return "", nil
+		}
+		args = append(slices.Clip(args[:len(args)-1]), list.Elts...)
 	}
 	helper, name, _ := strings.Cut(helperName(scope{file: f}, call.Fun), ".")
 	if object && helper != "objectvalidator" {
@@ -367,7 +382,7 @@ func (s *reader) frameworkGroup(f *goFile, e ast.Expr, nested, object bool) (kin
 	if kind == "" {
 		return "", nil
 	}
-	for _, a := range call.Args {
+	for _, a := range args {
 		name := s.groupName(f, a, nested, object)
 		if name == "" {
 			return "", nil
@@ -483,7 +498,14 @@ func (s *reader) whole(sc scope, e ast.Expr) (int64, bool) {
 
 // limits reads a ValidateFunc made of the validators of the plugin SDK. Of a
 // conjunction it keeps the parts that it understands.
-func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
+func (s *reader) limits(sc scope, e ast.Expr, depth int) (out []Limit) {
+	if sc.unread != nil {
+		defer func() {
+			if len(out) == 0 {
+				sc.markUnread()
+			}
+		}()
+	}
 	if depth > 6 {
 		return nil
 	}
@@ -541,16 +563,18 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	}
 	if _, ok := e.(*ast.CallExpr); !ok {
 		if v, ok := s.variable(sc, e); ok && helperName(sc, e) == "" { // var ValidName = validName()
+			v.in.unread = sc.unread
 			return s.limits(v.in, v.expr, depth+1)
 		}
 		if callee := s.callee(sc.file, &ast.CallExpr{Fun: e}); callee != nil {
 			if x, ok := e.(*ast.Ident); !ok || sc.params[x.Name].expr == nil {
-				return s.checks(scope{callee.file, map[string]literalValue{}}, callee.decl.Type, callee.decl.Body, depth+1)
+				return s.checks(scope{file: callee.file, unread: sc.unread}, callee.decl.Type, callee.decl.Body, depth+1)
 			}
 		}
 	}
 	if x, ok := e.(*ast.Ident); ok {
 		if v, ok := sc.params[x.Name]; ok {
+			v.in.unread = sc.unread
 			return s.limits(v.in, v.expr, depth+1)
 		}
 	}
@@ -575,7 +599,7 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if call.Ellipsis != token.NoPos {
 		return nil
 	}
-	if limits := s.validatorLimits(s.callee(sc.file, call), depth+1); limits != nil {
+	if limits := s.validatorLimits(s.callee(sc.file, call), depth+1, sc.unread); limits != nil {
 		return limits
 	}
 	if kind, short, ok := strings.Cut(name, "."); ok {
@@ -702,7 +726,7 @@ func (s *reader) limits(sc scope, e ast.Expr, depth int) []Limit {
 	if !ok || len(ret.Results) != 1 {
 		return nil
 	}
-	inner := scope{callee.file, map[string]literalValue{}}
+	inner := scope{file: callee.file, params: map[string]literalValue{}, unread: sc.unread}
 	i := 0
 	for _, field := range callee.decl.Type.Params.List {
 		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
@@ -735,7 +759,11 @@ func (s *reader) anyLimit(sc scope, alternatives []ast.Expr, depth int) []Limit 
 	var values, patterns []string
 	for _, e := range alternatives {
 		found := false
-		for _, l := range s.limits(sc, e, depth) {
+		limits := s.limits(sc, e, depth)
+		if len(limits) > 1 {
+			sc.markUnread()
+		}
+		for _, l := range limits {
 			if found || l.Each || l.Optional {
 				continue
 			}
@@ -772,7 +800,8 @@ func (sc scope) with(name string, e ast.Expr) scope {
 		params = map[string]literalValue{}
 	}
 	params[name] = literalValue{e, sc}
-	return scope{sc.file, params}
+	sc.params = params
+	return sc
 }
 
 // formatted resolves fmt.Sprintf with texts and integers.

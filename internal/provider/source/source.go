@@ -61,6 +61,7 @@ type Limit struct {
 }
 
 type goPackage struct {
+	files      []*goFile
 	dataTypes  map[string]bool // Data sources named at run time.
 	consts     map[string]string
 	computed   map[string]literalValue   // Other constants, by what they are made of.
@@ -116,7 +117,9 @@ type schemaLiteral struct {
 }
 
 type argument struct {
-	fact verdict
+	fact   verdict
+	unread bool   // Some provider configuration validation was not read.
+	shape  string // Known kind of a provider configuration argument, for mux agreement.
 	// value is the JSON form of a literal default, "" without a default and
 	// unknownDefault if the source computes it.
 	value string
@@ -130,7 +133,7 @@ type argument struct {
 
 const unknownDefault = "?"
 
-// Facts is what a provider's source says about one resource type.
+// Facts is what the source says about a resource type or provider configuration.
 type Facts struct {
 	Replace  []string           `json:"replace,omitempty"`
 	Defaults map[string]string  `json:"defaults,omitempty"` // Every argument whose default is certain.
@@ -138,6 +141,8 @@ type Facts struct {
 	Planned  []string           `json:"planned,omitempty"`  // Results that the provider can set in the plan.
 	ID       string             `json:"id,omitempty"`       // The pattern of the resource's ID.
 	Integers []string           `json:"integers,omitempty"` // Arguments without a fraction, which the schema calls numbers.
+	Config   bool               `json:"config,omitempty"`   // The provider configuration schema was identified.
+	Unread   []string           `json:"unread,omitempty"`   // Configuration paths with unread validation.
 }
 
 type verdict int
@@ -168,7 +173,7 @@ var builtType = regexp.MustCompile(`\bTypeName\s*=\s*\w+\.ProviderTypeName\s*\+\
 var quotedType = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
 
 // Read reads a gzipped source tree. The arguments maps each
-// resource type to the arguments that a configuration can set.
+// resource type (or Configuration) to the arguments a configuration can set.
 // Lists of values can come from its dependencies, which fetch reads if it is
 // set. partial tells that some of those are missing.
 func Read(ctx context.Context, archive io.Reader, arguments map[string][]string, fetch Fetch) (facts map[string]Facts, partial bool, err error) {
@@ -273,9 +278,16 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 			src.collect(f)
 		}
 	}
-	src.injected = injectedArguments(arguments)
+	resources := maps.Clone(arguments)
+	delete(resources, Configuration)
+	src.injected = injectedArguments(resources)
 	out := map[string]Facts{}
-	for typ, names := range arguments {
+	if names, ok := arguments[Configuration]; ok {
+		if found := src.configuration(files, names); found.Config {
+			out[Configuration] = found
+		}
+	}
+	for typ, names := range resources {
 		if found := src.facts(typ, names); len(found.Replace)+len(found.Defaults)+len(found.Limits)+len(found.Planned) > 0 {
 			out[typ] = found
 		}
@@ -289,6 +301,7 @@ func (s *reader) declare(f *goFile) {
 		p = &goPackage{consts: map[string]string{}, computed: map[string]literalValue{}, values: map[string][]literalValue{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, origin: map[*ast.FuncDecl]*goFile{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, declared: map[string]declaration{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
+	p.files = append(p.files, f)
 	maps.Copy(p.mentions, f.mentions)
 	maps.Copy(p.former, formerSchemas(f.syntax))
 	if strings.Contains(path.Base(f.name), "data_source") {
@@ -475,7 +488,7 @@ func (s *reader) schemaFields(f *goFile, elements []ast.Expr) map[string]argumen
 		if !ok {
 			return nil
 		}
-		got := s.field(scope{file: f}, kv.Value, 0, false)
+		got := s.field(scope{file: f}, kv.Value, 0, false, false)
 		if got.fact == outputField {
 			outputs++
 		} else if name := s.name(f, kv.Key); got.fact != noField && name != "" {
@@ -830,14 +843,20 @@ func (s *reader) name(f *goFile, e ast.Expr) string {
 	return ""
 }
 
-func (s *reader) field(sc scope, e ast.Expr, depth int, nested bool) argument {
+func (s *reader) field(sc scope, e ast.Expr, depth int, nested, config bool) argument {
 	f := sc.file
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
 	switch x := e.(type) {
 	case *ast.CompositeLit:
-		return s.literalField(sc, x, depth, nested)
+		return s.literalField(sc, x, depth, nested, config)
+	case *ast.Ident:
+		if config {
+			if v := s.configExpression(sc, x, depth); v.expr != x {
+				return s.field(v.in, v.expr, depth+1, nested, config)
+			}
+		}
 	case *ast.CallExpr:
 		callee := s.callee(f, x)
 		if closure := f.closures[keyName(x.Fun)]; closure != nil && len(x.Args) == 0 {
@@ -846,20 +865,34 @@ func (s *reader) field(sc scope, e ast.Expr, depth int, nested bool) argument {
 		if callee == nil && len(x.Args) == 0 {
 			callee = s.onceValue(sc, x.Fun)
 		}
-		unclear := argument{fact: undecided, value: unknownDefault}
+		unclear := argument{fact: undecided, value: unknownDefault, unread: config}
 		if callee == nil || callee.decl.Body == nil || depth > 4 {
 			return unclear
 		}
 		found := argument{}
-		inner := scope{callee.file, s.bind(callee, x.Args, sc)}
+		inner := scope{file: callee.file, params: s.bind(callee, x.Args, sc)}
 		ast.Inspect(callee.decl.Body, func(n ast.Node) bool {
 			if _, nested := n.(*ast.FuncLit); nested {
 				return false
 			}
 			if ret, ok := n.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				got := s.field(inner, ret.Results[0], depth+1, nested)
+				got := s.field(inner, ret.Results[0], depth+1, nested, config)
+				if config && got.fact == noField {
+					got = unclear
+				}
 				if found.fact == noField {
 					found = got
+				} else if config {
+					found.unread = found.unread || got.unread || !reflect.DeepEqual(found.nested, got.nested)
+					found.unread = found.unread || !reflect.DeepEqual(found.limits, got.limits) || !reflect.DeepEqual(found.groups, got.groups)
+					if !sameConfigShape(found, got) {
+						found.shape = ""
+						found.unread = true
+						found.nested, found.limits, found.groups = nil, nil, nil
+					}
+					found.nested = commonFields(found.nested, got.nested)
+					found.agreeLimits(got)
+					found.integer = found.integer && got.integer
 				} else {
 					if found.fact != got.fact {
 						found.fact = undecided
@@ -990,9 +1023,15 @@ func (s *reader) defaultValue(f *goFile, e ast.Expr) string {
 	return unknownDefault
 }
 
-func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bool) argument {
+func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner, config bool) argument {
 	f := sc.file
 	value := ""
+	var unread, validated bool
+	var shape string
+	validator := sc
+	if config {
+		validator.unread = &unread
+	}
 	var nested map[string]argument
 	var limits, count, objectLimits, each, elem []Limit
 	var groups []argumentGroup
@@ -1015,7 +1054,7 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 			} else if limit, ok := s.formatType(sc, kv.Value); ok {
 				limits = append(limits, limit)
 			} else {
-				converted = true
+				converted, unread = true, config
 			}
 		}
 		switch key.Name {
@@ -1026,6 +1065,9 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 		case "Type", "CustomType", "ElementType":
 			isField = true
 			if sel, ok := kv.Value.(*ast.SelectorExpr); ok {
+				if config && key.Name == "Type" {
+					shape = configShape(strings.TrimPrefix(sel.Sel.Name, "Type"))
+				}
 				ordered = sel.Sel.Name == "TypeList" || sel.Sel.Name == "TypeSet"
 				scalar = sel.Sel.Name == "TypeString" || sel.Sel.Name == "TypeInt" || sel.Sel.Name == "TypeFloat"
 				sdkList = key.Name == "Type" && sel.Sel.Name == "TypeList"
@@ -1033,6 +1075,7 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 			}
 		case "MaxItems":
 			n, ok := s.integer(sc, kv.Value)
+			unread = unread || config && !ok
 			maxOne = ok && n == 1
 			if ok && n > 0 {
 				items.Max = n
@@ -1040,17 +1083,33 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 		case "MinItems":
 			if n, ok := s.integer(sc, kv.Value); ok {
 				items.Min = n
+			} else {
+				unread = unread || config
 			}
 		case "ValidateFunc", "ValidateDiagFunc":
-			limits = s.limits(sc, kv.Value, 0)
+			if identName(kv.Value) != "nil" {
+				validated = true
+				limits = s.limits(validator, kv.Value, 0)
+			}
 		case "Validators":
 			if list, ok := kv.Value.(*ast.CompositeLit); ok {
+				sel, ok := x.Type.(*ast.SelectorExpr)
+				block := ok && strings.HasSuffix(sel.Sel.Name, "NestedBlock")
 				for _, v := range list.Elts {
-					each = append(each, s.elementLimits(sc, v)...)
-					if kind, peers := s.frameworkGroup(f, v, inner, false); kind != "" {
+					elements := s.elementLimits(validator, v)
+					each = append(each, elements...)
+					kind, peers := s.frameworkGroup(f, v, inner, false)
+					if kind != "" {
 						groups = append(groups, argumentGroup{kind: kind, names: peers})
 					}
-					limits = append(limits, s.limits(sc, v, 0)...)
+					if config {
+						required, least, most := s.sizes(sc, []ast.Expr{v})
+						if len(elements) > 0 || kind != "" || block && required || !required && (least > 0 || most > 0) {
+							continue
+						}
+					}
+					validated = true
+					limits = append(limits, s.limits(validator, v, 0)...)
 				}
 				count = s.blockCount(sc, list.Elts)
 				if _, lower, upper := s.sizes(sc, list.Elts); lower > 0 || upper > 0 {
@@ -1059,14 +1118,23 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 						items.Max = upper
 					}
 				}
+			} else if identName(kv.Value) != "nil" {
+				unread = unread || config
 			}
 		case "ConflictsWith", "ExactlyOneOf", "AtLeastOneOf", "RequiredWith":
 			if peers, ok := s.texts(sc, kv.Value, 0); ok {
 				groups = append(groups, argumentGroup{kind: key.Name, names: peers, sdk: true})
+			} else if identName(kv.Value) != "nil" {
+				unread = unread || config
 			}
 		case "Elem", "NestedObject", "Attributes", "Blocks":
+			if depth >= 8 {
+				unread = unread || config
+			}
 			if key.Name == "Elem" && depth < 8 {
-				elem = s.field(sc, kv.Value, depth+1, true).limits
+				child := s.field(sc, kv.Value, depth+1, true, config)
+				elem = child.limits
+				unread = unread || child.unread
 				e := kv.Value
 				if ref, ok := e.(*ast.UnaryExpr); ok {
 					e = ref.X
@@ -1082,7 +1150,7 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 				if key.Name == "NestedObject" {
 					object = &objectLimits
 				}
-				if fields := s.nestedFields(f, kv.Value, depth+1, object); nested == nil {
+				if fields := s.nestedFields(sc, kv.Value, depth+1, object, validator.unread); nested == nil {
 					nested = fields
 				} else {
 					maps.Copy(nested, fields)
@@ -1118,6 +1186,9 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 		return argument{fact: outputField}
 	}
 	if sel, ok := x.Type.(*ast.SelectorExpr); ok { // The framework has a type of attribute for each.
+		if config && f.imports[identName(sel.X)] == frameworkConfig+"/schema" {
+			shape = configShape(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(sel.Sel.Name, "Attribute"), "Block"), "Nested"))
+		}
 		integer = integer || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute"
 		switch sel.Sel.Name {
 		case "ListAttribute", "SetAttribute", "ListNestedAttribute", "SetNestedAttribute":
@@ -1126,6 +1197,7 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 		scalar = scalar || sel.Sel.Name == "StringAttribute" || sel.Sel.Name == "Int64Attribute" || sel.Sel.Name == "Int32Attribute" || sel.Sel.Name == "Float64Attribute"
 	}
 	if !scalar || converted { // Validators see what a custom type makes of the value.
+		unread = unread || config && validated
 		limits = nil
 	}
 	if sel, ok := x.Type.(*ast.SelectorExpr); ok {
@@ -1155,7 +1227,7 @@ func (s *reader) literalField(sc scope, x *ast.CompositeLit, depth int, inner bo
 			limits = append(limits, c)
 		}
 	}
-	return argument{fact, value, nested, append(limits, objectLimits...), groups, sdkList && maxOne, integer && !converted}
+	return argument{fact: fact, value: value, nested: nested, limits: append(limits, objectLimits...), groups: groups, singleSDKList: sdkList && maxOne, integer: integer && !converted, unread: unread, shape: shape}
 }
 
 // facts picks the literal that describes a type. Several resources of one
@@ -1383,14 +1455,19 @@ func (f argument) sdkPrefix(root, parent string) string {
 
 // nestedFields flattens the fields below a block: the Schema of an SDK
 // resource, or the Attributes and Blocks of a nested object.
-func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit) map[string]argument {
+func (s *reader) nestedFields(sc scope, e ast.Expr, depth int, object *[]Limit, unread *bool) map[string]argument {
+	if unread != nil {
+		value := s.configExpression(sc, e, depth)
+		sc, e = value.in, value.expr
+	}
+	f := sc.file
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
 	if call, ok := e.(*ast.CallExpr); ok && depth < 8 {
 		if callee := s.callee(f, call); callee != nil && callee.decl.Body != nil && len(callee.decl.Body.List) == 1 {
 			if ret, ok := callee.decl.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				return s.nestedFields(callee.file, ret.Results[0], depth+1, object)
+				return s.nestedFields(scope{file: callee.file}, ret.Results[0], depth+1, object, unread)
 			}
 		}
 		return nil
@@ -1412,14 +1489,20 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit)
 			case key.Name == "SchemaFunc":
 				if lit, ok := kv.Value.(*ast.FuncLit); ok && len(lit.Body.List) == 1 {
 					if ret, ok := lit.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-						maps.Copy(out, s.nestedFields(f, ret.Results[0], depth, nil))
+						maps.Copy(out, s.nestedFields(sc, ret.Results[0], depth, nil, unread))
 					}
 				}
 			case key.Name == "Schema" || key.Name == "Attributes" || key.Name == "Blocks":
-				maps.Copy(out, s.nestedFields(f, kv.Value, depth, nil))
+				fields := s.nestedFields(sc, kv.Value, depth, nil, unread)
+				if unread != nil && fields == nil {
+					*unread = true
+				}
+				maps.Copy(out, fields)
 			case key.Name == "Validators" && object != nil:
 				if list, ok := kv.Value.(*ast.CompositeLit); ok {
 					validators = list.Elts
+				} else if unread != nil && identName(kv.Value) != "nil" {
+					*unread = true
 				}
 			}
 		}
@@ -1427,6 +1510,8 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit)
 			kind, names := s.frameworkGroup(f, v, true, true)
 			if peers := groupPeers(names, false, "", func(name string) bool { _, ok := out[name]; return ok }); len(peers) > 0 {
 				*object = append(*object, Limit{Kind: groupKinds[kind], Fields: peers, Object: true})
+			} else if unread != nil {
+				*unread = true
 			}
 		}
 		return out
@@ -1437,7 +1522,10 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit)
 			return nil
 		}
 		name := s.name(f, kv.Key)
-		got := s.field(scope{file: f}, kv.Value, depth, true)
+		got := s.field(sc, kv.Value, depth, true, unread != nil)
+		if unread != nil && (name == "" || got.fact == noField) {
+			*unread = true
+		}
 		if name == "" || got.fact == noField || got.fact == outputField {
 			continue
 		}
@@ -1498,11 +1586,15 @@ func commonFields(a, b map[string]argument) map[string]argument {
 		if x.fact != y.fact {
 			x.fact = undecided
 		}
+		if !sameConfigShape(x, y) {
+			x.shape, x.unread, x.limits, x.groups = "", true, nil, nil
+		}
 		if x.value != y.value {
 			x.value = unknownDefault
 		}
 		x.nested = nil
 		x.integer = x.integer && y.integer
+		x.unread = x.unread || y.unread || !reflect.DeepEqual(x.limits, y.limits) || !reflect.DeepEqual(x.groups, y.groups)
 		x.agreeLimits(y)
 		out[path] = x
 	}

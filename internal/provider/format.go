@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -21,8 +22,8 @@ func (c Constraint) formatted(text string) bool {
 	}
 	switch c.Pattern {
 	case "duration":
-		_, err := time.ParseDuration(text)
-		return err == nil
+		d, err := time.ParseDuration(text)
+		return err == nil && (c.Min == 0 && c.Max == 0 || inRange(int64(d), c.Min, c.Max))
 	case "ARN":
 		return strings.HasPrefix(text, "arn:") && strings.Count(text, ":") >= 5 && (c.pattern == nil || c.pattern.MatchString(text))
 	case "JSON":
@@ -66,7 +67,16 @@ func (c Constraint) formatName() string {
 		return "CIDR block of a whole network, such as 10.0.0.0/16"
 	}
 	if c.Pattern == "duration" {
-		return "duration such as 30m or 1h"
+		switch {
+		case c.Min == 0 && c.Max == 0:
+			return "duration such as 30m or 1h"
+		case c.Min == math.MinInt64:
+			return "duration of at most " + time.Duration(c.Max).String()
+		case c.Max == math.MaxInt64:
+			return "duration of at least " + time.Duration(c.Min).String()
+		default:
+			return fmt.Sprintf("duration from %s to %s", time.Duration(c.Min), time.Duration(c.Max))
+		}
 	}
 	if c.pattern != nil {
 		return c.Pattern + " matching " + Display(cty.StringVal(c.pattern.String()))

@@ -31,6 +31,8 @@ Static CLI and editor diagnostics use the root's on-disk `.terraform.lock.hcl`, 
 
 By default the cache lives under `tfck/schemas` in Go's `os.UserCacheDir()`. `TFCK_CACHE_DIR` replaces that directory. New directories and temporary files use permissions `0700` and `0600`, respectively. Writes rename a completed archive into place. Storage uses ZIP with one deflated JSON entry per managed resource, data source or ephemeral resource type, plus a provider configuration and function signature entry. Each managed resource entry includes its identity schema when available. Static analysis reads the index and only decompresses the requested entries. Reads cap the archive at 32 MiB, the index at 2 MiB, and each decoded entry at 16 MiB, with at most 16,000 entries and 128 JSON nesting levels. Cache data contains schema metadata, not configuration values, state or RPC diagnostics. The cache is local user data, not authenticated against intentional changes by someone with write access. There is no automatic eviction; obsolete format directories and unused entries can be deleted manually.
 
+`tfck init DIR --provider-source` also caches recognized limits from the selected provider version's Go source. Provider configuration uses these limits only when the reader identifies the configuration schema. Missing facts, an unidentified configuration schema, or unread validators on configured arguments leave `TFCK_SCOPE` deferred. An unknown value does not itself defer a source-limit check.
+
 The roots of one command share decoded types, since compiling a large one takes milliseconds. See [performance](../../docs/architecture.md#performance) for measurements.
 
 ## Optional RPC

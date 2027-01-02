@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/mkusaka/tfck/internal/provider"
+	"github.com/mkusaka/tfck/internal/provider/source"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 )
@@ -90,6 +91,71 @@ provider "other" { setting = true }
 	m.checkProviderConfig(rest2Blocks(rest2Body(t, "main.tf", `provider "ex" { retries = 3 }`), "provider")[0])
 	if deferred := rest2Diagnostics(m, "TFCK_SCOPE"); len(deferred) != 1 || deferred[0].Message != "Provider configuration schema unavailable" {
 		t.Errorf("unresolved provider address: %+v", deferred)
+	}
+}
+
+func TestProviderConfigurationSourceLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		missingFacts bool
+		errors       int
+		deferred     string
+	}{
+		{"missing facts", `region = "west"`, true, 0, "require live validation"},
+		{"clean", `region = "west"`, false, 0, ""},
+		{"unknown peer", "region = var.region\nretries = 3", false, 1, "retries"}, // It is not null.
+		{"conflict", "region = \"west\"\nretries = 3", false, 1, "retries"},
+		{"unread omitted", "auth { token = \"ok\" }", false, 0, ""},
+		{"unread nested", "auth { token = \"ok\" }", false, 0, "auth.token"},
+		{"nested", "auth { token = \"bad\" }", false, 1, ""},
+		{"unknown nested", "auth { token = var.region }", false, 0, ""},
+		{"dynamic", `dynamic "auth" {
+  for_each = ["bad"]
+  content { token = auth.value }
+}`, false, 1, ""},
+		{"unknown dynamic count", `dynamic "auth" {
+  for_each = var.entries
+  content { token = "bad" }
+}`, false, 1, ""},
+		{"empty dynamic", `dynamic "auth" {
+  for_each = []
+  content { token = "bad" }
+}`, false, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rest2Registry(t)
+			if !tc.missingFacts {
+				unread := []string{"retries"}
+				if tc.deferred == "auth.token" {
+					unread = append(unread, tc.deferred)
+				}
+				r.WithSource(provider.SourceFacts{Types: map[string]source.Facts{provider.ConfigurationKey(rest2Provider): {
+					Config: true,
+					Limits: map[string][]source.Limit{
+						"region":     {{Kind: "conflicts_with", Fields: []string{"retries"}}},
+						"auth.token": {{Kind: "enum", Values: []string{"ok"}}},
+					},
+					Unread: unread,
+				}}})
+			}
+			opt := snapshot(t, "variable \"region\" {\n type = string\n nullable = false\n}\nvariable \"entries\" { type = list(string) }\nprovider \"ex\" {\n"+tc.config+"\n}\n")
+			opt.Provider = r
+			got := check(t, opt)
+			var errors int
+			var deferred []string
+			for _, d := range got.Diagnostics {
+				if d.Code == "TFCK-V007" && d.Address == "provider.ex" && d.Severity == "error" {
+					errors++
+				}
+				if d.Severity == "deferred" {
+					deferred = append(deferred, d.Message)
+				}
+			}
+			if got.Errors != tc.errors || errors != tc.errors || tc.deferred == "" && len(deferred) != 0 ||
+				tc.deferred != "" && (len(deferred) != 1 || !strings.Contains(deferred[0], tc.deferred)) {
+				t.Fatalf("errors %d, deferred %v: %+v", errors, deferred, got.Diagnostics)
+			}
+		})
 	}
 }
 
