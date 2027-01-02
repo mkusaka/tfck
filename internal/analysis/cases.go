@@ -124,8 +124,8 @@ func (m *module) assumptions() []assumption {
 // maxJoint bounds the cases of two inputs, which cost as much as any other.
 const maxJoint = 32
 
-// jointAssumptions fixes two inputs that decide one condition together, since
-// fixing either of them leaves it open.
+// jointAssumptions fixes two inputs that one conditional depends on, since
+// fixing either of them can leave its condition or an arm open.
 func (m *module) jointAssumptions(singles []assumption) []assumption {
 	values := map[string][]assumption{}
 	for _, c := range singles {
@@ -167,7 +167,7 @@ func (m *module) jointAssumptions(singles []assumption) []assumption {
 		visit := func(n hclsyntax.Node) hcl.Diagnostics {
 			switch x := n.(type) {
 			case *hclsyntax.ConditionalExpr:
-				together(x.Condition)
+				together(x)
 			case *hclsyntax.BinaryOpExpr:
 				if x.Op == hclsyntax.OpLogicalAnd || x.Op == hclsyntax.OpLogicalOr {
 					together(x)
@@ -481,13 +481,14 @@ func (m *module) checkAssumptions() {
 	if n := failed.Load(); n > 0 && m.ctx.Err() == nil {
 		m.add("TFCK_LIMIT", "deferred", fmt.Sprintf("%d of %d cases could not be analyzed", n, len(cases)), hcl.Range{Filename: sorted(m.sources)[0], Start: hcl.InitialPos, End: hcl.InitialPos})
 	}
-	bySite := map[site][]*assumption{}
+	bySite, every := map[site][]*assumption{}, map[site][]*assumption{}
 	first := map[site]Diagnostic{}
 	joint := map[site]bool{}
 	var order []site
 	for i, found := range results {
 		for _, d := range found {
 			k := site{d.Code, d.Message, d.Range}
+			every[k] = append(every[k], &cases[i])
 			if cases[i].joint && bySite[k] != nil && !joint[k] {
 				continue // One of the inputs is enough.
 			}
@@ -518,7 +519,8 @@ func (m *module) checkAssumptions() {
 		d.ID = ""
 		raw, _ := json.Marshal(d)
 		d.ID = fmt.Sprintf("%x", sha256.Sum256(raw))[:24]
-		d.Cases, d.MoreCases = details, more
+		_, unabridged, _ := describeCases(every[k], len(every[k]))
+		d.Cases, d.MoreCases, d.AllCases = details, more, unabridged
 		m.report.Diagnostics = append(m.report.Diagnostics, d)
 	}
 }

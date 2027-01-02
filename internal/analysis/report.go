@@ -72,6 +72,7 @@ type Diagnostic struct {
 	provider.Details
 	Cases              []Case   `json:"cases,omitempty"`
 	MoreCases          int      `json:"more_cases,omitempty"`
+	AllCases           []Case   `json:"-"` // Cases leaves some out, so do not decide by it.
 	IdentityConversion bool     `json:"-"`
 	SyntaxError        bool     `json:"-"`
 	ModuleCall         Location `json:"-"`
