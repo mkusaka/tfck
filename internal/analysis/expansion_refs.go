@@ -569,16 +569,20 @@ func (m *module) applyKeys(message string, r hcl.Range) {
 }
 
 // alwaysMapping reports whether an expression gives a map or an object, or fails,
-// whatever the type of its inputs is.
+// whatever the type of its inputs is. Keys that are computed here do not count:
+// they can be null or sensitive.
 func (m *module) alwaysMapping(e hcl.Expression, depth int) bool {
 	if depth > 24 {
 		return false
 	}
 	switch x := unparen(e).(type) {
 	case *hclsyntax.ObjectConsExpr:
-		return true
+		return !slices.ContainsFunc(x.Items, func(item hclsyntax.ObjectConsItem) bool {
+			key, ok := item.KeyExpr.(*hclsyntax.ObjectConsKeyExpr)
+			return !ok || hcl.ExprAsKeyword(key.Wrapped) == "" && literal(key.Wrapped) == nil || key.ForceNonLiteral
+		})
 	case *hclsyntax.ForExpr:
-		return x.KeyExpr != nil
+		return x.KeyExpr != nil && x.KeyVar != "" && attrPath(x.KeyExpr) == x.KeyVar
 	case *hclsyntax.ConditionalExpr:
 		return m.alwaysMapping(x.TrueResult, depth+1) && m.alwaysMapping(x.FalseResult, depth+1)
 	case *hclsyntax.FunctionCallExpr:

@@ -62,6 +62,10 @@ func TestPartialCalls(t *testing.T) {
 		args    []value
 		succeed bool
 	}
+	type form struct {
+		value value
+		text  string
+	}
 	functions := Functions(dir)
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
 		for name := range functions {
@@ -83,33 +87,41 @@ func TestPartialCalls(t *testing.T) {
 			if count == 0 {
 				continue
 			}
-			pools, types := make([][]value, count), make([]typ, count)
-			for i := range pools {
+			// Each sample as it is, unknown, and unknown as from an input of type any.
+			// Writing a value as text is slow, so each is written only once.
+			forms := make([][][3]form, count)
+			for i := range forms {
 				p := f.VarParam()
 				if i < len(params) {
 					p = &params[i]
 				}
-				types[i] = p.Type
-				pools[i] = partialSamples(p.Type)
+				pool := partialSamples(p.Type)
 				if name == "templatefile" && i == 0 {
-					pools[i] = []value{cty.StringVal("input.txt")} // Nothing is known about files elsewhere.
+					pool = []value{cty.StringVal("input.txt")} // Nothing is known about files elsewhere.
 				}
-				limit := len(pools[i])
+				limit := len(pool)
 				if count > 2 {
 					limit = 13
 				}
 				if testing.Short() { // For each of hundreds of mutations.
 					limit = 6
 				}
-				pools[i] = pools[i][:min(limit, len(pools[i]))]
+				untyped, _ := convert.Convert(cty.DynamicVal, p.Type)
+				for _, v := range pool[:min(limit, len(pool))] {
+					var f [3]form
+					for k, v := range []value{v, cty.UnknownVal(v.Type()), untyped} {
+						f[k] = form{v, fmt.Sprintf("%#v;", v)}
+					}
+					forms[i] = append(forms[i], f)
+				}
 			}
 			groups := map[string]*group{}
-			args := make([]value, count)
+			args, chosen := make([]value, count), make([][3]form, count)
 			var visit func(int)
 			visit = func(i int) {
 				if i < count {
-					for _, v := range pools[i] {
-						args[i] = v
+					for _, f := range forms[i] {
+						args[i], chosen[i] = f[0].value, f
 						visit(i + 1)
 					}
 					return
@@ -122,14 +134,12 @@ func TestPartialCalls(t *testing.T) {
 					var key strings.Builder
 					partial := slices.Clone(args)
 					for i := range partial {
+						f := chosen[i][0]
 						if mask&(1<<i) != 0 {
-							partial[i] = cty.UnknownVal(args[i].Type())
-							if mask&(1<<count) != 0 {
-								// As from an input of type any.
-								partial[i], _ = convert.Convert(cty.DynamicVal, types[i])
-							}
+							f = chosen[i][1+mask>>count]
 						}
-						fmt.Fprintf(&key, "%#v;", partial[i])
+						partial[i] = f.value
+						key.WriteString(f.text)
 					}
 					g := groups[key.String()]
 					if g == nil {

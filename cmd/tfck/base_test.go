@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -18,6 +19,7 @@ func TestDiagnoseBase(t *testing.T) {
 		call = "module \"app\" {\n  source = \"./app\"\n}\n"
 		root = "terraform {\n  backend \"local\" {}\n}\n"
 	)
+	var running sync.Mutex // runIn changes the directory of the process.
 	for _, tc := range []struct {
 		name         string
 		before, head map[string]string
@@ -41,6 +43,7 @@ func TestDiagnoseBase(t *testing.T) {
 		{"interface of a root", map[string]string{"main.tf": root + "variable \"b\" {}\n"}, map[string]string{"main.tf": root}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := t.TempDir()
 			git := func(args ...string) {
 				t.Helper()
@@ -72,7 +75,10 @@ func TestDiagnoseBase(t *testing.T) {
 			git("commit", "-q", "-m", "base")
 			fill(tc.head)
 			var out, errOut bytes.Buffer
-			if code := runIn([]string{dir, "--base", "main"}, &out, &errOut); code != 0 {
+			running.Lock()
+			code := runIn([]string{dir, "--base", "main"}, &out, &errOut)
+			running.Unlock()
+			if code != 0 {
 				t.Fatal(code, out.String(), errOut.String())
 			}
 			var got []string

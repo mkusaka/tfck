@@ -157,6 +157,7 @@ func errorSites(ds []Diagnostic, keep func(Diagnostic) bool) map[Location]bool {
 // a variable file that sets every input, the cases and a concrete run must
 // agree on each failing expression.
 func TestCaseProperties(t *testing.T) {
+	t.Parallel()
 	claims, agreements := 0, 0
 	seeds := uint64(400)
 	if raw := os.Getenv("TFCK_PROPERTY_CASES"); raw != "" {
@@ -166,10 +167,10 @@ func TestCaseProperties(t *testing.T) {
 		}
 		seeds = n
 	}
+	root, withFile := t.TempDir(), t.TempDir()
 	for seed := range seeds {
 		g := &caseGenerator{Rand: rand.New(rand.NewPCG(seed, 77))}
-		opt := snapshot(t, g.module())
-		opt.Files["child/main.tf"] = []byte(caseChild)
+		opt := Options{Trace: true, Root: root, Files: map[string][]byte{"main.tf": []byte(g.module()), "child/main.tf": []byte(caseChild)}}
 		concrete := func(inputs map[string]string) Report {
 			o := opt
 			o.Concrete, o.Vars, o.Files = true, []string{"case.inputs"}, maps.Clone(opt.Files)
@@ -208,7 +209,7 @@ func TestCaseProperties(t *testing.T) {
 		}
 		// The same inputs as a file in the root and as an explicit file.
 		inputs := g.inputs()
-		o.Root = t.TempDir()
+		o.Root = withFile
 		if err := os.WriteFile(filepath.Join(o.Root, "one.tfvars"), variableFile(inputs), 0600); err != nil {
 			t.Fatal(err)
 		}

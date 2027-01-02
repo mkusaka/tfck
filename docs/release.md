@@ -13,7 +13,7 @@ python3 -B scripts/release_gate.py "$(git rev-parse HEAD)"
 The command writes one JSON object. Exit status 0 and `"passed": true` require all of the following:
 
 - The latest push or manual run of each workflow on `mkusaka/tfck` main matches the same commit and succeeded.
-- The selected CI attempt completed `test`, both compatibility jobs and `proof` successfully. The selected release attempt completed `package` and the macOS and Windows native jobs successfully.
+- The selected CI attempt completed `test`, `fuzz`, `mutate`, `lint`, both compatibility jobs and `proof` successfully, and the selected attempts of Crosscheck and Providers all of their jobs. A push starts Providers only if it changes what this checks. For other commits run `gh workflow run providers.yml`. The selected release attempt completed `package` and the macOS and Windows native jobs successfully.
 - The release run owns one unexpired, nonempty `tfck-<full-commit-sha>` artifact created during that attempt. Its ID and expiry appear in the report.
 
 Any missing, incomplete, cancelled or unsuccessful evidence blocks the gate with status 1. A partial rerun may lack required jobs. Rerun the whole workflow in that case. The script uses the public [GitHub Actions API](https://docs.github.com/en/rest/actions) without credentials. An API error or a response exceeding the 100-record limit also blocks the gate. On a rate-limit response, wait until `rate_limit_reset_unix` when provided. No previous success is reused. Run `python3 -B scripts/test_release_gate.py` for offline tests.

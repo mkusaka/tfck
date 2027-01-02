@@ -220,7 +220,7 @@ func TestUnfinishedFiles(t *testing.T) {
 		"override":          {"main.tf": "variable \"v0\" ", "z_override.tf": "variable \"v0\" {\n type = "},
 		"end before start":  {"main.tf": "variable \"v\" {\n sensitive = false(}"},
 		"huge alias":        {"main.tf": "provider \"a\" {\n alias = 1e9999999\n}\n"},
-		"huge text":         {"main.tf": "variable \"v\" {\n type = string\n default = 1e9999999\n}\n"},
+		"huge text":         {"main.tf": "variable \"v\" {\n type = string\n default = 1e99999\n}\n"},
 		"heredoc in a JSON": {"main.tf.json": `{"locals":{"l":"${<<-EOT\n ${x}%{endfor}\n })}"}}`},
 	} {
 		r := check(t, Options{Root: languageTree(t, files)})

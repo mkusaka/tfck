@@ -113,6 +113,8 @@ jobs:
 
 It needs no cloud credentials. `tfck init` runs the providers that the pull request selects, so do not use it with `pull_request_target` or with secrets in the job. Set `init: "false"` to run only the checks that need neither modules nor providers. For other systems, run `tfck affected`, `tfck init` and `tfck ROOT... --format sarif` yourself.
 
+For repositories with many modules on a machine with enough memory, set `GOGC=200` or `GOGC=400`. tfck then collects garbage less often, which [saves processor time](docs/architecture.md#performance).
+
 ## Automatic fixes
 
 `tfck --fix` applies verified repairs to regular `.tf` files in the selected places, lists them, and then reports what is left, so the exit status describes the configuration afterwards. `tfck --fix --dry-run` prints a unified diff instead and changes nothing. It exits 1 if there are edits. For a skipped edit in a module outside the places, tfck names the directory to add. Add `--unsafe` to include [opt-in rewrites](docs/rules.md#automatic-fixes). With `-p`, `-k` or a position, only findings about that code are repaired.

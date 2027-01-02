@@ -50,6 +50,7 @@ func (d declaration) merge(o declaration) declaration {
 }
 
 func TestOverrideProperty(t *testing.T) {
+	t.Parallel()
 	pick := func(r *rand.Rand, options map[string][]string) map[string]string {
 		out := map[string]string{}
 		for _, k := range slices.Sorted(maps.Keys(options)) {
@@ -71,6 +72,7 @@ func TestOverrideProperty(t *testing.T) {
 		{header: "locals", arguments: map[string][]string{"l": {"1", `"a"`, "local.missing", "local.l"}}},
 	}
 	changed, failing := 0, 0
+	root := t.TempDir()
 	for seed := range uint64(3000) {
 		r := rand.New(rand.NewPCG(seed, 12))
 		var base, first, second, merged strings.Builder
@@ -100,7 +102,7 @@ func TestOverrideProperty(t *testing.T) {
 			merged.WriteString(d.String())
 		}
 		findings := func(files map[string]string) []string {
-			opt := snapshot(t, "")
+			opt := Options{Trace: true, Root: root, Files: map[string][]byte{}}
 			for name, text := range files {
 				opt.Files[name] = []byte(text)
 			}

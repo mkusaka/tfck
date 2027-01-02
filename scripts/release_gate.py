@@ -11,8 +11,10 @@ from urllib.request import Request, urlopen
 REPO = "mkusaka/tfck"
 API = f"https://api.github.com/repos/{REPO}/actions"
 REQUIRED = {
-    "ci.yml": {"test", "compatibility (ubuntu-latest)", "compatibility (macos-15)", "proof"},
+    "ci.yml": {"test", "fuzz", "mutate", "lint", "compatibility (ubuntu-latest)", "compatibility (macos-15)", "proof"},
     "release.yml": {"package", "native (macos-15)", "native (windows-2025)"},
+    "crosscheck.yml": {"crash", "equivalent forms", "terraform", "properties", "mistakes", "coverage"},
+    "providers.yml": {"oracle"},  # Start it by hand if the commit did not.
 }
 
 

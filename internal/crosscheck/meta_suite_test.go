@@ -83,6 +83,7 @@ func TestMeta(t *testing.T) {
 	corpus := metaCorpus(t)
 	for _, name := range []string{"parens", "operand", "long", "json", "split", "join", "reverse", "overlay", "virtual", "rename", "lsp-rename", "comments", "strings", "defaults", "fix", "unsafe-fix"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := &metaRun{t: t, disk: metaDir(t), edited: metaDir(t), base: metaDir(t), registry: reg, cache: new(analysis.SyntaxCache), previous: map[string]metaTree{}}
 			reported := map[string]bool{}
 			check := func(seed uint64, in metaInput) {

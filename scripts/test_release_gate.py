@@ -83,6 +83,14 @@ class TestReleaseGate(unittest.TestCase):
             self.responses["/runs/2/attempts/2/jobs?per_page=100"]["jobs"][0].update(override)
             self.assertFalse(self.check()["passed"])
 
+    def test_checks_split_from_test_are_required(self):
+        for name in ["fuzz", "mutate"]:
+            self.setUp()
+            response = self.responses["/runs/1/attempts/2/jobs?per_page=100"]
+            jobs = [job for job in response["jobs"] if job["name"] != name]
+            response.update(payload("jobs", jobs))
+            self.assertEqual(self.check()["workflows"]["ci.yml"]["missing_jobs"], [name])
+
     def test_artifact(self):
         for override in [dict(expired=True), dict(expires_at="2026-06-01T00:00:00Z"),
                          dict(name="tfck-other"), dict(size_in_bytes=0), dict(expires_at="bad"),
