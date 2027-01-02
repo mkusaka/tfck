@@ -33,7 +33,7 @@ type Constraint struct {
 
 // Interval endpoints both matter to machine consumers, including zero.
 func (c Constraint) MarshalJSON() ([]byte, error) {
-	if c.Kind == "integer_range" || c.Kind == "number_range" || c.Kind == "length_range" {
+	if c.Kind == "integer_range" || c.Kind == "number_range" || c.Kind == "length_range" || c.Kind == "item_count" {
 		return json.Marshal(struct {
 			Kind string `json:"kind"`
 			Min  int64  `json:"min"`
@@ -221,6 +221,18 @@ func (c Constraint) check(name string, attrs map[string]cty.Value, ds *diagnosti
 	if v == cty.NilVal || v.IsNull() {
 		return
 	}
+	if c.Kind == "item_count" {
+		raw, _ := v.Unmark()
+		if t := raw.Type(); !raw.IsKnown() || !t.IsCollectionType() && !t.IsTupleType() {
+			return
+		}
+		if n := raw.Length(); n.IsKnown() {
+			if count, _ := n.AsBigFloat().Int64(); !inRange(count, c.Min, c.Max) {
+				ds.fail("TFCK-V007", name, "Value violates provider constraint item_count.", Details{Expected: c.Expectation(name), Actual: fmt.Sprintf("%d items", count)})
+			}
+		}
+		return
+	}
 	ty := cty.String
 	if c.Kind == "integer_range" || c.Kind == "number_range" {
 		ty = cty.Number
@@ -264,6 +276,8 @@ func (c Constraint) Expectation(name string) string {
 	case "integer_range", "number_range":
 		number, _, _ := strings.Cut(c.Kind, "_")
 		switch {
+		case c.Min == math.MinInt64 && c.Max == math.MaxInt64:
+			return "whole number"
 		case c.Max == math.MaxInt64:
 			return fmt.Sprintf("%s of at least %d", number, c.Min)
 		case c.Min == math.MinInt64:
@@ -275,6 +289,14 @@ func (c Constraint) Expectation(name string) string {
 			return fmt.Sprintf("at least %d characters", c.Min)
 		}
 		return fmt.Sprintf("%d to %d characters", c.Min, c.Max)
+	case "item_count":
+		switch {
+		case c.Max == math.MaxInt64:
+			return fmt.Sprintf("at least %d items", c.Min)
+		case c.Min == 0:
+			return fmt.Sprintf("at most %d items", c.Max)
+		}
+		return fmt.Sprintf("%d to %d items", c.Min, c.Max)
 	case "format":
 		return c.formatName()
 	case "regex":

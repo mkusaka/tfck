@@ -27,7 +27,7 @@ func TestLanguageTestFiles(t *testing.T) {
 		}, nil},
 		{"parallel runs", map[string]string{
 			"main.tf":       "variable \"name\" {\n  type    = string\n  default = \"x\"\n}\nvariable \"req\" { type = string }\nresource \"terraform_data\" \"a\" { input = var.name }\ndata \"terraform_remote_state\" \"s\" { backend = \"local\" }\nmodule \"m\" { source = \"./child\" }\nlocals { l = 1 }\noutput \"name\" { value = terraform_data.a.input }\ncheck \"c\" {\n  assert {\n    condition     = var.name != \"\"\n    error_message = \"m\"\n  }\n}\n",
-			"a.tftest.hcl":  "variables {\n  req = \"r\"\n}\ntest {\n  parallel = true\n}\nrun \"a\" {\n  command = plan\n  variables {\n    name = run.b.name\n  }\n}\nrun \"b\" {\n  command = plan\n  variables {\n    name = run.nope.name\n  }\n}\n",
+			"a.tftest.hcl":  "variables {\n  req = \"r\"\n}\ntest {\n  parallel = true\n}\nrun \"a\" {\n  command = plan\n  variables {\n    name = run.b.name\n  }\n}\nrun \"b\" {\n  state_key = \"b\"\n  variables {\n    name = run.nope.name\n  }\n}\n",
 			"child/main.tf": "output \"o\" { value = 1 }\n",
 		}, []string{
 			"a.tftest.hcl TFCK_REFERENCE 16 No earlier run block has this name",

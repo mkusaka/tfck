@@ -39,6 +39,8 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
 - Print JSON much faster in modules with many callers: no repairs for code outside the selected places, and the callers are checked side by side.
+- Report test runs that wait for each other, by the order that Terraform gives to parallel runs and shared states. Rename inputs of a module whose source is in an override file.
+- Report fractions for integers, lists with too few or too many items, and an argument next to blocks with the same name.
 - Report computed-only arguments that are set to something unknown, such as `arn = var.name`, which Terraform always rejects.
 - Read validators of the framework that a provider defines itself, such as networks of security group rules, and keep the limits of a resource whose data source changes its own.
 - Follow arguments into helpers that make a whole schema, such as the IDs of key vaults and the policies of keys and buckets, and read alternatives.

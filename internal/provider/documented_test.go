@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"sync"
 	"testing"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -52,6 +53,41 @@ func checkDocumentedText(t *testing.T, text string) {
 	}
 	if c := documentedConstraint(cty.String, text); c != nil && len(c.Values) == 0 {
 		t.Fatal("empty list")
+	}
+}
+
+// The schema has neither the length of a list of texts nor integers.
+func TestItemCountsAndIntegers(t *testing.T) {
+	b := mustCompile(t, &tfjson.SchemaBlock{Attributes: map[string]*tfjson.SchemaAttribute{
+		"items": {AttributeType: cty.List(cty.String), Optional: true},
+		"size":  {AttributeType: cty.Number, Optional: true},
+	}})
+	r := &Registry{types: map[string]*block{"example": b}, sourced: new(sync.Map), source: map[string]source.Facts{qualifiedResource("example"): {
+		Integers: []string{"size"},
+		Limits:   map[string][]source.Limit{"items": {{Kind: "item_count", Min: 1, Max: 2}}},
+	}}}
+	s, n := cty.StringVal("x"), cty.NumberIntVal
+	for _, tc := range []struct {
+		name  string
+		value cty.Value
+		want  string
+	}{
+		{"items", cty.EmptyTupleVal, "1 to 2 items, 0 items"},
+		{"items", cty.TupleVal([]cty.Value{s, s, s}), "1 to 2 items, 3 items"},
+		{"items", cty.TupleVal([]cty.Value{s, cty.UnknownVal(cty.String)}), ""},
+		{"items", cty.UnknownVal(cty.List(cty.String)), ""},
+		{"items", cty.NullVal(cty.List(cty.String)), ""},
+		{"size", cty.NumberFloatVal(1.5), "whole number, 1.5"},
+		{"size", n(-3), ""},
+		{"size", cty.StringVal("2"), ""},
+	} {
+		got := ""
+		for _, d := range r.ValidateBlocks(t.Context(), "example", map[string]cty.Value{tc.name: tc.value}, nil) {
+			got += d.Expected + ", " + d.Actual
+		}
+		if got != tc.want {
+			t.Errorf("%s = %#v: got %q, want %q", tc.name, tc.value, got, tc.want)
+		}
 	}
 }
 

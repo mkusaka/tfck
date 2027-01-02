@@ -2,6 +2,8 @@ package source
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -158,7 +160,7 @@ func TestFrameworkBlocks(t *testing.T) {
 		{block("List", "Validators: []validator.List{listvalidator.IsRequired(), listvalidator.SizeAtLeast(3), listvalidator.SizeAtMost(2)}"), 0, 0, false},
 		{block("List", "Validators: []validator.List{listvalidator.UniqueValues()}"), 0, 0, false},
 		{block("Single", "Validators: []validator.List{listvalidator.IsRequired()}"), 0, 0, false},
-		{"schema.ListAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0, false},
+		{"schema.StringAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(1)}}", 0, 0, false},
 	}
 	// The attributes alone are less than half of the names.
 	body := "func now() { _ = schema.Schema{Attributes: map[string]schema.Attribute{\"name\": schema.StringAttribute{Required: true}}, Blocks: map[string]schema.Block{\n"
@@ -514,5 +516,39 @@ func TestReplacedArguments(t *testing.T) {
 	}), map[string][]string{"x_thing": {"kind", "tier", "mode"}}, nil)
 	if err != nil || len(got["x_thing"].Limits) != 1 || len(got["x_thing"].Limits["mode"]) != 1 {
 		t.Errorf("%+v %v", got["x_thing"].Limits, err)
+	}
+}
+
+// A list of plain elements has a length, while the schema knows the number of blocks.
+func TestItemCounts(t *testing.T) {
+	fields := map[string]struct {
+		text     string
+		min, max int64
+	}{
+		"both":    {"{Type: schema.TypeList, Optional: true, MinItems: 1, MaxItems: 2, Elem: &schema.Schema{Type: schema.TypeString}}", 1, 2},
+		"least":   {"{Type: schema.TypeSet, Optional: true, MinItems: 1, Elem: &schema.Schema{Type: schema.TypeString}}", 1, math.MaxInt64},
+		"blocks":  {"{Type: schema.TypeList, Optional: true, MinItems: 1, Elem: &schema.Resource{Schema: map[string]*schema.Schema{}}}", 0, 0},
+		"any":     {"{Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}}", 0, 0},
+		"map":     {"{Type: schema.TypeMap, Optional: true, MinItems: 1, Elem: &schema.Schema{Type: schema.TypeString}}", 0, 0},
+		"between": {"schema.SetAttribute{Optional: true, Validators: []validator.Set{setvalidator.SizeBetween(1, 3)}}", 1, 3},
+		"most":    {"schema.ListNestedAttribute{Optional: true, Validators: []validator.List{listvalidator.SizeAtMost(4)}}", 0, 4},
+	}
+	names := slices.Sorted(maps.Keys(fields))
+	text := "package s\nimport (\"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator\"; \"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator\")\nvar _ = \"x_thing\"\nvar _ = map[string]*schema.Schema{\n"
+	for _, name := range names {
+		text += fmt.Sprintf("%q: %s,\n", name, fields[name].text)
+	}
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{"go.mod": "module example.com/provider\n", "s/thing.go": text + "}\n"}), map[string][]string{"x_thing": names}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		var want []Limit
+		if f := fields[name]; f.max != 0 {
+			want = []Limit{{Kind: "item_count", Min: f.min, Max: f.max}}
+		}
+		if limits := got["x_thing"].Limits[name]; !reflect.DeepEqual(limits, want) {
+			t.Errorf("%s: got %+v, want %+v", name, limits, want)
+		}
 	}
 }

@@ -94,9 +94,14 @@ func TestPartialCalls(t *testing.T) {
 				if name == "templatefile" && i == 0 {
 					pools[i] = []value{cty.StringVal("input.txt")} // Nothing is known about files elsewhere.
 				}
-				if count > 2 && len(pools[i]) > 13 {
-					pools[i] = pools[i][:13]
+				limit := len(pools[i])
+				if count > 2 {
+					limit = 13
 				}
+				if testing.Short() { // For each of hundreds of mutations.
+					limit = 6
+				}
+				pools[i] = pools[i][:min(limit, len(pools[i]))]
 			}
 			groups := map[string]*group{}
 			args := make([]value, count)
@@ -216,7 +221,7 @@ func TestHopelessCalls(t *testing.T) {
 		`concat(l, s)`: true, `concat(l, m)`: true, `concat(l, set)`: true, `concat(any, s)`: true, `concat(l, any, [s])`: false,
 		`flatten(m)`: true, `flatten(set)`: false, `flatten(any)`: false, `contains(s, "a")`: true, `contains(set, "a")`: false, `contains(m, "a")`: true,
 		`sum(s)`: true, `sum(set)`: false, `sum(m)`: true, `index(s, "a")`: true, `index(set, "a")`: true, `index(l, "a")`: false,
-		`templatefile("input.txt", s)`: true, `templatefile("input.txt", m)`: false, `templatefile("input.txt", {name = s})`: false, `templatefile("input.txt", any)`: false, `templatestring(s, l)`: true,
+		`templatefile("input.txt", s)`: true, `templatefile("input.txt", m)`: false, `templatefile("input.txt", {name = s})`: false, `templatefile("input.txt", any)`: false, `templatestring(s, l)`: true, `templatestring(s, {name = "a"})`: false, `templatefile(s, {name = "a"})`: false,
 		`chunklist(l, -1)`: true, `chunklist(l, 1.5)`: true, `chunklist(l, 0)`: false, `chunklist(l, n)`: false,
 		`indent(-1, s)`: true, `indent(0, s)`: false, `parseint(s, 1)`: true, `parseint(s, 2)`: false, `parseint(s, 62)`: false, `parseint(s, 63)`: true, `parseint("xyz", n)`: false,
 		`slice(l, 2, 1)`: true, `slice(l, 1, 1)`: false, `slice(l, -1, n)`: true, `slice(l, n, -1)`: true, `slice(l, n, 1)`: false, `slice(l, 1, two)`: false, `slice(l, 3, two)`: true,

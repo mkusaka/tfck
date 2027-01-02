@@ -1,6 +1,7 @@
 name: Providers
 # Current providers must reject what tfck reads from their source. They are
-# downloaded, so this runs only for changes that can affect the result.
+# downloaded, so a push runs this only for changes that can affect the result.
+# The weekly run notices new versions of providers, which change without us.
 on:
   push:
     branches: [main]
@@ -9,6 +10,8 @@ on:
       - scripts/oracle.sh
       - .github/workflows/providers.yml
       - go.mod
+  schedule:
+    - cron: "41 2 * * 1"
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,4 +33,10 @@ jobs:
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
-      - run: bash scripts/oracle.sh hashicorp/aws hashicorp/google hashicorp/azurerm hashicorp/kubernetes cloudflare/cloudflare DataDog/datadog integrations/github
+      # About nine tenths of what was confirmed in January 2027. Fewer means that
+      # a provider writes its limits in a way that tfck does not read.
+      - run: >-
+          bash scripts/oracle.sh
+          hashicorp/aws=26000 hashicorp/google=6300 hashicorp/azurerm=19500
+          hashicorp/kubernetes=290 cloudflare/cloudflare=1050
+          DataDog/datadog=1200 integrations/github=260

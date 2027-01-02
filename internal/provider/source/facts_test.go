@@ -130,10 +130,11 @@ func TestSourceAgreementAndAdjustments(t *testing.T) {
 		Replace:  []string{"name", "rule.n"},
 		Defaults: map[string]string{"name": "1", "other": "", "rule": "", "rule.n": "2"},
 		Limits:   map[string][]Limit{"name": both, "rule.n": {{Kind: "integer_range", Min: -1 << 63, Max: 3}}},
+		Integers: []string{"rule.gone", "rule.n"},
 	}
 	check("same twice", read(map[string]string{"s/a.go": base, "s/b.go": base}), full)
 	differs := schema(`"n": {Type: schema.TypeInt, Optional: true, Default: 5}`, "validation.StringLenBetween(1, 2)", "9", "false", "")
-	check("disagreement", read(map[string]string{"s/a.go": base, "s/b.go": differs}), Facts{Defaults: map[string]string{"other": "", "rule": ""}})
+	check("disagreement", read(map[string]string{"s/a.go": base, "s/b.go": differs}), Facts{Defaults: map[string]string{"other": "", "rule": ""}, Integers: []string{"rule.n"}})
 	adjust := func(field string) map[string]string {
 		return map[string]string{"s/a.go": base, "s/z.go": "package p\nvar _ = \"x_queue\"\nfunc f() { s." + field + " = nil }"}
 	}
@@ -211,7 +212,8 @@ var _ = map[string]*schema.Schema{
 	names := []string{"size", "mode", "kind", "outside", "loop", "missing", "vendored", "block", "long", "cycle", "object", "blocks", "positional", "badlist", "scalar"}
 	got, _, err := Read(t.Context(), testutil.SourceArchive(t, files), map[string][]string{"x_queue": names}, nil)
 	want := Facts{
-		Replace: []string{"block.inner", "vendored"},
+		Replace:  []string{"block.inner", "vendored"},
+		Integers: []string{"block.inner"},
 		Defaults: map[string]string{
 			"size": "1", "vendored": "", "block": "", "long": "", "cycle": "", "object": "", "object.attr": `"d"`,
 			"blocks": "", "blocks.sub.deep": `"e"`, "positional": "", "badlist": "", "scalar": "",
