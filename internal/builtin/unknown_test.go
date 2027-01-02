@@ -227,6 +227,30 @@ func TestFilesetIrregular(t *testing.T) {
 	}
 }
 
+// Terraform follows links to directories, which can lead outside.
+func TestFilesetLinkedDirectories(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	for _, name := range []string{filepath.Join(dir, "real", "x"), filepath.Join(outside, "x")} {
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"out": outside, "in": "real"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := Functions(dir)["fileset"]
+	for pattern, known := range map[string]bool{"out/*": false, "out/x": false, "in/*": false, "*/x": false, "**/x": false, "**": false, "real/*": true, "r*/x": true, "*": false, "nothing/*": true} {
+		if got, err := f.Call([]value{cty.StringVal("."), cty.StringVal(pattern)}); err != nil || got.IsKnown() != known {
+			t.Errorf("%s = %#v %v, want known: %v", pattern, got, err, known)
+		}
+	}
+}
+
 // An unknown argument never makes a valid call fail.
 func TestCallsWithUnknownArguments(t *testing.T) {
 	m := Functions("")
