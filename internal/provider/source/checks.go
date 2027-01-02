@@ -111,12 +111,29 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 	if assertion, ok := x.Rhs[0].(*ast.TypeAssertExpr); ok && len(x.Rhs) == 1 && identName(assertion.X) == c.argument && identName(assertion.Type) == "string" {
 		c.value = identName(x.Lhs[0])
 	}
+	if call, ok := x.Rhs[0].(*ast.CallExpr); ok && len(x.Lhs) == 2 && len(x.Rhs) == 1 && len(call.Args) == 2 && c.isValue(call.Args[1]) {
+		// matched, err := regexp.MatchString("^a", value)
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "MatchString" && c.in.file.imports[identName(sel.X)] == "regexp" {
+			c.matches[identName(x.Lhs[0])] = &ast.CallExpr{
+				Fun:  &ast.SelectorExpr{X: &ast.CallExpr{Fun: &ast.SelectorExpr{X: sel.X, Sel: ast.NewIdent("MustCompile")}, Args: call.Args[:1]}, Sel: sel.Sel},
+				Args: call.Args[1:],
+			}
+		}
+	}
 	if last := identName(x.Lhs[len(x.Lhs)-1]); len(x.Rhs) == 1 && len(x.Lhs) > 1 && last != "" {
 		if limit, ok := c.parse(x.Rhs[0]); ok {
 			c.parsed[last] = limit
 		}
 	}
 	return true
+}
+
+// parsers are functions of common libraries that fail for another format.
+var parsers = map[string]string{
+	"net.ParseCIDR":      "CIDR block",
+	"time.ParseDuration": "duration",
+	"github.com/aws/aws-sdk-go-v2/aws/arn.Parse": "ARN",
+	"github.com/aws/aws-sdk-go-v2/aws/arn.IsARN": "ARN",
 }
 
 // parse returns the format that a parser of a common library demands, for
@@ -130,11 +147,7 @@ func (c *checks) parse(e ast.Expr) (Limit, bool) {
 	if !ok {
 		return Limit{}, false
 	}
-	format := map[string]string{
-		"net.ParseCIDR":      "CIDR block",
-		"time.ParseDuration": "duration",
-		"github.com/aws/aws-sdk-go-v2/aws/arn.Parse": "ARN",
-	}[c.in.file.imports[identName(sel.X)]+"."+sel.Sel.Name]
+	format := parsers[c.in.file.imports[identName(sel.X)]+"."+sel.Sel.Name]
 	return Limit{Kind: "format", Pattern: format}, format != "" && len(call.Args) == 1
 }
 

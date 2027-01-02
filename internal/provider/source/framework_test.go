@@ -382,3 +382,103 @@ func TestElementLimits(t *testing.T) {
 		t.Errorf("got %+v, want %+v (%v)", got["x_thing"].Limits, want, err)
 	}
 }
+
+func TestFormatTypes(t *testing.T) {
+	types := func(name, validate string) string {
+		return strings.ReplaceAll("var NameType = nameType{}\ntype nameType struct{}\nfunc (nameType) ValueType(ctx context.Context) attr.Value { return NameValue{} }\ntype NameValue struct{}\n"+
+			"func (v NameValue) ValidateAttribute(ctx context.Context, req xattr.ValidateAttributeRequest, resp *xattr.ValidateAttributeResponse) {\n\tif v.IsNull() || v.IsUnknown() { return }\n\t"+validate+"\n}\n", "Name", name)
+	}
+	var source, fields strings.Builder
+	names := []string{}
+	cases := []struct{ name, validate, want string }{
+		{"Checked", `if !arn.IsARN(v.ValueString()) { resp.Diagnostics.AddAttributeError(req.Path, "no", "") }`, "ARN"},
+		{"Warned", `if !arn.IsARN(v.ValueString()) { resp.Diagnostics.AddAttributeWarning(req.Path, "no", "") }`, ""},
+		{"Reversed", `if arn.IsARN(v.ValueString()) { resp.Diagnostics.AddAttributeError(req.Path, "no", "") }`, ""},
+		{"Other", `if !other.IsARN(v.ValueString()) { resp.Diagnostics.AddAttributeError(req.Path, "no", "") }`, ""},
+		{"Exempt", `if v.ValueString() == "x" { return }; if !arn.IsARN(v.ValueString()) { resp.Diagnostics.AddAttributeError(req.Path, "no", "") }`, ""},
+	}
+	for _, tc := range cases {
+		source.WriteString(strings.ReplaceAll(types(tc.name, tc.validate), "nameType", "type"+tc.name))
+		names = append(names, strings.ToLower(tc.name))
+		fields.WriteString("\"" + strings.ToLower(tc.name) + "\": schema.StringAttribute{Optional: true, CustomType: fwtypes." + tc.name + "Type},\n")
+	}
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+		"go.mod":           "module example.com/provider\n",
+		"fwtypes/types.go": "package fwtypes\nimport (\"github.com/aws/aws-sdk-go-v2/aws/arn\"; \"example.com/other\")\n" + source.String(),
+		"s/thing.go":       "package s\nimport \"example.com/provider/fwtypes\"\nvar _ = \"x_thing\"\nvar _ = map[string]schema.Attribute{\n" + fields.String() + "}\n",
+	}), map[string][]string{"x_thing": names}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		var want []Limit
+		if tc.want != "" {
+			want = []Limit{{Kind: "format", Pattern: tc.want}}
+		}
+		if limits := got["x_thing"].Limits[strings.ToLower(tc.name)]; !reflect.DeepEqual(limits, want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, limits, want)
+		}
+	}
+}
+
+// A method of another package is no implementation of a registered type.
+func TestRegisteredInAnotherPackage(t *testing.T) {
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+		"go.mod":      "module example.com/provider\n",
+		"provider.go": "package provider\nimport \"example.com/provider/rule\"\nvar all = map[string]any{\"x_rule\": rule.Resource()}\n",
+		"rule/rule.go": "package rule\nvar _ = \"x_rule\"\nfunc Resource() *schema.Resource { return &schema.Resource{Schema: with(map[string]*schema.Schema{\n" +
+			`"name": {Type: schema.TypeString, Required: true}, "size": {Type: schema.TypeInt, Optional: true}}` + ")} }\n",
+		"space_rule/space_rule.go": "package space_rule\nimport \"" + validationPackage + "\"\nvar _ = \"x_rule\"\nfunc (r Other) Arguments() map[string]*schema.Schema { return map[string]*schema.Schema{\n" +
+			`"name": {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringLenBetween(6, 50)}, "size": {Type: schema.TypeInt, Optional: true}, "send": {Type: schema.TypeBool, Optional: true}}` + "}\n",
+	}), map[string][]string{"x_rule": {"name", "size", "send"}}, nil)
+	if err != nil || len(got["x_rule"].Limits) != 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// A small data source resembles its schema even if the provider adds the same
+// arguments to all of its types.
+func TestInjectedArguments(t *testing.T) {
+	arguments := map[string][]string{"data.x_keys": {"id", "region", "secret"}, "data.x_other": {"id", "region", "plain"}}
+	for i := range 30 {
+		arguments["x_type"+string(rune('a'+i%26))+string(rune('a'+i/26))] = []string{"id", "region", "name"}
+	}
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+		"go.mod":                "module example.com/provider\n",
+		"s/keys_data_source.go": "package s\nimport \"" + validationPackage + "\"\nvar _ = \"x_keys\"\nvar _ = map[string]*schema.Schema{\"secret\": {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringLenBetween(1, 2)}}\n",
+	}), arguments, nil)
+	if err != nil || len(got["data.x_keys"].Limits["secret"]) != 1 || len(got["data.x_other"].Limits) != 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// The schema of these resources exists only after the registration has merged
+// what they share with what is their own.
+func TestAssembledSchemas(t *testing.T) {
+	const shared = `var base = map[string]*schema.Schema{"member": {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringLenBetween(1, 9)}, "role": {Type: schema.TypeString, Required: true}}
+func Member(parent map[string]*schema.Schema, options ...func()) *schema.Resource {
+	return &schema.Resource{Schema: merge(base, parent)}
+}
+`
+	for _, tc := range []struct {
+		name, register string
+		names          []string
+		want           bool
+	}{
+		{"complete", `{Name: "x_project_member", Schema: shared.Member(own, option)}`, []string{"id", "member", "project", "role"}, true},
+		{"behind a function", `{Name: "x_project_member", Schema: wrapped()}`, []string{"member", "project", "role"}, true},
+		{"another argument", `{Name: "x_project_member", Schema: shared.Member(own)}`, []string{"member", "project", "role", "extra"}, false},
+		{"one too many", `{Name: "x_project_member", Schema: shared.Member(own)}`, []string{"member", "role"}, false},
+		{"a part that is computed", `{Name: "x_project_member", Schema: shared.Member(build())}`, []string{"member", "project", "role"}, false},
+		{"another type", `{Name: "x_other", Schema: shared.Member(own)}`, []string{"member", "project", "role"}, false},
+	} {
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+			"go.mod":           "module example.com/provider\n",
+			"shared/shared.go": "package shared\nimport \"" + validationPackage + "\"\n" + shared,
+			"own/own.go":       "package own\nimport \"example.com/provider/shared\"\nvar own = map[string]*schema.Schema{\"project\": {Type: schema.TypeString, Required: true}}\nfunc wrapped() *schema.Resource { return shared.Member(own) }\nvar _ = []registry.Entry{" + tc.register + "}\n",
+		}), map[string][]string{"x_project_member": tc.names}, nil)
+		if err != nil || (len(got["x_project_member"].Limits["member"]) == 1) != tc.want {
+			t.Errorf("%s: %+v %v", tc.name, got, err)
+		}
+	}
+}

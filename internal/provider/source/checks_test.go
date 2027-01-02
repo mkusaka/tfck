@@ -35,6 +35,7 @@ func TestWrittenOutValidators(t *testing.T) {
 		{"parser in a condition", `if _, _, err := net.ParseCIDR(v.(string)); err != nil { ` + fail + ` }`, []Limit{{Kind: "format", Pattern: "CIDR block"}}},
 		{"another error", `value := v.(string); _, err := net.ParseCIDR(value); err = other(); if err != nil { ` + fail + ` }`, nil},
 		{"parser must fail", `value := v.(string); _, _, err := net.ParseCIDR(value); if err == nil { ` + fail + ` }`, nil},
+		{"match with an error", `value := v.(string); if bad, err := regexp.MatchString("^x", value); err != nil { return nil, []error{err} } else if bad { return nil, []error{fmt.Errorf("no")} }; if matched, err := regexp.MatchString("^a", value); err != nil { return nil, []error{err} } else if !matched { return nil, []error{fmt.Errorf("no")} }`, []Limit{pattern("^a")}},
 		{"predicate", `value := v.(string); if !isName(value) { ` + fail + ` }`, []Limit{pattern("^n")}},
 		{"passed on", `return validation.StringLenBetween(1, 3)(v, k)`, []Limit{length(1, 3)}},
 		{"passed on by name", `return validation.IsUUID(v, k)`, []Limit{pattern("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")}},

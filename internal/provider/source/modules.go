@@ -311,6 +311,47 @@ func (s *reader) enumType(sc scope, e ast.Expr) []string {
 	return checkedEnumValues(validate, values)
 }
 
+// formatType returns the format that a custom type demands, for a variable such
+// as ARNType = arnType{} whose value rejects everything else.
+func (s *reader) formatType(sc scope, e ast.Expr) (Limit, bool) {
+	v, ok := s.variable(sc, e)
+	if !ok {
+		return Limit{}, false
+	}
+	lit, ok := v.expr.(*ast.CompositeLit)
+	p := s.packages[v.in.file.dir]
+	if !ok || p == nil {
+		return Limit{}, false
+	}
+	validate := p.methods[returnedType(p.methods[typeName(lit.Type)+".ValueType"])+".ValidateAttribute"]
+	if validate == nil || validate.Body == nil || len(validate.Recv.List[0].Names) != 1 || len(validate.Type.Params.List) != 3 || len(validate.Type.Params.List[2].Names) != 1 {
+		return Limit{}, false
+	}
+	receiver, response := validate.Recv.List[0].Names[0].Name, validate.Type.Params.List[2].Names[0].Name
+	for _, stmt := range validate.Body.List {
+		x, ok := stmt.(*ast.IfStmt)
+		if !ok || x.Init != nil || x.Else != nil {
+			return Limit{}, false
+		}
+		if enumReturns(x.Body) && enumGuard(x.Cond, receiver) {
+			continue
+		}
+		// if !arn.IsARN(v.ValueString()) { an error }
+		not, ok := x.Cond.(*ast.UnaryExpr)
+		if !ok || not.Op != token.NOT || !enumError(x.Body.List, response) {
+			return Limit{}, false
+		}
+		base, name, args := enumCall(not.X)
+		if len(args) != 1 {
+			return Limit{}, false
+		}
+		from, text, none := enumCall(args[0])
+		format := parsers[p.origin[validate].imports[enumIdent(base)]+"."+name]
+		return Limit{Kind: "format", Pattern: format}, format != "" && text == "ValueString" && len(none) == 0 && enumIdent(from) == receiver
+	}
+	return Limit{}, false
+}
+
 // checkedEnumValues matches an acceptance check followed by rejection, or a
 // rejection guarded by a negative membership test.
 // shortcut: only straight-line bindings and a top-level check, until more provider patterns need support.
