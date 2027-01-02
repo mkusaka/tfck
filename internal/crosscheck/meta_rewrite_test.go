@@ -458,7 +458,7 @@ func (j *metaJSON) expr(e hclsyntax.Expression, name, parent string) string {
 			return metaJSONQuote(decoded)
 		}
 	}
-	if strings.HasPrefix(raw, "<<") {
+	if strings.Contains(raw, "<<") {
 		j.bad = true // shortcut: leave interpolated heredocs native until their JSON template text can be mapped.
 	}
 	return metaJSONQuote("${" + raw + "}")
@@ -486,11 +486,17 @@ func metaLocals(b *hclsyntax.Body, name, text string, resources map[string]bool)
 		if block.Body.Attributes["count"] != nil || block.Body.Attributes["for_each"] != nil {
 			continue // A local value is evaluated even if there is no instance.
 		}
+		var iterated []hcl.Range
+		metaWalk(block.Body, func(*hclsyntax.Attribute, *hclsyntax.Block) {}, func(b *hclsyntax.Block) {
+			if b.Type == "dynamic" {
+				iterated = append(iterated, b.Range())
+			}
+		})
 		own := strings.Join(block.Labels, ".")
 		metaWalk(&hclsyntax.Body{Blocks: hclsyntax.Blocks{block}}, func(a *hclsyntax.Attribute, parent *hclsyntax.Block) {
 			kind := metaParent(parent)
 			refs := a.Expr.Variables()
-			if metaStatic(a.Name, kind) || len(refs) == 0 || slices.Contains([]string{"lifecycle", "provisioner", "connection", "precondition", "postcondition", "action_trigger", "condition", "dynamic", "content"}, kind) {
+			if metaStatic(a.Name, kind) || len(refs) == 0 || slices.ContainsFunc(iterated, func(r hcl.Range) bool { return r.Overlaps(a.SrcRange) }) || slices.Contains([]string{"lifecycle", "provisioner", "connection", "precondition", "postcondition", "action_trigger", "condition", "dynamic", "content"}, kind) {
 				return
 			}
 			for _, tr := range refs {

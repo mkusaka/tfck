@@ -19,7 +19,7 @@ Each method needs material and a judge that knows the right answer. Real code is
 
 Two forms of one module that mean the same must get the same findings. If they differ, one of them is wrong, without asking anyone which. That fits the most common cause of false alarms: one check that does not know a second form of the same code.
 
-`internal/crosscheck` has the rewrites: parentheses, the long form of references, JSON, other files and their order, other spellings of strings, comments, and values moved to `locals`. Generated code passed them in CI. Applied to 342 directories of published modules, they showed at once that a `dynamic` block in JSON with an iterator named `resource` was rejected. The module for EKS has such an iterator, and the generator never made one. `scripts/rewrites.sh` repeats this for each push, on other directories each time.
+`internal/crosscheck` has the rewrites: parentheses, the long form of references, JSON, other files and their order, other spellings of strings, comments, and values moved to `locals`. Generated code passed them in CI. Applied to 684 directories of published modules, they found three false alarms in a day. A `dynamic` block in JSON with an iterator named `resource` was rejected: the module for EKS has one, and the generator never made one. `"default": "a ${b}"` in JSON was rejected, although it is plain text there. And `-(1)` got a warning about lost digits. `scripts/rewrites.sh` repeats this for each push, on other directories each time.
 
 A new rewrite tests all checks at once. First prove that it keeps the meaning:
 

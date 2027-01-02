@@ -168,7 +168,10 @@ func (m *module) changedNumber(e hcl.Expression, expected cty.Type) (text string
 	if !ok || !x.Val.IsKnown() || expected != cty.String || x.Val.IsNull() || x.Val.Type() != cty.Number || !e.Range().CanSliceBytes(m.sources[e.Range().Filename]) {
 		return "", false
 	}
-	text = string(e.Range().SliceBytes(m.sources[e.Range().Filename]))
+	text = string(number.Range().SliceBytes(m.sources[e.Range().Filename]))
+	if number != e {
+		text = "-" + text
+	}
 	s := literalString(e)
 	return text, s != cty.NilVal && s.AsString() != text
 }
