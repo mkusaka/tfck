@@ -23,6 +23,9 @@ func TestInstancesIfCreated(t *testing.T) {
 		{"for_each whose entries fit", item("for_each = var.on ? { a = { port = 1 } } : {}\ninput = each.value.port"), ""},
 		{"only with an element elsewhere", item("for_each = var.names\ninput = terraform_data.b[0].id") + "variable \"names\" { type = set(string) }\nresource \"terraform_data\" \"b\" { count = 0 }\n", ""},
 		{"wrong index whenever it exists", item("for_each = var.names\ninput = [1, 2][5]") + "variable \"names\" { type = set(string) }\n", "Invalid index"},
+		{"another operand decides", item("count = var.on && false ? 1 : 0\ninput = local.rules[count.index + 5].port"), ""},
+		{"through a local that is off", item("count = (local.off && var.on) ? 1 : 0\ninput = local.rules[count.index + 5].port") + "locals { off = false }\n", ""},
+		{"decided for the other arm", item("for_each = var.on || true ? { a = 1 } : {}\ninput = [1][5]"), "Invalid index"},
 		{"more than are analyzed", item("count = var.on ? 100 : 0\ninput = local.rules[count.index].port"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,8 +22,20 @@ func (d *Disk) ReadFile(path string) ([]byte, error) {
 	return once(&d.files, path, func() ([]byte, error) { return os.ReadFile(path) })
 }
 
+// ReadDir lists a link to a file as that file, since Terraform reads it too.
 func (d *Disk) ReadDir(path string) ([]os.DirEntry, error) {
-	return once(&d.dirs, path, func() ([]os.DirEntry, error) { return os.ReadDir(path) })
+	return once(&d.dirs, path, func() ([]os.DirEntry, error) {
+		entries, err := os.ReadDir(path)
+		for i, e := range entries {
+			if e.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			if info, err := os.Stat(filepath.Join(path, e.Name())); err == nil && info.Mode().IsRegular() {
+				entries[i] = fs.FileInfoToDirEntry(info)
+			}
+		}
+		return entries, err
+	})
 }
 
 func (d *Disk) evalSymlinks(path string) (string, error) {

@@ -30,6 +30,7 @@ provider "sample" { alias = "west" }
 		{"undeclared alias passed", "module \"m\" {\n  source = \"./child\"\n  providers = { sample.other = sample.east }\n}", child, 7},
 		{"alias passed", "module \"m\" {\n  source = \"./child\"\n  providers = { sample.other = sample.west }\n}", child, 0},
 		{"alias not passed", `module "m" { source = "./child" }`, child, 5},
+		{"alias that the module configures itself", `module "m" { source = "./child" }`, child + "provider \"sample\" { alias = \"other\" }\n", 0},
 		{"a reusable module on its own", "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

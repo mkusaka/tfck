@@ -77,7 +77,7 @@ func (o Options) inputPaths() []string {
 	if !o.Concrete {
 		return o.Vars
 	}
-	entries, _ := os.ReadDir(o.Root)
+	entries, _ := o.withShared().Disk.ReadDir(o.Root)
 	names := map[string]bool{}
 	for _, f := range entries {
 		if f.Type().IsRegular() && automatic(f.Name()) {
