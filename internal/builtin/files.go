@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -100,6 +101,9 @@ func (at access) read() (value, []byte, error) {
 			return cty.UnknownVal(unknownOf), nil, nil
 		}
 		defer d.Close()
+		if throughLink(d, at.pattern) {
+			return cty.UnknownVal(unknownOf), nil, nil // Terraform follows it, possibly to another place.
+		}
 		paths, e := doublestar.Glob(d.FS(), at.pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
 		if e != nil {
 			// Terraform notices a mistake only when it compares a name with that
@@ -162,6 +166,36 @@ func (at access) read() (value, []byte, error) {
 		return cty.StringVal(string(b)), nil, nil
 	}
 	return cty.StringVal(digest(at.name[4:], b)), nil, nil
+}
+
+// throughLink reports whether a pattern can lead through a linked directory.
+func throughLink(d *os.Root, pattern string) bool {
+	parts := strings.Split(pattern, "/")
+	dirs := []string{"."}
+	for i, part := range parts {
+		if i == len(parts)-1 && part != "**" {
+			return false
+		}
+		if i > 0 {
+			dirs, _ = doublestar.Glob(d.FS(), strings.Join(parts[:i], "/"), doublestar.WithNoFollow())
+		}
+		if part == "**" && (i == 0 || parts[i-1] != "**") {
+			below, _ := doublestar.Glob(d.FS(), strings.Join(parts[:i+1], "/"), doublestar.WithNoFollow())
+			dirs = append(dirs, below...)
+		}
+		for _, dir := range dirs {
+			entries, _ := fs.ReadDir(d.FS(), dir) // A file has none.
+			for _, entry := range entries {
+				if matches, _ := doublestar.Match(part, entry.Name()); !matches || entry.Type()&fs.ModeSymlink == 0 {
+					continue
+				}
+				if target, err := d.Stat(path.Join(dir, entry.Name())); err != nil || target.IsDir() {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {

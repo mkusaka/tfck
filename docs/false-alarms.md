@@ -36,12 +36,13 @@ Most came from a second form of the same code that one check did not know. So fi
 | A required argument that is null through an omitted input, in a resource whose `count` is unknown | Error: required argument is missing. Now a warning | It matters only if the resource is created | Modules for AWS and Google | `TestNullInUncertainInstance` |
 | `coalesce(toset(["a"]), tolist([1]))` | Error: error in function call | Terraform skips an argument that does not convert to the common type | Random calls compared with Terraform | `TestCoalesceMixedCollections` |
 | `fileset(path.module, "**[")` | Error: error in function call | Terraform notices a mistake in a pattern only when a file name is compared with that part | Random calls compared with Terraform | `TestFilesetPatterns` |
+| `fileset(path.module, "templates/*.yaml")[...]` where `templates` is a symbolic link to a directory | Error: invalid index | Links were not followed, and the result was taken for complete | Planning public examples with mistakes | `TestFilesetLinkedDirectories` |
 
 ## How to look for more
 
 - `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A workflow runs it for longer on each push to main, from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
 - Compare the findings before and after a change on many public modules. A change to `coalesce` once passed all tests and added about a thousand false errors there; it was corrected before it was merged.
-- Look at each error in modules that their publisher tests, and that `terraform validate` accepts. About 350 repositories for Azure, AWS and Google showed the last eleven rows above. Most of the other errors were mistakes that appear only in a plan.
-- Run the examples in the documentation of providers, and ask `terraform validate` about each that gets an error. About 10,000 examples for AWS, Azure and Google showed the last two rows above.
+- Look at each error in modules that their publisher tests, and that `terraform validate` accepts. About 350 repositories for Azure, AWS and Google showed eleven of the rows above. Most of the other errors were mistakes that appear only in a plan.
+- Run the examples in the documentation of providers, and ask `terraform validate` about each that gets an error. About 10,000 examples for AWS, Azure and Google showed two of the rows above.
 - `scripts/oracle.sh` also compares each list of permitted values with the one in the provider's message, since a list that is too short rejects valid values.
-- Check a doubtful finding with `terraform validate`, or `terraform plan` on a copy that needs no credentials. Do not trust a claim about Terraform without running it.
+- Check a doubtful finding with `terraform validate`, or `terraform plan` on a copy that needs no credentials. Mock providers in `terraform test` do not replace those that a module uses or configures by itself, so leave no credentials and no network within reach. Do not trust a claim about Terraform without running it.
