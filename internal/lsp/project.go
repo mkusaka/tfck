@@ -485,7 +485,8 @@ func (p *project) renameFiles(files []fileChange) object {
 				}
 			}
 			for _, c := range idx.calls {
-				if child := callee(dir, c); child != "" {
+				// The source of a call can be in an override file instead.
+				if child := callee(dir, c); child != "" && c.source != "" {
 					replace(child, c.at, "./")
 				}
 			}

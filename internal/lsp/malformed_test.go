@@ -98,3 +98,12 @@ func TestWrappedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveWithSourceInOverride(t *testing.T) {
+	root, _ := workspaceFixture(t, map[string]string{"main.tf": "module \"m\" {}\n", "z_override.tf": "module \"m\" {\n  source = \"./child\"\n}\n", "child/main.tf": "locals {}\n"})
+	w := OpenWorkspace(t.Context(), root, []string{root, filepath.Join(root, "child")}, []string{root}, func(string) bool { return true })
+	got, err := w.Move(filepath.Join(root, "child"), filepath.Join(root, "next"))
+	if err != nil || len(got.Edits) != 1 || got.Edits[0].File != "z_override.tf" || got.Edits[0].New != "./next" {
+		t.Errorf("%+v, %v", got.Edits, err)
+	}
+}

@@ -20,8 +20,8 @@
     "without instances": 0
   },
   "terraform-google-cloud-storage": {
-    "errors": 0,
-    "deferred": 4,
+    "errors": 1,
+    "deferred": 3,
     "without instances": 0
   },
   "terraform-google-pubsub": {
