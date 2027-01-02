@@ -37,6 +37,7 @@ Most came from a second form of the same code that one check did not know. So fi
 | `coalesce(toset(["a"]), tolist([1]))` | Error: error in function call | Terraform skips an argument that does not convert to the common type | Random calls compared with Terraform | `TestCoalesceMixedCollections` |
 | `fileset(path.module, "**[")` | Error: error in function call | Terraform notices a mistake in a pattern only when a file name is compared with that part | Random calls compared with Terraform | `TestFilesetPatterns` |
 | `fileset(path.module, "templates/*.yaml")[...]` where `templates` is a symbolic link to a directory | Error: invalid index | Links were not followed, and the result was taken for complete | Planning public examples with mistakes | `TestFilesetLinkedDirectories` |
+| `name = "a"` for a `custom_scale_rule` in `azurerm_container_app` 5.16.0 | Error: does not match the pattern | The validator checks a name of one character in the first branch and others in the second. The pattern of the second was read for all | Random validators, run and compared with what was read | `TestGeneratedValidators`, `TestWrittenOutValidators` |
 
 ## How to look for more
 

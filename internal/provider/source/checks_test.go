@@ -26,6 +26,7 @@ func TestWrittenOutValidators(t *testing.T) {
 		{"empty passes", `value := v.(string); if value == "" { return }; if !name.MatchString(value) { ` + fail + ` }; if len(value) < 3 { ` + fail + ` }; if len(value) > 5 { ` + fail + ` }`, []Limit{pattern("^$|(?:^n)"), length(0, 5)}},
 		// What follows applies to some values only.
 		{"another way out", `value := v.(string); if strings.HasPrefix(value, "x") { return }; if !name.MatchString(value) { ` + fail + ` }`, nil},
+		{"another branch for other values", `value := v.(string); if len(value) == 1 { if !name.MatchString(value) { ` + fail + ` } } else { if !regexp.MustCompile("^a.").MatchString(value) { ` + fail + ` } }`, nil},
 		{"another text", `value := v.(string); value = strings.ToLower(value); if !name.MatchString(value) { ` + fail + ` }`, nil},
 		{"only a warning", `value := v.(string); if !name.MatchString(value) { ws = append(ws, "old") }`, nil},
 		{"only sometimes", `value := v.(string); if !name.MatchString(value) { if strict { ` + fail + ` } }`, nil},
