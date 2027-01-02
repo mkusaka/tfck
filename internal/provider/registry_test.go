@@ -155,7 +155,7 @@ func TestBlockShapes(t *testing.T) {
 		{name: "unknown sensitive block", block: "secret", group: more(items(), 0, 1)},
 		{name: "computed", attr: "id", value: s("x"), want: "V003 id error [omit this argument|\"x\"]"},
 		{name: "computed null", attr: "id", value: cty.NullVal(cty.String)},
-		{name: "computed unknown", attr: "id", value: cty.UnknownVal(cty.String)},
+		{name: "computed unknown", attr: "id", value: cty.UnknownVal(cty.String), want: "V003 id error [omit this argument|]"},
 		{name: "optional computed", attr: "both", value: s("x")},
 		{name: "deprecated", attr: "old", value: s("x"), want: "V004 old warning [non-deprecated argument|\"x\"]"},
 		{name: "deprecated block", block: "past", group: items(num(1)), want: "V004 past warning [non-deprecated argument|]"},

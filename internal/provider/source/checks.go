@@ -212,7 +212,7 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 				c.patterns[name] = x.Rhs[i]
 			} else if c.match(x.Rhs[i]) != nil {
 				c.matches[name] = x.Rhs[i]
-			} else if _, ok := c.s.text(c.in, x.Rhs[i]); ok {
+			} else if _, ok := c.s.text(c.in, x.Rhs[i]); ok || len(c.s.limits(c.in, x.Rhs[i], c.depth+1)) > 0 { // A pattern, or a whole validator.
 				c.in = c.in.with(name, x.Rhs[i])
 			}
 		}
