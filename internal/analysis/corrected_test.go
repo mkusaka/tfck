@@ -152,10 +152,13 @@ func TestTooManyCases(t *testing.T) {
 func TestJSONBlocks(t *testing.T) {
 	const head = "{\"variable\":{\"names\":{\"type\":\"list(string)\"}},\"resource\":{\"fixture_rules\":{\"test\":{\"required\":[{\"cidr\":\"a\"}],"
 	for body, want := range map[string]string{
-		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidr":"${ingress.value}"}}}`:                "",
-		`"dynamic":[{"ingress":{"for_each":"${var.names}","iterator":"row","content":{"cidr":"${row.value}"}}}]`: "",
-		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidrr":"${ingress.value}"}}}`:               "TFCK-V001",
-		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidr":"${row.value}"}}}`:                    "TFCK_REFERENCE",
+		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidr":"${ingress.value}"}}}`:                                                           "",
+		`"dynamic":[{"ingress":{"for_each":"${var.names}","iterator":"row","content":{"cidr":"${row.value}"}}}]`:                                            "",
+		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidrr":"${ingress.value}"}}}`:                                                          "TFCK-V001",
+		`"dynamic":{"ingress":{"for_each":"${var.names}","content":{"cidr":"${row.value}"}}}`:                                                               "TFCK_REFERENCE",
+		`"dynamic":{"ingress":{"for_each":"${[for n in var.names : { name = n }]}","iterator":"resource","content":{"cidr":"${resource.value.name}"}}}`:     "",
+		`"dynamic":[{"ingress":[{"for_each":"${[for n in var.names : { name = n }]}","iterator":"resource","content":{"cidr":"${resource.value.name}"}}]}]`: "",
+		`"dynamic":{"ingress":{"for_each":"${[for n in var.names : { name = n }]}","iterator":"row","content":{"cidr":"${resource.value.name}"}}}`:          "TFCK_REFERENCE",
 		`"ingress":null`: "",
 	} {
 		opt := snapshot(t, "")

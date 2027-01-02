@@ -41,10 +41,13 @@ Most came from a second form of the same code that one check did not know. So fi
 | `var.kind == "a" ? {...} : var.kind == "b" ? {...} : null`, where the validation permits only `"a"` and `"b"` | Warning: null reaches an operation that fails on it | Each condition was looked at alone, so the last arm seemed possible | Reading all warnings about paths in 348 public modules | `TestPathConditions` |
 | `local.names[var.kind]` in a resource whose `count` is 0 for the kinds without a name | Warning: a permitted value has no entry | The `count` was not considered | The same | `TestPathConditions` |
 | `vault = can(each.value.password) ? null : {...}` for a module that reads `var.vault.id` only if `can(var.settings.password)` is false, with `settings = each.value` | Warning: null reaches an operation that fails on it | The same question in the module and its caller was not recognized | The same | `TestPathConditions` |
+| A `dynamic` block in a JSON file whose iterator is named `resource` | Error: undeclared reference | The long form `resource.TYPE.NAME` was shortened before the iterator was known | Published modules written in an equivalent form | `TestJSONBlocks`, `TestMetaModules` |
 
 ## How to look for more
 
 - `go test ./internal/crosscheck` compares generated configurations with an equivalent form and with Terraform. A workflow runs it for longer on each push to main, from another seed. If it cannot produce a kind of code, it cannot find its bugs: the `dynamic` blocks above were missing from its generator. So extend the generator with each fix.
+- `scripts/rewrites.sh` applies the same equivalent forms to published modules, which have combinations that the generator lacks. It needs no judge: two forms of one module must get the same findings. Crosscheck runs it on other directories for each push.
+- `terraform validate` cannot prove a false alarm. It takes each variable for unknown and does not look at the types in `each.value`, so it accepts code that fails in every plan.
 - Compare the findings before and after a change on many public modules. A change to `coalesce` once passed all tests and added about a thousand false errors there; it was corrected before it was merged.
 - Look at each error in modules that their publisher tests, and that `terraform validate` accepts. About 350 repositories for Azure, AWS and Google showed eleven of the rows above. Most of the other errors were mistakes that appear only in a plan.
 - Run the examples in the documentation of providers, and ask `terraform validate` about each that gets an error. About 10,000 examples for AWS, Azure and Google showed two of the rows above.

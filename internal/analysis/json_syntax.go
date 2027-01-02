@@ -42,22 +42,36 @@ func jsonContent(c *hcl.BodyContent) *hcl.BodyContent {
 
 func jsonAttributes(attrs hcl.Attributes) hcl.Attributes {
 	for _, a := range attrs {
-		if x, template := jsonSyntax(a.Expr); template && x != nil {
+		if x, template := jsonSyntax(a.Name, a.Expr); template && x != nil {
 			a.Expr = x
 		}
 	}
 	return attrs
 }
 
-// jsonSyntax converts a JSON expression. It returns nil for a template with an
-// error, and tells whether there is any template inside.
-func jsonSyntax(e hcl.Expression) (x hclsyntax.Expression, template bool) {
+// jsonSyntax converts the value of an argument in JSON. It returns nil for a
+// template with an error, and tells whether there is any template inside.
+func jsonSyntax(name string, e hcl.Expression) (x hclsyntax.Expression, template bool) {
+	x, template = jsonTree(e)
+	if x == nil || !template {
+		return x, template
+	}
+	if name == "dynamic" { // Its iterators matter.
+		key := &hclsyntax.LiteralValueExpr{Val: cty.StringVal(name), SrcRange: e.Range()}
+		simplifySyntax(&hclsyntax.ObjectConsExpr{Items: []hclsyntax.ObjectConsItem{{KeyExpr: key, ValueExpr: x}}, SrcRange: e.Range()})
+	} else {
+		simplifySyntax(x)
+	}
+	return x, template
+}
+
+func jsonTree(e hcl.Expression) (x hclsyntax.Expression, template bool) {
 	at := e.Range()
 	if pairs, ds := hcl.ExprMap(e); !ds.HasErrors() {
 		out := &hclsyntax.ObjectConsExpr{SrcRange: at, OpenRange: e.StartRange()}
 		for _, p := range pairs {
-			key, inKey := jsonSyntax(p.Key)
-			value, inValue := jsonSyntax(p.Value)
+			key, inKey := jsonTree(p.Key)
+			value, inValue := jsonTree(p.Value)
 			if key == nil || value == nil {
 				return nil, true
 			}
@@ -69,7 +83,7 @@ func jsonSyntax(e hcl.Expression) (x hclsyntax.Expression, template bool) {
 	if items, ds := hcl.ExprList(e); !ds.HasErrors() {
 		out := &hclsyntax.TupleConsExpr{SrcRange: at, OpenRange: e.StartRange()}
 		for _, item := range items {
-			x, inside := jsonSyntax(item)
+			x, inside := jsonTree(item)
 			if x == nil {
 				return nil, true
 			}
@@ -99,7 +113,6 @@ func jsonSyntax(e hcl.Expression) (x hclsyntax.Expression, template bool) {
 	if whole, ok := x.(*hclsyntax.TemplateWrapExpr); ok {
 		x = whole.Wrapped
 	}
-	simplifySyntax(x)
 	return x, true
 }
 
@@ -120,7 +133,7 @@ func (m *module) nativeConfig(body hcl.Body, resource string) hcl.Body {
 	for _, name := range sorted(attrs) {
 		x, ok := attrs[name].Expr.(hclsyntax.Expression)
 		if !ok {
-			if x, _ = jsonSyntax(attrs[name].Expr); x == nil {
+			if x, _ = jsonSyntax(name, attrs[name].Expr); x == nil {
 				return body // Evaluation reports the invalid template.
 			}
 		}
