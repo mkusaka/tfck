@@ -482,3 +482,16 @@ func Member(parent map[string]*schema.Schema, options ...func()) *schema.Resourc
 		}
 	}
 }
+
+// During a transition a provider accepts more than its final schema says.
+func TestReplacedArguments(t *testing.T) {
+	const limited = `{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringInSlice([]string{"a"}, false)}`
+	got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+		"go.mod": "module example.com/provider\n",
+		"s/thing.go": "package s\nimport \"" + validationPackage + "\"\nvar _ = \"x_thing\"\nfunc thing() map[string]*schema.Schema {\n\tout := map[string]*schema.Schema{\"kind\": " + limited + ", \"tier\": " + limited + ", \"mode\": " + limited + "}\n" +
+			"\tif !features.Next() {\n\t\tout[\"kind\"] = &schema.Schema{Type: schema.TypeString, Optional: true}\n\t\tout[\"tier\"].ValidateFunc = nil\n\t}\n\tvalues[\"mode\"] = 1\n\treturn out\n}\n",
+	}), map[string][]string{"x_thing": {"kind", "tier", "mode"}}, nil)
+	if err != nil || len(got["x_thing"].Limits) != 1 || len(got["x_thing"].Limits["mode"]) != 1 {
+		t.Errorf("%+v %v", got["x_thing"].Limits, err)
+	}
+}

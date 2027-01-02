@@ -122,7 +122,7 @@ func TestValidationOfCollectionAttributesAndSampleTypes(t *testing.T) {
 		}
 		return nil
 	}
-	if ds := r.ValidateBlocks(t.Context(), "sample_item", map[string]cty.Value{"legacy": cty.DynamicVal, "args": cty.TupleVal([]cty.Value{value})}, NestedBlocks{"legacy": {Instances: []BlockInstance{{Value: value}}}}); len(ds) != 0 {
+	if ds := r.ValidateBlocks(t.Context(), "sample_item", map[string]cty.Value{"legacy": cty.DynamicVal, "args": cty.DynamicVal}, NestedBlocks{"legacy": {Instances: []BlockInstance{{Value: value}}}, "args": {Instances: []BlockInstance{{Value: value}}}}); len(ds) != 0 {
 		t.Fatalf("valid legacy blocks: %+v", ds)
 	}
 	b.rpc = nil

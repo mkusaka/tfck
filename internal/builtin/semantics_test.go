@@ -55,10 +55,10 @@ func TestFiles(t *testing.T) {
 	if e != nil || !got.RawEquals(cty.SetVal([]value{cty.StringVal("a.txt")})) {
 		t.Errorf("glob: %#v %v", got, e)
 	}
-	for _, s := range []string{"../example", "../a.txt"} {
+	for _, s := range []string{"../example", "../a.txt", "~/.ssh/id_rsa.pub"} {
 		got, e = m["file"].Call([]value{cty.StringVal(s)})
 		if e != nil || got.IsKnown() {
-			t.Error("root escape must yield unknown")
+			t.Errorf("%s must yield unknown", s)
 		}
 	}
 }

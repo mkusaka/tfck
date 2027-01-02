@@ -75,6 +75,8 @@ type goPackage struct {
 	// adjusts holds the types of files that assign Default or ForceNew.
 	adjusts map[string]map[string]bool
 	planned []plannedResult
+	// replaced names the arguments that a function changes in a schema.
+	replaced []plannedResult
 }
 
 // plannedResult is the name in a call diff.SetNew(name, value).
@@ -298,7 +300,13 @@ func (s *reader) declare(f *goFile) {
 			}
 		}
 		if a, ok := n.(*ast.AssignStmt); ok {
-			for _, left := range a.Lhs {
+			for i, left := range a.Lhs {
+				if name := replacedArgument(a, i); name != nil {
+					p.replaced = append(p.replaced, plannedResult{f, name})
+					if literalKey(name) {
+						continue
+					}
+				}
 				if x, ok := left.(*ast.SelectorExpr); ok && p.adjusts[x.Sel.Name] != nil {
 					maps.Copy(p.adjusts[x.Sel.Name], f.mentions)
 				}
@@ -678,6 +686,49 @@ func formerSchemas(f *ast.File) map[string]bool {
 		return true
 	})
 	return out
+}
+
+// literalKey reports whether a key is written out. Another may be any argument.
+func literalKey(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		return true
+	case *ast.SelectorExpr: // A constant, such as names.AttrKind.
+		_, ok := x.X.(*ast.Ident)
+		return ok
+	}
+	return false
+}
+
+// replacedArgument returns the key in schema["name"] = &schema.Schema{...} and
+// schema["name"].ValidateFunc = f. Providers do so for the time of a transition.
+func replacedArgument(a *ast.AssignStmt, i int) ast.Expr {
+	left := a.Lhs[i]
+	sel, field := left.(*ast.SelectorExpr)
+	if field {
+		if sel.Sel.Name != "ValidateFunc" && sel.Sel.Name != "ValidateDiagFunc" {
+			return nil
+		}
+		left = sel.X
+	}
+	index, ok := left.(*ast.IndexExpr)
+	if !ok || !field && len(a.Lhs) != len(a.Rhs) {
+		return nil
+	}
+	if !field {
+		value := a.Rhs[i]
+		if u, ok := value.(*ast.UnaryExpr); ok {
+			value = u.X
+		}
+		lit, ok := value.(*ast.CompositeLit)
+		if !ok {
+			return nil
+		}
+		if t, ok := lit.Type.(*ast.SelectorExpr); !ok || t.Sel.Name != "Schema" {
+			return nil
+		}
+	}
+	return index.Index
 }
 
 // schemaParts joins the two maps of schema.Schema{Attributes: ..., Blocks: ...},
@@ -1109,6 +1160,17 @@ func (s *reader) facts(typ string, names []string) Facts {
 		for name, types := range p.adjusts {
 			if types[typ] && name != "Default" && name != "ForceNew" {
 				out.Limits = nil
+			}
+		}
+	}
+	// The literal is not the last word on an argument that is replaced.
+	for _, r := range all {
+		if r.score < best-0.05 {
+			continue
+		}
+		for _, x := range s.packages[r.schema.file.dir].replaced {
+			if name := s.name(x.file, x.name); name != "" && len(r.schema.fields[name].groups)+len(r.schema.fields[name].limits) > 0 {
+				maps.DeleteFunc(out.Limits, func(path string, _ []Limit) bool { return path == name || strings.HasPrefix(path, name+".") })
 			}
 		}
 	}

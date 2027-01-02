@@ -51,7 +51,7 @@ func TestLimitsMatchProvider(t *testing.T) {
 		}
 		return found, true
 	}
-	rejected, skipped := 0, 0
+	rejected, skipped, lists := 0, 0, 0
 	for typ, facts := range types {
 		b := schemas[typ]
 		if b == nil {
@@ -212,6 +212,15 @@ func TestLimitsMatchProvider(t *testing.T) {
 						return !slices.Contains(before, text) && strings.Contains(text, leaf)
 					}) {
 						rejected++
+						for _, text := range after {
+							if c.Kind != "enum" || slices.Contains(before, text) || !permittedList.MatchString(text) {
+								continue
+							}
+							lists++
+							if extra := unlisted(c, text); len(extra) > 0 {
+								t.Errorf("%s.%s also permits %q, against %+v", typ, path, extra, c)
+							}
+						}
 					} else if slices.ContainsFunc(after, func(text string) bool { return strings.Contains(text, strconv.Quote(strings.Split(path, ".")[0])) }) {
 						skipped++ // Another error there, such as the number of blocks, comes first.
 					} else {
@@ -221,7 +230,7 @@ func TestLimitsMatchProvider(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d limits confirmed, %d not tried", rejected, skipped)
+	t.Logf("%d limits confirmed, %d not tried, %d lists compared", rejected, skipped, lists)
 	if rejected == 0 {
 		t.Error("nothing was compared")
 	}
@@ -260,6 +269,29 @@ func groupWalkBlocked(text string, parent []string) bool {
 		}
 	}
 	return true
+}
+
+var (
+	permittedList = regexp.MustCompile(`(?i)one of:? ?\[([^\]]*)|valid values: \[([^\]]*)`)
+	permittedItem = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+)
+
+// unlisted returns what the provider's own message lists beyond the limit.
+func unlisted(c source.Limit, text string) (out []string) {
+	for _, m := range permittedList.FindAllStringSubmatch(text, -1) {
+		for _, quoted := range permittedItem.FindAllString(m[1], -1) {
+			item, err := strconv.Unquote(quoted)
+			if err == nil && item != "" && !slices.ContainsFunc(c.Values, func(v string) bool { return v == item || c.IgnoreCase && strings.EqualFold(v, item) }) {
+				out = append(out, item)
+			}
+		}
+		for item := range strings.FieldsSeq(m[2]) { // Without quotes, and the last may be cut.
+			if len(m[2]) < 800 && !slices.ContainsFunc(c.Values, func(v string) bool { return slices.Contains(strings.Fields(v), item) }) {
+				out = append(out, item)
+			}
+		}
+	}
+	return out
 }
 
 // otherCase returns a listed value in the wrong case.
@@ -447,4 +479,17 @@ func with(b *block, names []string, text string, number int64) (cty.Value, bool)
 		attrs[name] = v
 	}
 	return cty.ObjectVal(attrs), true
+}
+
+func TestUnlisted(t *testing.T) {
+	c := source.Limit{Kind: "enum", Values: []string{"a", "\t"}}
+	for text, want := range map[string]int{
+		`expected kind to be one of ["a" "\t"], got x`: 0,
+		`expected kind to be one of ["a" "b"], got x`:  1,
+		`Given Value: x Valid Values: [a b ]`:          1,
+	} {
+		if got := unlisted(c, text); len(got) != want {
+			t.Errorf("%s: %q", text, got)
+		}
+	}
 }

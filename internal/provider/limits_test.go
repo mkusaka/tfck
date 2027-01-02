@@ -203,8 +203,8 @@ func TestBlockCountsFromSource(t *testing.T) {
 	}
 	value := cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("test")})
 	ruleValue := cty.ObjectVal(map[string]cty.Value{"part": cty.TupleVal([]cty.Value{value})})
-	attrs := map[string]cty.Value{"rule": cty.TupleVal([]cty.Value{ruleValue}), "entry": cty.DynamicVal}
-	blocks := NestedBlocks{}
+	attrs := map[string]cty.Value{"rule": cty.DynamicVal, "entry": cty.DynamicVal}
+	blocks := NestedBlocks{"rule": {Instances: []BlockInstance{{Value: ruleValue, Children: NestedBlocks{"part": {Instances: []BlockInstance{{Value: value}}}}}}}}
 	tests := []struct {
 		name     string
 		count    int
@@ -236,9 +236,18 @@ func TestBlockCountsFromSource(t *testing.T) {
 	delete(attrs, "entry")
 	delete(blocks, "entry")
 	check(t, r.ValidateBlocks(t.Context(), key, attrs, blocks), false)
+	attrs["rule"] = cty.TupleVal([]cty.Value{ruleValue})
 	for _, v := range []cty.Value{cty.EmptyTupleVal, cty.UnknownVal(b.fields["entry"].ty), cty.TupleVal([]cty.Value{value})} {
 		attrs["entry"] = v
-		check(t, r.ValidateBlocks(t.Context(), key, attrs, blocks), v.IsKnown() && v.LengthInt() == 1)
+		check(t, r.Validate(t.Context(), key, attrs), v.IsKnown() && v.LengthInt() == 1)
+	}
+	// Written in HCL, an argument with the name of a block is an error for any value.
+	attrs["rule"] = cty.DynamicVal
+	for _, v := range []cty.Value{cty.EmptyTupleVal, cty.DynamicVal, cty.NullVal(cty.String), cty.TupleVal([]cty.Value{value, value})} {
+		attrs["entry"] = v
+		if d := r.ValidateBlocks(t.Context(), key, attrs, blocks); len(d) != 1 || d[0].Code != "TFCK-V001" || d[0].Attribute != "entry" || d[0].Expected != "entry { ... }" {
+			t.Errorf("%#v: %+v", v, d)
+		}
 	}
 }
 
