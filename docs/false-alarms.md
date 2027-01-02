@@ -42,6 +42,8 @@ Most came from a second form of the same code that one check did not know. So fi
 | `local.names[var.kind]` in a resource whose `count` is 0 for the kinds without a name | Warning: a permitted value has no entry | The `count` was not considered | The same | `TestPathConditions` |
 | `vault = can(each.value.password) ? null : {...}` for a module that reads `var.vault.id` only if `can(var.settings.password)` is false, with `settings = each.value` | Warning: null reaches an operation that fails on it | The same question in the module and its caller was not recognized | The same | `TestPathConditions` |
 | A `dynamic` block in a JSON file whose iterator is named `resource` | Error: undeclared reference | The long form `resource.TYPE.NAME` was shortened before the iterator was known | Published modules written in an equivalent form | `TestJSONBlocks`, `TestMetaModules` |
+| `"default": "a ${b}"` of a variable in JSON, or the same in `description`, `deprecated` or `terraform.tfvars.json` | Error: variables not allowed | Terraform does not evaluate these, so `${b}` is text there. Every string in JSON was read as a template | Published modules written in an equivalent form | `TestPlainTextInJSON`, `TestMetaModules` |
+| `protocol = -(1)` | Warning: the number loses digits as a string | The text of the whole expression was compared with the number | The same | `TestNegativeNumberKeepsDigits` |
 
 ## How to look for more
 

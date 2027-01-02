@@ -13,35 +13,46 @@ import (
 // jsonBody gives arguments of a JSON file the expressions that native syntax
 // has, so that checks need to know only one form. Arguments without a template
 // stay as they are: some, such as depends_on, hold references as plain text.
-type jsonBody struct{ hcl.Body }
+type jsonBody struct {
+	hcl.Body
+	plain []string // Arguments that Terraform does not evaluate: "${x}" is text there.
+}
+
+var plainArguments = map[string][]string{
+	"variable": {"default", "description", "deprecated"},
+	"output":   {"description", "deprecated"},
+}
 
 func (b jsonBody) Content(schema *hcl.BodySchema) (*hcl.BodyContent, hcl.Diagnostics) {
 	c, ds := b.Body.Content(schema)
-	return jsonContent(c), ds
+	return b.content(c), ds
 }
 
 func (b jsonBody) PartialContent(schema *hcl.BodySchema) (*hcl.BodyContent, hcl.Body, hcl.Diagnostics) {
 	c, rest, ds := b.Body.PartialContent(schema)
-	return jsonContent(c), jsonBody{rest}, ds
+	return b.content(c), jsonBody{rest, b.plain}, ds
 }
 
 func (b jsonBody) JustAttributes() (hcl.Attributes, hcl.Diagnostics) {
 	attrs, ds := b.Body.JustAttributes()
-	return jsonAttributes(attrs), ds
+	return b.attributes(attrs), ds
 }
 
-func jsonContent(c *hcl.BodyContent) *hcl.BodyContent {
+func (b jsonBody) content(c *hcl.BodyContent) *hcl.BodyContent {
 	if c != nil {
-		jsonAttributes(c.Attributes)
-		for _, b := range c.Blocks {
-			b.Body = jsonBody{b.Body}
+		b.attributes(c.Attributes)
+		for _, block := range c.Blocks {
+			block.Body = jsonBody{block.Body, plainArguments[block.Type]}
 		}
 	}
 	return c
 }
 
-func jsonAttributes(attrs hcl.Attributes) hcl.Attributes {
+func (b jsonBody) attributes(attrs hcl.Attributes) hcl.Attributes {
 	for _, a := range attrs {
+		if slices.Contains(b.plain, a.Name) {
+			continue
+		}
 		if x, template := jsonSyntax(a.Name, a.Expr); template && x != nil {
 			a.Expr = x
 		}

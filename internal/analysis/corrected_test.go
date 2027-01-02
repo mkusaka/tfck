@@ -371,3 +371,50 @@ func TestReplacementInUnsavedText(t *testing.T) {
 		t.Error("changed in the editor:", r.Diagnostics)
 	}
 }
+
+func TestPlainTextInJSON(t *testing.T) {
+	const text = `"a ${zone_key} b %{ if x }"`
+	for source, want := range map[string]string{
+		`{"variable":{"v":{"type":"string","default":` + text + `}}}`:                                 "",
+		`{"variable":{"v":{"type":"list(string)","default":[` + text + `]}}}`:                         "",
+		`{"variable":{"v":{"type":"map(string)","default":{"k":` + text + `}}}}`:                      "",
+		`{"variable":{"v":{"type":"string","description":` + text + `}}}`:                             "",
+		`{"variable":{"v":{"type":"string","deprecated":` + text + `}}}`:                              "",
+		`{"output":{"o":{"value":1,"description":` + text + `}}}`:                                     "",
+		`{"output":{"o":{"value":"${zone_key}"}}}`:                                                    "TFCK_EXPRESSION",
+		`{"variable":{"v":{"type":"string","default":"${x}"}},"output":{"o":{"value":"${var.v.y}"}}}`: "TFCK_EXPRESSION",
+	} {
+		opt := snapshot(t, "")
+		opt.Files["main.tf.json"] = []byte(source)
+		got := ""
+		for _, d := range check(t, opt).Diagnostics {
+			if d.Severity == "error" {
+				got = d.Code
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", source, got, want)
+		}
+	}
+	opt := snapshot(t, "variable \"v\" {\n  type = string\n}\noutput \"o\" {\n  value = var.v\n}\n")
+	opt.Files["terraform.tfvars.json"] = []byte(`{"v":` + text + `}`)
+	opt.Concrete = true
+	if r := check(t, opt); r.Errors != 0 {
+		t.Error(r.Diagnostics)
+	}
+}
+
+func TestNegativeNumberKeepsDigits(t *testing.T) {
+	for value, want := range map[string]bool{"-1": false, "-(1)": false, "(-1)": false, "-1.10": true, "-(1.10)": true} {
+		opt := snapshot(t, "module \"m\" {\n  source = \"./m\"\n  v      = "+value+"\n}\n")
+		opt.Files["m/main.tf"] = []byte("variable \"v\" {\n  type = string\n}\noutput \"v\" {\n  value = var.v\n}\n")
+		r := check(t, opt)
+		got := false
+		for _, d := range r.Diagnostics {
+			got = got || strings.Contains(d.Message, "loses digits")
+		}
+		if got != want {
+			t.Errorf("%s: %t, want %t: %+v", value, got, want, r.Diagnostics)
+		}
+	}
+}

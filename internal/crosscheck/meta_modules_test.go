@@ -38,6 +38,9 @@ func TestMetaModules(t *testing.T) {
 					}
 					files[filepath.Base(path)] = string(text)
 				}
+				if name == "json" && slices.ContainsFunc(slices.Collect(maps.Values(files)), metaQuotedType.MatchString) {
+					continue // Terraform accepts type = "list" only in JSON.
+				}
 				reg, err := provider.Load("", "")
 				if err != nil {
 					t.Fatal(err)
@@ -62,7 +65,10 @@ func TestMetaModules(t *testing.T) {
 	}
 }
 
-var metaNamed = regexp.MustCompile(`\((?:[a-z0-9_]+\.)*([a-z0-9_]+)\)`)
+var (
+	metaQuotedType = regexp.MustCompile(`(?m)^\s*type\s*=\s*"(?:string|list|map)"`)
+	metaNamed      = regexp.MustCompile(`\((?:[a-z0-9_]+\.)*([a-z0-9_]+)\)`)
+)
 
 // metaHarmless leaves out differences that do not concern valid code: what
 // stays unchecked, advice, and the place of a finding in JSON.

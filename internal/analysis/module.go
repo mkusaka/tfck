@@ -219,8 +219,8 @@ func (s *session) parse(name string, b []byte) parsed {
 	parse := func() (*hcl.File, hcl.Diagnostics) {
 		if strings.HasSuffix(name, ".json") {
 			f, ds := hjson.Parse(b, name)
-			if f != nil && f.Body != nil {
-				f.Body = jsonBody{f.Body}
+			if f != nil && f.Body != nil && (strings.HasSuffix(name, ".tf.json") || strings.HasSuffix(name, ".tftest.json")) {
+				f.Body = jsonBody{Body: f.Body} // Strings in variable files are no templates.
 			}
 			return f, ds
 		}
