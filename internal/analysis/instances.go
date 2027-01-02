@@ -105,7 +105,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		}
 		before := m.report.Errors
 		m.expanding = true
-		raw := m.eval(x.Expr, nil)
+		raw := m.evalExpansion(x.Expr)
 		m.expanding = false
 		if severity := marks.Status(raw, "ephemeral"); severity != "" {
 			m.add("TFCK_EPHEMERAL", severity, "count cannot use an ephemeral value", x.Expr.Range())
@@ -199,7 +199,7 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 	}
 	before := m.report.Errors
 	m.expanding = true
-	raw := m.eval(x.Expr, nil)
+	raw := m.evalExpansion(x.Expr)
 	m.expanding = false
 	m.checkMetaNull(x.Expr)
 	outer, payload := marks.Split(raw)
@@ -359,6 +359,41 @@ func (m *module) created(e hcl.Expression, want cty.Type) (cty.Value, bool) {
 		yes = converted
 	}
 	return yes, yes.Type() == cty.Number || yes.Type().IsMapType() || yes.Type().IsObjectType() || yes.Type().IsSetType()
+}
+
+// evalExpansion evaluates count or for_each. An unknown condition can still have
+// one outcome, as in local.enabled && var.create ? 1 : 0 if create is false.
+func (m *module) evalExpansion(e hcl.Expression) cty.Value {
+	v := m.eval(e, nil)
+	if v.IsKnown() {
+		return v
+	}
+	x, ok := unparen(e).(*hclsyntax.ConditionalExpr)
+	if !ok {
+		return v
+	}
+	if answer := m.certain(x.Condition); answer == cty.True {
+		return m.eval(x.TrueResult, nil)
+	} else if answer == cty.False {
+		return m.eval(x.FalseResult, nil)
+	}
+	return v
+}
+
+// certain returns the value of a condition that one operand decides alone.
+func (m *module) certain(e hcl.Expression) cty.Value {
+	x, ok := unparen(e).(*hclsyntax.BinaryOpExpr)
+	if !ok || x.Op != hclsyntax.OpLogicalAnd && x.Op != hclsyntax.OpLogicalOr {
+		if v := m.valueOutside(e); !v.IsMarked() && v.IsKnown() && !v.IsNull() && v.Type() == cty.Bool {
+			return cty.BoolVal(v.True())
+		}
+		return cty.NilVal
+	}
+	decides := cty.BoolVal(x.Op == hclsyntax.OpLogicalOr)
+	if m.certain(x.LHS) == decides || m.certain(x.RHS) == decides {
+		return decides
+	}
+	return cty.NilVal
 }
 
 // sameValue stands for any of the instances.
@@ -865,6 +900,9 @@ func (m *module) addProviderDiagnostics(resource string, root providerSource, sc
 		source := root
 		if d.Source != 0 {
 			source = sources[d.Source-1]
+		}
+		if name := d.Attribute[strings.LastIndex(d.Attribute, ".")+1:]; d.Code == "TFCK-V002" && m.possible > 0 && source.attrs[name] != nil {
+			d.Severity = "warning" // A null that arrives is no mistake if the instance is never created.
 		}
 		r, rel := m.providerLocation(source, &d)
 		if m.environment != nil && d.Attribute != "" {

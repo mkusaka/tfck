@@ -120,6 +120,21 @@ func TestWritePreservesModeAndRejectsChangedFile(t *testing.T) {
 	}
 }
 
+func TestPlanSkipsLinkedFiles(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	const text = `output "result" { value = ({ name = 1 }).nmae }`
+	if err := os.WriteFile(filepath.Join(other, "main.tf"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "main.tf"), filepath.Join(root, "main.tf")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	result, err := Plan(t.Context(), analysis.Options{Root: root}, false, Limit{}, t.Output())
+	if err != nil || len(result.Edits) != 0 {
+		t.Fatal(result.Edits, err)
+	}
+}
+
 func TestWriteRejectsNewSymlink(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "main.tf")

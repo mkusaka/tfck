@@ -165,7 +165,7 @@ func (w *workspace) refresh(root string) {
 	items, _ := os.ReadDir(root)
 	for _, item := range items {
 		name := item.Name()
-		if _, ok := w.open[name]; ok || !item.Type().IsRegular() || !isConfig(name) || strings.HasPrefix(name, ".") {
+		if _, ok := w.open[name]; ok || item.IsDir() || !isConfig(name) || strings.HasPrefix(name, ".") {
 			continue
 		}
 		if b, e := os.ReadFile(filepath.Join(root, name)); e == nil {

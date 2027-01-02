@@ -68,8 +68,10 @@ func (m *module) checkPassedProviders(b *hcl.Block, missing func(hcl.Expression)
 	if call == nil || len(call.instances) == 0 {
 		return
 	}
-	for _, ref := range call.instances[0].expectedAliases {
-		if !slices.Contains(passed, ref) {
+	child := call.instances[0]
+	for _, ref := range child.expectedAliases {
+		own := slices.ContainsFunc(child.providerConfigs, func(b *hcl.Block) bool { return configurationRef(b) == ref })
+		if !own && !slices.Contains(passed, ref) {
 			m.addDetails(provider.Details{Expected: "providers = { " + ref + " = ... }"}, "TFCK_PROVIDER", "error",
 				"The module requires a provider configuration "+ref, b.DefRange)
 		}
