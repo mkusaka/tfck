@@ -174,8 +174,7 @@ var (
 )
 
 func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (map[string]source.Facts, bool, error) {
-	path, public := strings.CutPrefix(p.address, publicRegistry+"/")
-	if !public {
+	if !strings.HasPrefix(p.address, publicRegistry+"/") {
 		return nil, false, errors.New("only providers of the public registry are supported")
 	}
 	arguments := map[string][]string{}
@@ -201,20 +200,7 @@ func readProviderSource(ctx context.Context, view *Registry, p lockedProvider) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	info, err := download(ctx, "https://"+publicRegistry+"/v1/providers/"+path+"/"+p.version)
-	if err != nil {
-		return nil, false, err
-	}
-	defer info.Close()
-	var release struct{ Source, Tag string }
-	if json.NewDecoder(io.LimitReader(info, maxReplacementsFile)).Decode(&release) != nil {
-		return nil, false, errors.New("unexpected registry response")
-	}
-	repository := sourceRepository.FindStringSubmatch(release.Source)
-	if repository == nil || !sourceTag.MatchString(release.Tag) {
-		return nil, false, errors.New("its source is not a tagged GitHub release")
-	}
-	archive, err := download(ctx, "https://codeload.github.com/"+repository[1]+"/"+repository[2]+"/tar.gz/refs/tags/"+release.Tag)
+	archive, err := sourceArchive(ctx, p.address, p.version)
 	if err != nil {
 		return nil, false, err
 	}

@@ -330,3 +330,72 @@ func TestCoalesceUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestExcerptFiles(t *testing.T) {
+	excerpt := &Reads{Excerpt: true}
+	watched := excerpt.Watch(func(Look, func() [32]byte) {})
+	for _, reads := range []*Reads{excerpt, &watched} {
+		m := ModuleScope(t.TempDir(), ".", reads)
+		for name, want := range map[string]value{"file": cty.UnknownVal(str), "filebase64": cty.UnknownVal(str), "templatefile": cty.DynamicVal, "fileexists": cty.False} {
+			args := []value{cty.StringVal("absent")}
+			if name == "templatefile" {
+				args = append(args, cty.EmptyObjectVal)
+			}
+			if got, err := m[name].Call(args); err != nil || !got.RawEquals(want) {
+				t.Errorf("%s: %#v, %v", name, got, err)
+			}
+		}
+	}
+	if _, err := ModuleScope(t.TempDir(), ".", new(Reads))["file"].Call([]value{cty.StringVal("absent")}); err == nil {
+		t.Error("an absent file of a configuration")
+	}
+}
+
+func TestWatchedReads(t *testing.T) {
+	root := t.TempDir()
+	digests := map[Look][32]byte{}
+	reads := new(Reads)
+	watched := reads.Watch(func(at Look, digest func() [32]byte) { digests[at] = digest() })
+	call := func(name string, args ...value) {
+		_, _ = ModuleScope(root, ".", &watched)[name].Call(args)
+	}
+	text := cty.StringVal("a")
+	seen := func(write func()) [32]byte {
+		t.Helper()
+		write()
+		*reads, digests = Reads{}, map[Look][32]byte{}
+		call("file", text)
+		if len(digests) != 1 {
+			t.Fatal(digests)
+		}
+		for at, first := range digests {
+			delete(digests, at)
+			if watched.Repeat(at); digests[at] != first {
+				t.Error("another result for", at)
+			}
+			return first
+		}
+		return [32]byte{}
+	}
+	put := func(content string) func() {
+		return func() {
+			if err := os.WriteFile(filepath.Join(root, "a"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	absent, one, other := seen(func() {}), seen(put("one")), seen(put("other"))
+	unread := seen(put(strings.Repeat("x", maxFile+1)))
+	if absent == one || one == other || unread == one || unread == absent {
+		t.Error("results with the same digest")
+	}
+	digests = map[Look][32]byte{}
+	call("templatefile", text, cty.EmptyObjectVal)
+	put("other")()
+	*reads = Reads{}
+	for at, first := range digests {
+		if watched.Repeat(at); digests[at] == first {
+			t.Error("another template has the same digest")
+		}
+	}
+}

@@ -113,6 +113,14 @@ func outcome(err error, data []byte) func() [sha256.Size]byte {
 	}
 }
 
+// ExcerptDisk is for code without the files around it. What an absent file holds
+// stays open.
+func ExcerptDisk() *Disk {
+	d := new(Disk)
+	d.functions.Excerpt = true
+	return d
+}
+
 func (d *Disk) ReadFile(path string) ([]byte, error) {
 	b, err := once(&d.shared().files, path, func() ([]byte, error) { return os.ReadFile(path) })
 	d.note(builtin.Look{Name: lookFile, File: path}, outcome(err, b))

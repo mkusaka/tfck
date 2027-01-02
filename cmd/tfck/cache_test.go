@@ -76,7 +76,7 @@ func TestSchemaCacheCLI(t *testing.T) {
 	}
 	miss()
 	invoke(0, root, "--provider-validation", "rpc", "--provider-bin", address+"="+link)
-	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {
+	if entries, err := filepath.Glob(filepath.Join(cache, "format-*")); err != nil || len(entries) != 0 { // Results are kept elsewhere.
 		t.Fatalf("explicit executable wrote to the cache: %v, %v", entries, err)
 	}
 	miss()

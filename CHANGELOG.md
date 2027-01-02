@@ -9,6 +9,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Report conflicts that otherwise appear first in `terraform plan`: a `moved` or `removed` object that is still declared, and an `import` target that is not.
 - Validate provider blocks, provider functions, data sources in checks, provisioners, connections and provider action configurations. Check lifecycle action references.
 - Check recognized provider configuration limits offline using cached source facts, and name configured arguments with unread validators.
+- Check the Terraform examples in Markdown pages, such as the documentation of a provider: `tfck 'docs/**/*.md'`. `--provider acme/acme@1.2.3` and `--provider-bin FILE` select a published version or a local build. `tfck --provider acme/acme@1.2.3` alone checks the published documentation of that version. This needs no `terraform` command.
 - Apply Terraform override files before diagnostics and fixes. Accept escaping blocks and newer syntax such as `lifecycle.destroy`, const provider requirements and `state_store` without treating the 1.15 compatibility target as a syntax ceiling.
 - Cache provider schemas with `tfck schema DIR` or during provider validation. Later static runs use them without starting a provider.
 - Warn about comparisons that cannot be true, such as `var.names == []`, map lookups that miss a permitted value, unguarded reads of optional objects, and defaults that fail their own validation.

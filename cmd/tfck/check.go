@@ -35,6 +35,9 @@ func check(args []string, out, errOut io.Writer) int {
 	if r.reasons, err = readWaivers(r.suppress); err != nil {
 		return fail(errors.New("Invalid suppression file"))
 	}
+	if r.documents {
+		return r.checkDocuments()
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	where, err := newArea(r.places, r.selected.File)
