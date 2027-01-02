@@ -26,7 +26,7 @@ jobs:
           - name: properties
             run: TFCK_PROPERTY_CASES=5000 TFCK_TERRAFORM=terraform go test ./internal/analysis -run '^TestSymbolic' -count=1 -timeout 15m
           - name: mistakes
-            run: bash scripts/mistakes.sh 300 "$TFCK_CROSSCHECK_SEED"
+            run: bash scripts/mistakes.sh 300 "$TFCK_CROSSCHECK_SEED" | tee -a "$GITHUB_STEP_SUMMARY"
           - name: coverage
             run: TFCK_TERRAFORM=terraform bash scripts/coverage.sh | tee -a "$GITHUB_STEP_SUMMARY"
     runs-on: ubuntu-latest

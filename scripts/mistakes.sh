@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs mistakes.py on public modules at fixed commits: mistakes.sh COUNT SEED
+# Runs unchecked.py and mistakes.py on public modules at fixed commits:
+# mistakes.sh COUNT SEED
 # Their providers are the current ones, downloaded once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +22,7 @@ for module in "${modules[@]}"; do
     git init -q "$dir"
     git -C "$dir" fetch -q --depth 1 "https://github.com/${module%@*}" "${module#*@}"
     git -C "$dir" checkout -q FETCH_HEAD
+    rm -rf "$dir/test" # Fixtures that are no modules by themselves.
     dirs+=("$dir")
 done
 # Terraform cannot fill the cache from several processes at once.
@@ -30,5 +32,7 @@ for dir in "${dirs[@]}"; do
     "$terraform" -chdir="$dir" init -backend=false -input=false >/dev/null
     "$work/tfck" init "$dir" --provider-source >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 done
+python3 scripts/unchecked.py "$work/tfck" scripts/unchecked.json "${dirs[@]}" || failed=1
 # Terraform found 1,357 such errors in a longer run, and tfck all of them.
-python3 scripts/mistakes.py --allow 2 "$terraform" "$work/tfck" "$1" "$2" "${dirs[@]}"
+python3 scripts/mistakes.py --allow 2 "$terraform" "$work/tfck" "$1" "$2" "${dirs[@]}" || failed=1
+exit "${failed:-0}"

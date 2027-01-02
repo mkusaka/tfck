@@ -1,5 +1,6 @@
 /tfck
 /dist/
+__pycache__/
 *.tfstate*
 .terraform/
 *.tfvars

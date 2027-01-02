@@ -769,6 +769,9 @@ func nestedValue(group provider.BlockGroup) cty.Value {
 }
 
 func (m *module) resource(key string, b *hcl.Block, meta hcl.Attributes, config hcl.Body, scope bindings, instance int) cty.Value {
+	if m.Disk != nil && m.Disk.Costs != nil && m.current != nil {
+		m.Disk.Costs.instance(key, m.current, !m.validating)
+	}
 	address := m.resourceProvider(b.Labels[0], meta["provider"])
 	resource := m.resourceSchema(b, meta)
 	t := m.Provider.Type(resource)

@@ -37,8 +37,39 @@ output "all" {
 	var b strings.Builder
 	c.Print(&b, 2)
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
-	if len(lines) != 3 || strings.Join(strings.Fields(lines[1]), " ") != "3ms 75.0% 3 1ms slow" || !strings.HasSuffix(lines[2], "fast") {
+	if len(lines) != 4 || strings.Join(strings.Fields(lines[1]), " ") != "3ms 75.0% 3 1ms slow" || !strings.HasSuffix(lines[2], "fast") {
 		t.Errorf("got %q", b.String())
+	}
+}
+
+// A resource counts as without instances only if no analysis finds one.
+func TestInstanceCounts(t *testing.T) {
+	disk := &Disk{Costs: &Costs{}}
+	for _, on := range []string{"false", "true"} {
+		if _, err := Analyze(t.Context(), Options{Root: t.TempDir(), Disk: disk, Files: map[string][]byte{"main.tf": []byte(`locals {
+  on = ` + on + `
+}
+variable "unknown" {
+  type = bool
+}
+resource "terraform_data" "never" {
+  for_each = toset([])
+}
+resource "terraform_data" "once" {
+  count = local.on ? 1 : 0
+}
+resource "terraform_data" "maybe" {
+  count = var.unknown ? 1 : 0
+}
+`)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var b strings.Builder
+	disk.Costs.Print(&b, 0)
+	_, got, _ := strings.Cut(b.String(), "declaration\n")
+	if want := "3 resources, 1 of them without instances\nno instances: main.tf:7 terraform_data.never\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

@@ -16,6 +16,10 @@ import (
 type Costs struct {
 	mu sync.Mutex
 	by map[string]*cost
+	// Whether a resource was checked with the values of an instance. Otherwise
+	// each analysis found that it has none, and little is said about its body.
+	// A mistake in the evaluation of count or for_each can be the reason.
+	instances map[string]bool
 }
 
 type cost struct {
@@ -32,8 +36,7 @@ func (m *module) measure(k string, d *decl) func() {
 		total := time.Since(start)
 		own := total - m.inner
 		m.inner = outer + total
-		file := d.pos.Filename
-		name := fmt.Sprintf("%s:%d %s", path.Join(path.Base(path.Dir(file)), path.Base(file)), d.pos.Start.Line, k)
+		name := declarationName(k, d)
 		c := m.Disk.Costs
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -48,7 +51,23 @@ func (m *module) measure(k string, d *decl) func() {
 	}
 }
 
-// Print lists the n declarations that took the most time.
+func declarationName(k string, d *decl) string {
+	file := d.pos.Filename
+	return fmt.Sprintf("%s:%d %s", path.Join(path.Base(path.Dir(file)), path.Base(file)), d.pos.Start.Line, k)
+}
+
+func (c *Costs) instance(k string, d *decl, exists bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.instances == nil {
+		c.instances = map[string]bool{}
+	}
+	name := declarationName(k, d)
+	c.instances[name] = c.instances[name] || exists
+}
+
+// Print lists the n declarations that took the most time, and the resources
+// that have no instance in any analysis.
 func (c *Costs) Print(w io.Writer, n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -62,5 +81,16 @@ func (c *Costs) Print(w io.Writer, n int) {
 	fmt.Fprintf(w, "%10s %6s %7s %10s  %s\n", "own time", "share", "times", "each", "declaration")
 	for _, x := range all[:min(n, len(all))] {
 		fmt.Fprintf(w, "%10s %5.1f%% %7d %10s  %s\n", x.own.Round(time.Microsecond), 100*float64(x.own)/float64(max(sum, 1)), x.times, (x.own / time.Duration(x.times)).Round(time.Microsecond), x.name)
+	}
+	var empty []string
+	for name, exists := range c.instances {
+		if !exists {
+			empty = append(empty, name)
+		}
+	}
+	slices.Sort(empty)
+	fmt.Fprintf(w, "%d resources, %d of them without instances\n", len(c.instances), len(empty))
+	for _, name := range empty {
+		fmt.Fprintf(w, "no instances: %s\n", name)
 	}
 }

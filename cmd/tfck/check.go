@@ -56,7 +56,7 @@ func check(args []string, out, errOut io.Writer) int {
 		}
 		where.disk = new(analysis.Disk) // The files have changed.
 	}
-	if n, err := strconv.Atoi(os.Getenv("TFCK_SLOWEST")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("TFCK_SLOWEST")); err == nil && n >= 0 {
 		where.disk.Costs = new(analysis.Costs)
 		defer where.disk.Costs.Print(errOut, n)
 	}

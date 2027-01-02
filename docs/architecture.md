@@ -74,7 +74,7 @@ go test ./cmd/tfck -run '^$' -bench BenchmarkDiagnose -benchmem -cpuprofile cpu.
 go tool pprof -top -sample_index=alloc_space mem.out
 ```
 
-Add `-cum -lines` and search the list for `tfck` to see which lines lead to slow library calls. A profile names functions of tfck, not the code that keeps them busy. `TFCK_SLOWEST=20 tfck DIR` lists the 20 declarations that took the most time on standard error, without the time of what they refer to, and how often each was evaluated. Many evaluations of one expensive declaration mean that its value could be shared. Times of parallel roots add up.
+Add `-cum -lines` and search the list for `tfck` to see which lines lead to slow library calls. A profile names functions of tfck, not the code that keeps them busy. `TFCK_SLOWEST=20 tfck DIR` lists the 20 declarations that took the most time on standard error, without the time of what they refer to, and how often each was evaluated. Many evaluations of one expensive declaration mean that its value could be shared. Times of parallel roots add up. The list ends with the resources that had no instance in any analysis.
 
 ## Verification boundaries
 

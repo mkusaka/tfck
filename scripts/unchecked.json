@@ -1,0 +1,32 @@
+{
+  "terraform-aws-vpc": {
+    "errors": 0,
+    "deferred": 25,
+    "without instances": 0
+  },
+  "terraform-aws-sqs": {
+    "errors": 0,
+    "deferred": 3,
+    "without instances": 0
+  },
+  "terraform-aws-dynamodb-table": {
+    "errors": 0,
+    "deferred": 31,
+    "without instances": 0
+  },
+  "terraform-google-address": {
+    "errors": 0,
+    "deferred": 13,
+    "without instances": 0
+  },
+  "terraform-google-cloud-storage": {
+    "errors": 0,
+    "deferred": 10,
+    "without instances": 0
+  },
+  "terraform-google-pubsub": {
+    "errors": 0,
+    "deferred": 12,
+    "without instances": 0
+  }
+}

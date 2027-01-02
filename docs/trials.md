@@ -29,6 +29,16 @@ The same mistakes were put into 33 examples of public AWS and Google Cloud modul
 
 63 public modules for AWS and Google Cloud without module calls were planned with placeholder inputs, mock credentials and no network. `terraform validate` rejects three, and 25 more fail only when they are planned. In concrete mode tfck finds 22 of these 25 before, and the three others too. It misses one failure that comes from the missing network and two from checks of the Google provider. Of the 35 modules that can be planned, tfck reports no error in the root.
 
+## Limits for each push
+
+`scripts/mistakes.sh` also runs `scripts/unchecked.py` on its six modules with their providers, and CI shows the table for each push to main. Three numbers must not exceed `scripts/unchecked.json`:
+
+- **Errors** in these valid modules are false alarms. The limit is 0.
+- **Deferred findings** admit that something was not checked. Lower the limit after an improvement.
+- **Resources without instances** in any analysis are checked only in shape. If tfck is wrong about `count` or `for_each`, a mistake in their body goes unnoticed. This happened with `fileset(path.module, "../scripts/*.ps1")`, which was taken for empty.
+
+An improvement can raise the number of deferred findings: the corrected `fileset` made eight parts visible that had been skipped. So look at all three.
+
 ## Pinned trial
 
 Build the CLI from the repository root and run the following commands. Python fetches only the listed files over HTTPS from the pinned revisions. The analyzer runs locally on each copy.
