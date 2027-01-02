@@ -54,7 +54,7 @@ def stage_sources(args, repository, revision, stage):
 
 def diagnose(args, root, size, profile, mode, provider_bins=(), measure=False, seeded=False):
     label = f"{root.name} {profile} {mode}"
-    cmd = [args.binary, str(root), "--profile", profile, "--mode", mode, "--format", "json"]
+    cmd = [args.binary, str(root), "--profile", profile, "--mode", mode, "--format", "json", "--no-cache"]
     if provider_bins:
         cmd += ["--provider-validation", "rpc"]
         for binary in provider_bins:

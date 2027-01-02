@@ -88,7 +88,7 @@ func parseRules(src []byte) (map[string]string, error) {
 func (s *session) applyRules() {
 	kept := s.report.Diagnostics[:0]
 	for _, d := range s.report.Diagnostics {
-		severity, hidden := applyLevel(d.Severity, s.Rules[d.Code], d.syntaxError)
+		severity, hidden := applyLevel(d.Severity, s.Rules[d.Code], d.SyntaxError)
 		switch {
 		case hidden && d.Severity == "deferred":
 			s.report.Deferred--

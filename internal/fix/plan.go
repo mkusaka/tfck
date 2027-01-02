@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -93,7 +92,8 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 	// Verify edits against the original severities, but do not repair a rule that is off.
 	rules := opt.Rules
 	skip := func(d analysis.Diagnostic) bool {
-		return rules[d.Code] == "off" || limit.Keep != nil && !limit.Keep(d) || linked(opt.Root, d.Range.File)
+		// Others can depend on the target of a link, so it is not edited.
+		return rules[d.Code] == "off" || limit.Keep != nil && !limit.Keep(d) || opt.Disk.IsLink(filepath.Join(opt.Root, filepath.FromSlash(d.Range.File)))
 	}
 	opt.Rules = nil
 	if opt.Disk == nil {
@@ -215,13 +215,6 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Range.Line, b.Range.Line), cmp.Compare(a.Range.Column, b.Range.Column))
 	})
 	return result, ctx.Err()
-}
-
-// linked reports whether a file is a symbolic link. Others can depend on its
-// target, so it is not edited.
-func linked(root, name string) bool {
-	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
-	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 func collect(ctx context.Context, report analysis.Report, unsafe bool, inputs map[string]bool, skip func(analysis.Diagnostic) bool, notes *skipNotes) ([]*repair, error) {

@@ -103,7 +103,7 @@ func (opt Options) withShared() Options {
 		opt.Disk = new(Disk)
 	}
 	if opt.syntaxMemo == nil {
-		opt.syntaxMemo = &opt.Disk.facts
+		opt.syntaxMemo = &opt.Disk.shared().facts
 	}
 	return opt
 }
@@ -695,7 +695,7 @@ func (m *module) overlaid(root, dir string) bool {
 
 // nearbyDir suggests a source for a missing directory from its siblings.
 func (m *module) nearbyDir(root, dir string) string {
-	entries, _ := os.ReadDir(filepath.Join(root, filepath.Dir(dir)))
+	entries, _ := m.Disk.ReadDir(filepath.Join(root, filepath.Dir(dir)))
 	var names []string
 	for _, e := range entries {
 		if e.IsDir() {

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	version "github.com/hashicorp/go-version"
 	"github.com/hashicorp/hcl/v2"
 	tfaddr "github.com/hashicorp/terraform-registry-address"
+	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -41,7 +43,7 @@ type installedModule struct{ Key, Dir, Source, Version string }
 // installed lists the modules in the manifests of a root, those of terraform
 // init before tfck's own.
 func (d *Disk) installed(dir string) []installedModule {
-	modules, _ := once(&d.manifests, dir, func() (out []installedModule, err error) {
+	modules, err := once(&d.shared().manifests, dir, func() (out []installedModule, err error) {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return nil, err
@@ -56,6 +58,7 @@ func (d *Disk) installed(dir string) []installedModule {
 		}
 		return out, nil
 	})
+	d.note(builtin.Look{Name: lookModules, File: dir}, outcome(err, fmt.Appendf(nil, "%q", modules)))
 	return modules
 }
 

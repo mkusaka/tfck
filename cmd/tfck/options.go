@@ -46,6 +46,12 @@ func (s *settings) register(fs *flag.FlagSet) {
 
 func (s *settings) rpc() bool { return s.validation == "rpc" }
 
+// keepsResults leaves out options with inputs that place does not cover, such as
+// other files, the environment or a running provider.
+func (s *settings) keepsResults() bool {
+	return s.mode == "symbolic" && len(s.vars) == 0 && s.schema == "" && s.catalog == "" && !s.rpc()
+}
+
 func (s *settings) check(formats string) error {
 	err := errors.Join(
 		oneOf("format", s.format, formats), oneOf("mode", s.mode, "symbolic concrete"), oneOf("profile", s.profile, "compatible strict"),
@@ -110,7 +116,7 @@ type request struct {
 	settings
 	pattern, kind, strictness, level, suppress, base string
 	rewrite, rename, move, unfinished                string
-	unsafe, dryRun                                   bool
+	unsafe, dryRun, noCache                          bool
 
 	places   []string
 	position string
@@ -136,6 +142,7 @@ func parseRequest(args []string) (*request, error) {
 	}
 	fs.BoolVar(&r.unsafe, "unsafe", false, "")
 	fs.BoolVar(&r.dryRun, "dry-run", false, "")
+	fs.BoolVar(&r.noCache, "no-cache", false, "")
 	switches := map[string]*bool{"fix": fs.Bool("fix", false, ""), "delete": fs.Bool("delete", false, "")}
 	for {
 		if err := fs.Parse(args); err != nil {

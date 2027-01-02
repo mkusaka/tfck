@@ -197,7 +197,7 @@ func (s *session) applyIgnores() {
 				incomplete[d.Range.File] = true
 			}
 		}
-		if d.syntaxError || d.Severity == "error" && slices.Contains([]string{"TFCK_COUNT", "TFCK_EACH", "TFCK_DYNAMIC", "TFCK_KEY", "TFCK_META"}, d.Code) {
+		if d.SyntaxError || d.Severity == "error" && slices.Contains([]string{"TFCK_COUNT", "TFCK_EACH", "TFCK_DYNAMIC", "TFCK_KEY", "TFCK_META"}, d.Code) {
 			incomplete[d.Range.File] = true
 		}
 		matched := false

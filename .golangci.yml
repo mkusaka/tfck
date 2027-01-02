@@ -13,6 +13,7 @@ linters:
     - durationcheck
     - errorlint
     - fatcontext
+    - forbidigo
     - gocheckcompilerdirectives
     - gochecksumtype
     - gocritic
@@ -37,6 +38,11 @@ linters:
     - unconvert
     - usestdlibvars
   settings:
+    forbidigo:
+      # Results are kept for later runs, which have to notice all that was read.
+      forbid:
+        - pattern: ^(os\.(ReadFile|ReadDir|Open|OpenRoot|OpenFile|Stat|Lstat|Readlink|DirFS)|filepath\.(EvalSymlinks|WalkDir|Walk|Glob))$
+          msg: read through analysis.Disk or builtin.Reads, which record it for kept results
     errcheck:
       exclude-functions:
         - fmt.Fprint
@@ -88,6 +94,11 @@ linters:
       checks: [all, -QF*, -ST*]
   exclusions:
     rules:
+      - path-except: internal/(analysis|builtin)/
+        linters: [forbidigo]
+      # These hold the recorded reads, or serve runs whose results are not kept.
+      - path: (_test|internal/analysis/(disk|catalog_lock|module_source|rules_config|inputs|compare|arguments)|internal/builtin/files)\.go
+        linters: [forbidigo]
       # Gobra proves these files and does not know newer syntax.
       - path: (_policy|internal/provider/range)\.go
         linters: [intrange, modernize]

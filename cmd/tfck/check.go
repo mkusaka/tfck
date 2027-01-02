@@ -230,7 +230,7 @@ func (r *request) fix(ctx context.Context, w *lsp.Workspace, where *area) (exit 
 			}
 			return where.covers(path) && !planned[path]
 		}}
-		callers, unread, done := r.callers(ctx, where, root)
+		callers, unread, done := r.callers(ctx, where, where.disk, root)
 		limit.Callers, limit.Unread = callers, unread
 		for i := range limit.Callers {
 			limit.Callers[i].Disk = nil // Earlier modules may be written already.
@@ -299,7 +299,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		base = dir
 	}
 	reports, errs := make([]analysis.Report, len(roots)), make([]error, len(roots))
-	before := new(fix.Before)
+	before, kept := new(fix.Before), openResults(r.noCache)
 	unused := sync.OnceValue(func() map[string]map[string]string {
 		out := map[string]map[string]string{}
 		for dir, found := range w.Unused() {
@@ -324,14 +324,34 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 					errs[i] = errors.New("Internal failure. Input details redacted.")
 				}
 			}()
+			disk := where.disk.Watch()
+			rules, err := analysis.ReadRules(root)
+			wanted := rules["TFCK_UNUSED"]
+			findUnused := wanted != "off" && (wanted != "" || level == "info")
+			keep := err == nil && !findUnused && base == "" && disk.Costs == nil && r.keepsResults()
+			share := func() {
+				if len(rules) == 0 && base == "" && !findUnused {
+					before.Add(root, reports[i])
+				}
+			}
+			var place keptPlace
+			if keep {
+				place = kept.place("check", root, []string{root}, r.profile)
+				if earlier, found := kept.load(place, disk); found {
+					reports[i] = earlier.Report
+					kept.seen.Store(root, earlier.Seen)
+					share()
+					return
+				}
+			}
 			opt, release, err := r.options(ctx, root, r.errOut)
 			if err != nil {
 				errs[i] = err
 				return
 			}
 			defer release()
-			opt.Cases, opt.Disk = true, where.disk
-			if wanted := opt.Rules["TFCK_UNUSED"]; wanted != "off" && (wanted != "" || level == "info") {
+			opt.Cases, opt.Disk = true, disk
+			if findUnused {
 				opt.Unused = unused()
 			}
 			if rel, err := filepath.Rel(where.top, root); base != "" && err == nil && filepath.IsLocal(rel) {
@@ -339,8 +359,13 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 				opt.Source, opt.BaseSource = provider.LockedSourceFacts(ctx, root), provider.LockedSourceFacts(ctx, opt.Base)
 			}
 			reports[i], errs[i] = analysis.Analyze(ctx, opt)
-			if errs[i] == nil && len(opt.Rules) == 0 && opt.Base == "" && opt.Unused == nil {
-				before.Add(root, reports[i])
+			if errs[i] == nil && ctx.Err() == nil {
+				share()
+				if keep {
+					seen := disk.Seen()
+					kept.seen.Store(root, seen)
+					kept.save(place, keptResult{Seen: seen, Report: reports[i]})
+				}
 			}
 			if errs[i] != nil && !errors.Is(errs[i], provider.ErrDuplicateProvider) {
 				errs[i] = errors.New("Analysis unavailable. Check input files.")
@@ -444,7 +469,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 		return !showFinding(d.Severity, level)
 	})
 	if r.format == "json" {
-		if err := r.addRepairs(ctx, where, merged.Diagnostics, before); err != nil {
+		if err := r.addRepairs(ctx, where, merged.Diagnostics, before, kept); err != nil {
 			return fail(err)
 		}
 	}
@@ -459,7 +484,7 @@ func (r *request) report(ctx context.Context, w *lsp.Workspace, where *area) int
 
 // callers prepares the roots that call a module. The options of unread ones
 // cannot be determined.
-func (r *request) callers(ctx context.Context, where *area, module string) (out []analysis.Options, unread []string, release func()) {
+func (r *request) callers(ctx context.Context, where *area, disk *analysis.Disk, module string) (out []analysis.Options, unread []string, release func()) {
 	var releases []func()
 	for _, root := range where.roots([]string{module}) {
 		if root == module {
@@ -470,7 +495,7 @@ func (r *request) callers(ctx context.Context, where *area, module string) (out 
 			unread = append(unread, root)
 			continue
 		}
-		opt.Disk = where.disk
+		opt.Disk = disk
 		out, releases = append(out, opt), append(releases, done)
 	}
 	return out, unread, func() {
@@ -489,7 +514,7 @@ type findingPlace struct {
 // addRepairs attaches the edits that --fix, or --fix --unsafe, would make for
 // each finding. Like --fix it looks at the module that contains the finding, not
 // at the root that led there, and only at the selected places.
-func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic, before *fix.Before) error {
+func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Diagnostic, before *fix.Before, kept *results) error {
 	wanted := map[string]map[findingPlace]*analysis.Diagnostic{}
 	for i := range ds {
 		d := &ds[i]
@@ -514,20 +539,34 @@ func (r *request) addRepairs(ctx context.Context, where *area, ds []analysis.Dia
 				_ = recover() // The findings stand without a repair.
 				<-slots
 			}()
-			r.planRepairs(ctx, where, dir, found, before)
+			r.planRepairs(ctx, where, dir, found, before, kept)
 		})
 	}
 	wg.Wait()
 	return ctx.Err()
 }
 
-func (r *request) planRepairs(ctx context.Context, where *area, dir string, found map[findingPlace]*analysis.Diagnostic, before *fix.Before) {
+func (r *request) planRepairs(ctx context.Context, where *area, dir string, found map[findingPlace]*analysis.Diagnostic, before *fix.Before, kept *results) {
+	disk, roots := where.disk.Watch(), where.roots([]string{dir})
+	places := slices.SortedFunc(maps.Keys(found), func(a, b findingPlace) int {
+		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.line, b.line), cmp.Compare(a.column, b.column), cmp.Compare(a.code, b.code))
+	})
+	var place keptPlace
+	if r.keepsResults() && disk.Costs == nil {
+		place = kept.place("repair", dir, append([]string{dir}, roots...), r.profile, where.cwd, fmt.Sprint(places))
+		if earlier, ok := kept.load(place, disk); ok && len(earlier.Repairs) == len(places) {
+			for i, p := range places {
+				found[p].Repair, found[p].NoRepair = earlier.Repairs[i].Repair, earlier.Repairs[i].Skipped
+			}
+			return
+		}
+	}
 	opt, release, err := r.options(ctx, dir, io.Discard)
 	if err != nil {
 		return
 	}
 	defer release()
-	opt.Disk = where.disk
+	opt.Disk = disk
 	byID := map[string]*analysis.Diagnostic{}
 	name := func(file string) string { return where.display(filepath.Join(dir, filepath.FromSlash(file))) }
 	limit := fix.Limit{Name: name, Once: true, Before: before, Keep: func(d analysis.Diagnostic) bool {
@@ -537,7 +576,7 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 		}
 		return same != nil
 	}}
-	callers, unread, done := r.callers(ctx, where, dir)
+	callers, unread, done := r.callers(ctx, where, disk, dir)
 	defer done()
 	limit.Callers, limit.Unread = callers, unread
 	plan, err := fix.Plan(ctx, opt, true, limit, io.Discard)
@@ -559,6 +598,25 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 		}
 		at := analysis.Location{File: d.Range.File, Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
 		d.Repair.Edits = append(d.Repair.Edits, analysis.Edit{Range: at, Replacement: e.Replacement})
+	}
+	seen := disk.Seen()
+	for _, root := range roots {
+		if root == dir {
+			continue
+		}
+		// The report of a caller was ready, and depends on what was seen for it.
+		earlier, ok := kept.seen.Load(root)
+		if !ok {
+			return
+		}
+		maps.Copy(seen, earlier.(analysis.Seen))
+	}
+	if ctx.Err() == nil {
+		result := keptResult{Seen: seen}
+		for _, p := range places {
+			result.Repairs = append(result.Repairs, keptRepair{found[p].Repair, found[p].NoRepair})
+		}
+		kept.save(place, result)
 	}
 }
 

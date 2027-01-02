@@ -76,7 +76,7 @@ func (m *module) shared(key pureKey, pure bool, eval func() pureValue) pureValue
 	var entry *pureEntry
 	if m.assume == nil {
 		own := &pureEntry{done: make(chan struct{})}
-		x, loaded := m.Disk.pure.entries.LoadOrStore(key, own)
+		x, loaded := m.Disk.shared().pure.entries.LoadOrStore(key, own)
 		if !loaded {
 			defer close(own.done)
 			before := m.reported
@@ -86,7 +86,7 @@ func (m *module) shared(key pureKey, pure bool, eval func() pureValue) pureValue
 			return found
 		}
 		entry = x.(*pureEntry)
-	} else if x, ok := m.Disk.pure.entries.Load(key); ok {
+	} else if x, ok := m.Disk.shared().pure.entries.Load(key); ok {
 		entry = x.(*pureEntry)
 	} else {
 		return eval()
@@ -229,8 +229,9 @@ var (
 
 // fileFingerprint hashes a file that contains no template that reads files.
 func (d *Disk) fileFingerprint(name string) (pureKey, error) {
-	return once(&d.prints, name, func() (pureKey, error) {
-		b, err := d.ReadFile(name)
+	b, err := d.ReadFile(name) // Each view has to see it.
+	return once(&d.shared().prints, name, func() (pureKey, error) {
+		err := err
 		if err == nil && fileCall.Match(b) {
 			err = errors.New("calls a file function")
 		}

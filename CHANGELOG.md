@@ -108,3 +108,4 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - Analyze each instance of `var.create ? length(var.rules) : 0` and its like, although it is open whether they exist. Name the missing and the existing keys of a failing index.
 - Say when there are too many cases to analyze. Add `require-complete` to the GitHub action.
 - Rename and delete consider references in JSON strings and blocks in override files.
+- Use the results of an earlier run for root modules that have not changed. `--no-cache` checks them again, and `tfck cache clean` removes the results.

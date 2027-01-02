@@ -69,10 +69,10 @@ type Diagnostic struct {
 	Repair          *Repair    `json:"fix,omitempty"`
 	NoRepair        string     `json:"fix_skipped,omitempty"` // Why there is none, if one was considered.
 	provider.Details
-	Cases              []Case `json:"cases,omitempty"`
-	MoreCases          int    `json:"more_cases,omitempty"`
-	IdentityConversion bool   `json:"-"`
-	syntaxError        bool
+	Cases              []Case   `json:"cases,omitempty"`
+	MoreCases          int      `json:"more_cases,omitempty"`
+	IdentityConversion bool     `json:"-"`
+	SyntaxError        bool     `json:"-"`
 	ModuleCall         Location `json:"-"`
 }
 
@@ -97,7 +97,7 @@ type Edit struct {
 
 // Suppressible keeps parse failures and incomplete checks visible.
 func (d Diagnostic) Suppressible() bool {
-	return !d.syntaxError && d.Severity != "deferred" && d.Code != "TFCK_EVAL"
+	return !d.SyntaxError && d.Severity != "deferred" && d.Code != "TFCK_EVAL"
 }
 
 type Node struct {
@@ -295,7 +295,7 @@ func (s *session) diags(ds hcl.Diagnostics) {
 func (s *session) syntaxDiags(ds hcl.Diagnostics) {
 	for _, d := range ds {
 		if finding := s.hclDiagnostic(d, "", provider.Details{}); finding != nil {
-			finding.syntaxError = true
+			finding.SyntaxError = true
 		}
 	}
 }

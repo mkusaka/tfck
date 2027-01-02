@@ -93,6 +93,7 @@ Analysis
   --suppress FILE                    Apply reviewed diagnostic IDs
   --fail-on error|warn               Select the blocking severity
   --require-complete                 Exit 3 on deferred checks
+  --no-cache                         Check again even if nothing has changed since the last run
 
 Other commands
   tfck init [DIR] [--provider-source [--base REV]]
@@ -102,6 +103,7 @@ Other commands
   tfck schema [DIR]                  Run verified providers to fill the schema cache
   tfck affected [DIR] --base REV     List root modules that changes since REV can affect
   tfck debug [DIR]                   Print redacted intermediate results
+  tfck cache clean                   Remove the results of earlier runs
   tfck type EXPR, tfck explain EXPR  Inspect an expression in the module of --root DIR
   tfck constraints TYPE.FIELD --catalog FILE, tfck catalog MANIFEST...
   tfck lsp                           Start the language server on stdio
@@ -129,6 +131,7 @@ var commands = map[string]func(args []string, out, errOut io.Writer) int{
 		}
 		return 0
 	},
+	"cache":   cacheCommand,
 	"lsp":     serveEditor,
 	"docs":    docs,
 	"skill":   func(_ []string, out, errOut io.Writer) int { return show(out, errOut, tfck.Skill) },

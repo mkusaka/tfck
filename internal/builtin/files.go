@@ -1,6 +1,8 @@
 package builtin
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -17,6 +19,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
 const maxFile = 4 << 20
@@ -42,10 +45,23 @@ func openClass(pattern string) bool {
 
 // Reads remembers what file functions found, for callers that evaluate the same
 // expressions many times. Without one, every call looks at the disk.
-type Reads struct{ results sync.Map }
+type Reads struct {
+	results sync.Map
+	parent  *Reads // Holds the results instead.
+	note    func(Look, func() [sha256.Size]byte)
+}
 
-// access is one look at the disk, below a directory that links cannot leave.
-type access struct{ name, base, file, pattern string }
+// Watch returns a view that shares the results, and passes each look with a
+// digest of its result to note.
+func (r *Reads) Watch(note func(Look, func() [sha256.Size]byte)) Reads {
+	return Reads{parent: r, note: note}
+}
+
+// Look is one look at the disk, below a directory that links cannot leave.
+type Look struct{ Name, Base, File, Pattern string }
+
+// Repeat looks again, for the note.
+func (r *Reads) Repeat(at Look) { r.get(at) }
 
 type found struct {
 	value    value // Unset for a template, which still needs its variables.
@@ -53,13 +69,27 @@ type found struct {
 	err      error
 }
 
-func (r *Reads) get(at access) found {
+func (f found) digest() [sha256.Size]byte {
+	text := "unknown"
+	if f.value != cty.NilVal && f.value.IsWhollyKnown() {
+		data, _ := ctyjson.Marshal(f.value, f.value.Type())
+		text = string(data)
+	}
+	return sha256.Sum256(fmt.Appendf(nil, "%t %s\x00%s", f.err != nil, text, f.template))
+}
+
+func (r *Reads) get(at Look) found {
 	read := func() any {
 		v, template, err := at.read()
 		return found{v, template, err}
 	}
 	if r == nil {
 		return read().(found)
+	}
+	if r.parent != nil {
+		out := r.parent.get(at)
+		r.note(at, out.digest)
+		return out
 	}
 	entry, ok := r.results.Load(at)
 	if !ok {
@@ -68,9 +98,9 @@ func (r *Reads) get(at access) found {
 	return entry.(func() any)().(found)
 }
 
-func (at access) read() (value, []byte, error) {
+func (at Look) read() (value, []byte, error) {
 	unknownOf := str
-	switch at.name {
+	switch at.Name {
 	case "fileexists":
 		unknownOf = boolean
 	case "fileset":
@@ -78,22 +108,22 @@ func (at access) read() (value, []byte, error) {
 	case "templatefile":
 		unknownOf = dyn
 	}
-	r, e := os.OpenRoot(at.base)
+	r, e := os.OpenRoot(at.Base)
 	if e != nil {
 		return cty.UnknownVal(unknownOf), nil, nil
 	}
 	defer r.Close()
-	if at.name == "fileset" {
-		if at.pattern == ".." || strings.HasPrefix(at.pattern, "../") || !openClass(at.pattern) && oddPattern(at.pattern) {
+	if at.Name == "fileset" {
+		if at.Pattern == ".." || strings.HasPrefix(at.Pattern, "../") || !openClass(at.Pattern) && oddPattern(at.Pattern) {
 			return cty.UnknownVal(unknownOf), nil, nil
 		}
-		d, e := r.OpenRoot(at.file)
+		d, e := r.OpenRoot(at.File)
 		if e != nil {
 			// Globbing below an absent directory or a regular file
 			// has no matches. Preserve unknown on access errors.
-			info, statErr := r.Stat(at.file)
+			info, statErr := r.Stat(at.File)
 			if os.IsNotExist(statErr) || (statErr == nil && info.Mode().IsRegular()) {
-				if statErr == nil && at.pattern == "." {
+				if statErr == nil && at.Pattern == "." {
 					return cty.SetVal([]value{cty.StringVal(".")}), nil, nil
 				}
 				return cty.SetValEmpty(str), nil, nil
@@ -101,14 +131,14 @@ func (at access) read() (value, []byte, error) {
 			return cty.UnknownVal(unknownOf), nil, nil
 		}
 		defer d.Close()
-		if throughLink(d, at.pattern) {
+		if throughLink(d, at.Pattern) {
 			return cty.UnknownVal(unknownOf), nil, nil // Terraform follows it, possibly to another place.
 		}
-		paths, e := doublestar.Glob(d.FS(), at.pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
+		paths, e := doublestar.Glob(d.FS(), at.Pattern, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
 		if e != nil {
 			// Terraform notices a mistake only when it compares a name with that
 			// part of the pattern, which is certain for the first character.
-			if openClass(at.pattern) {
+			if openClass(at.Pattern) {
 				return cty.NilVal, nil, invalid
 			}
 			return cty.UnknownVal(unknownOf), nil, nil
@@ -128,9 +158,9 @@ func (at access) read() (value, []byte, error) {
 		}
 		return cty.SetVal(vals), nil, nil
 	}
-	info, e := r.Stat(at.file)
+	info, e := r.Stat(at.File)
 	if os.IsNotExist(e) {
-		if at.name == "fileexists" {
+		if at.Name == "fileexists" {
 			return cty.False, nil, nil
 		}
 		return cty.NilVal, nil, invalid
@@ -141,13 +171,13 @@ func (at access) read() (value, []byte, error) {
 	if !info.Mode().IsRegular() {
 		return cty.NilVal, nil, invalid
 	}
-	if at.name == "fileexists" {
+	if at.Name == "fileexists" {
 		return cty.True, nil, nil
 	}
 	if info.Size() > maxFile {
 		return cty.UnknownVal(unknownOf), nil, nil
 	}
-	f, e := r.Open(at.file)
+	f, e := r.Open(at.File)
 	if e != nil {
 		return cty.UnknownVal(unknownOf), nil, nil
 	}
@@ -156,16 +186,16 @@ func (at access) read() (value, []byte, error) {
 	if e != nil || len(b) > maxFile {
 		return cty.UnknownVal(unknownOf), nil, nil
 	}
-	if at.name == "templatefile" {
+	if at.Name == "templatefile" {
 		return cty.NilVal, b, nil
 	}
-	if at.name == "file" {
+	if at.Name == "file" {
 		if !utf8.Valid(b) {
 			return cty.NilVal, nil, invalid
 		}
 		return cty.StringVal(string(b)), nil, nil
 	}
-	return cty.StringVal(digest(at.name[4:], b)), nil, nil
+	return cty.StringVal(digest(at.Name[4:], b)), nil, nil
 }
 
 // throughLink reports whether a pattern can lead through a linked directory.
@@ -267,9 +297,9 @@ func files(m map[string]fn, root, dir string, aliases bool, reads *Reads) {
 				}
 				base = filepath.Join(root, dir)
 			}
-			at := access{name: name, base: base, file: file}
+			at := Look{Name: name, Base: base, File: file}
 			if name == "fileset" {
-				at.pattern = path.Clean(strings.TrimLeft(a[1].AsString(), "/"))
+				at.Pattern = path.Clean(strings.TrimLeft(a[1].AsString(), "/"))
 			}
 			got := reads.get(at)
 			if got.err != nil || got.value != cty.NilVal {

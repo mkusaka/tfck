@@ -20,7 +20,7 @@ func TestReportSuppressionBoundary(t *testing.T) {
 		{"TFCK_SCOPE", "deferred", false, false},
 		{"TFCK_EVAL", "error", false, false},
 	} {
-		d := Diagnostic{Code: tc.code, Severity: tc.severity, syntaxError: tc.syntax}
+		d := Diagnostic{Code: tc.code, Severity: tc.severity, SyntaxError: tc.syntax}
 		if d.Suppressible() != tc.want {
 			t.Errorf("wrong suppression policy for %+v", d)
 		}

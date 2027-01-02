@@ -86,6 +86,10 @@ mkdir -p .claude/skills/tfck && tfck skill > .claude/skills/tfck/SKILL.md  # the
 - Places, patterns and actions print the same JSON as ast-grep, and every action has `--dry-run`.
 - Errors about a wrong option or command name the likely one.
 
+## Repeated runs
+
+tfck remembers the result for each root module and checks a root again only if something it depends on has changed, such as a file, a called module, a provider schema or tfck itself. This needs no option. `--no-cache` checks everything again, and `tfck cache clean` removes all results.
+
 ## Offline documentation
 
 The binary contains the documentation of its version. `tfck docs` lists the sections, `tfck docs rules/cases` prints one with its subsections, and `tfck docs --all` prints everything. `tfck docs search "ignore a finding"` ranks up to five sections as JSON; it accepts English queries and diagnostic codes such as `TFCK_MOVED`.

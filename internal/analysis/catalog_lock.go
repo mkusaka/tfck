@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/mkusaka/tfck/internal/builtin"
 	"github.com/mkusaka/tfck/internal/provider"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -35,8 +36,12 @@ func (s *session) readCatalogLock() ([]byte, error) {
 	if data, ok := s.Files[catalogLockName]; ok {
 		return data, nil
 	}
-	return once(&s.Disk.locks, s.Root, func() ([]byte, error) {
-		root, err := os.OpenRoot(s.Root)
+	return s.Disk.catalogLock(s.Root)
+}
+
+func (d *Disk) catalogLock(dir string) ([]byte, error) {
+	data, err := once(&d.shared().locks, dir, func() ([]byte, error) {
+		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return nil, err
 		}
@@ -50,6 +55,8 @@ func (s *session) readCatalogLock() ([]byte, error) {
 		}
 		return root.ReadFile(catalogLockName)
 	})
+	d.note(builtin.Look{Name: lookLock, File: dir}, outcome(err, data))
+	return data, err
 }
 
 // Never expose parser diagnostics or lockfile values in analyzer output.

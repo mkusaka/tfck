@@ -46,7 +46,7 @@ Only debug and expression queries collect the full declaration graph. The output
 - State-dependent computed values, live lookups, module downloads and apply-time checks are outside the static contract. Migration checks compare addresses with declared objects and known instances; move dependency comparisons are budgeted. Resource and import expansion are also budgeted. HCL expression evaluation itself is not a resource sandbox.
 - JSON becomes native syntax when it is read, so that each check exists once: expressions in any file, and nested blocks of a provider by its schema. Patterns, automatic fixes and inline suppressions work on native files only.
 - The editor's fast index and diagnostic analyzer have different precision. The index is module-local. Full diagnostics and hover latency must be reported separately.
-- The bounded syntax cache holds parsed source in process memory. There is no persistent source cache or telemetry. Do not enable plugins on untrusted workspaces.
+- The bounded syntax cache holds parsed source in process memory. Only [results of earlier runs](#results-of-earlier-runs) are kept on the disk. There is no telemetry. Do not enable plugins on untrusted workspaces.
 
 ## Performance
 
@@ -66,6 +66,16 @@ Median wall time, processor time and memory for the JSON report of all modules i
 | terraform-google-kubernetes-engine, with examples and submodules | 1.1 s | 12 s | 580 MB |
 
 The JSON report verifies repairs with a second analysis, which the text report leaves out.
+
+### Results of earlier runs
+
+The command keeps the report of each root, and the repairs for each module, in the `results` directory of the schema cache, and uses them again while nothing that they depend on has changed. Over 348 public modules, a second run takes a tenth of the time.
+
+There is no graph of dependencies, which would have to predict what an analysis reads. Instead `analysis.Disk` records each look at the disk while the analysis runs: the content of files, the entries of directories, the targets of links, the installed modules, and the results of functions such as `fileset`, also when there was nothing. A later run looks at the same places and compares digests. If one differs, the whole root is analyzed again, because a module has no result of its own: it depends on the values that its callers pass. The tfck program, the rules, the lockfiles and the cached schemas are compared as well.
+
+Results are not kept in concrete mode, with `--base`, `--schema`, `--catalog` or a running provider, nor while looking for unused code. They contain what the report shows, without sensitive values, and digests of files. Files are only readable by the user, and are removed after 30 days without use. `scripts/mistakes.sh` exercises the cache in CI: it edits the same modules hundreds of times and compares each report with Terraform.
+
+Code in `internal/analysis` and `internal/builtin` must not read the disk in another way, which the linter checks.
 
 To measure or profile the whole command, set `TFCK_BENCH_ROOTS` to a path list of real directories and `TFCK_BENCH_CACHE` to a schema cache. Without them the benchmark uses a generated module and no schemas.
 
