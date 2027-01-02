@@ -31,6 +31,7 @@ type checks struct {
 	matches                 map[string]ast.Expr // Local results of a match.
 	parsed                  map[string]Limit    // What a local error says about the value.
 	emptyPasses             bool
+	trimmed                 bool // value lacks the surrounding white space.
 	out                     []Limit
 }
 
@@ -94,6 +95,10 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 		if name == "" || name == "_" {
 			continue
 		}
+		if name == c.value && len(x.Rhs) == 1 && c.trims(x.Rhs[0]) {
+			c.trimmed = true
+			continue
+		}
 		if name == c.value || name == c.argument {
 			return false // Later conditions are about another text.
 		}
@@ -130,6 +135,7 @@ func (c *checks) assign(x *ast.AssignStmt) bool {
 
 // parsers are functions of common libraries that fail for another format.
 var parsers = map[string]string{
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/structure.NormalizeJsonString": "JSON",
 	"net.ParseCIDR":      "CIDR block",
 	"time.ParseDuration": "duration",
 	"github.com/aws/aws-sdk-go-v2/aws/arn.Parse": "ARN",
@@ -140,7 +146,7 @@ var parsers = map[string]string{
 // result, err := net.ParseCIDR(value).
 func (c *checks) parse(e ast.Expr) (Limit, bool) {
 	call, ok := e.(*ast.CallExpr)
-	if !ok || len(call.Args) == 0 || !c.isValue(call.Args[len(call.Args)-1]) {
+	if !ok || len(call.Args) == 0 || !c.isValue(call.Args[len(call.Args)-1]) && identName(call.Args[len(call.Args)-1]) != c.argument {
 		return Limit{}, false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
@@ -151,23 +157,24 @@ func (c *checks) parse(e ast.Expr) (Limit, bool) {
 	return Limit{Kind: "format", Pattern: format}, format != "" && len(call.Args) == 1
 }
 
+// trims recognizes strings.TrimSpace(value).
+func (c *checks) trims(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || !c.isValue(call.Args[0]) {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "TrimSpace" && c.in.file.imports[identName(sel.X)] == "strings"
+}
+
 func (c *checks) condition(x *ast.IfStmt) bool {
 	if init, ok := x.Init.(*ast.AssignStmt); ok && !c.assign(init) {
 		return false
 	}
-	returns := false
-	ast.Inspect(x.Body, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok {
-			return false
-		}
-		_, ok := n.(*ast.ReturnStmt)
-		returns = returns || ok
-		return true
-	})
 	switch {
-	case c.fails(x.Body):
+	case c.fails(x.Body.List):
 		c.add(c.rejects(x.Cond))
-	case !returns:
+	case !returns(x.Body):
 	case c.isEmpty(x.Cond):
 		c.emptyPasses = true
 	default:
@@ -192,9 +199,26 @@ func (c *checks) condition(x *ast.IfStmt) bool {
 }
 
 // fails reports whether a block always reports an error.
-func (c *checks) fails(body *ast.BlockStmt) bool {
-	for _, stmt := range body.List {
+func (c *checks) fails(body []ast.Stmt) bool {
+	for _, stmt := range body {
 		switch x := stmt.(type) {
+		case *ast.SwitchStmt: // Each case, and there is a default.
+			complete := false
+			for _, clause := range x.Body.List {
+				clause := clause.(*ast.CaseClause)
+				if !c.fails(clause.Body) {
+					return false
+				}
+				complete = complete || clause.List == nil
+			}
+			if complete {
+				return true
+			}
+			return false
+		case *ast.IfStmt:
+			if returns(x) {
+				return false
+			}
 		case *ast.AssignStmt:
 			if len(x.Lhs) == 1 && len(x.Rhs) == 1 && c.errors != "" && identName(x.Lhs[0]) == c.errors && isAppend(x.Rhs[0]) {
 				return true
@@ -215,6 +239,19 @@ func (c *checks) fails(body *ast.BlockStmt) bool {
 	return false
 }
 
+// returns reports whether a statement can leave the function.
+func returns(stmt ast.Stmt) (found bool) {
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		_, ok := n.(*ast.ReturnStmt)
+		found = found || ok
+		return true
+	})
+	return found
+}
+
 func isAppend(e ast.Expr) bool {
 	call, ok := e.(*ast.CallExpr)
 	return ok && identName(call.Fun) == "append" && len(call.Args) > 1
@@ -222,6 +259,9 @@ func isAppend(e ast.Expr) bool {
 
 func (c *checks) add(limits []Limit) {
 	for _, l := range limits {
+		if c.trimmed && (l.Kind != "length_range" || l.Max != math.MaxInt64) && l.Pattern != "JSON" {
+			continue // White space makes a difference.
+		}
 		if c.emptyPasses {
 			switch l.Kind {
 			case "regex":
@@ -364,8 +404,16 @@ func (c *checks) pattern(e ast.Expr) ast.Expr {
 	if !ok || len(call.Args) != 1 {
 		return nil
 	}
-	if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "MustCompile" {
-		return nil
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "MustCompile" {
+		return call.Args[0]
 	}
-	return call.Args[0]
+	// A function of the provider that compiles its argument, such as a cache.
+	if f := c.s.callee(c.in.file, call); f != nil && f.decl.Type.Results != nil && len(f.decl.Type.Results.List) == 1 && len(f.decl.Type.Params.List) == 1 {
+		if star, ok := f.decl.Type.Results.List[0].Type.(*ast.StarExpr); ok && identName(f.decl.Type.Params.List[0].Type) == "string" {
+			if sel, ok := star.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "Regexp" && f.file.imports[identName(sel.X)] == "regexp" {
+				return call.Args[0]
+			}
+		}
+	}
+	return nil
 }

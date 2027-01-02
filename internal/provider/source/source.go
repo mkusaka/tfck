@@ -63,7 +63,8 @@ type Limit struct {
 type goPackage struct {
 	dataTypes  map[string]bool // Data sources named at run time.
 	consts     map[string]string
-	values     map[string][]string // Of string enumerations, by type.
+	computed   map[string]literalValue // Constants made of others.
+	values     map[string][]string     // Of string enumerations, by type.
 	vars       map[string]literalValue
 	funcs      map[string]*goFunc
 	methods    map[string]*ast.FuncDecl  // By type and name, such as T.Values.
@@ -270,7 +271,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 func (s *reader) declare(f *goFile) {
 	p := s.packages[f.dir]
 	if p == nil {
-		p = &goPackage{consts: map[string]string{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, origin: map[*ast.FuncDecl]*goFile{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
+		p = &goPackage{consts: map[string]string{}, computed: map[string]literalValue{}, values: map[string][]string{}, funcs: map[string]*goFunc{}, methods: map[string]*ast.FuncDecl{}, origin: map[*ast.FuncDecl]*goFile{}, former: map[string]bool{}, dataTypes: map[string]bool{}, mentions: map[string]bool{}, vars: map[string]literalValue{}, adjusts: map[string]map[string]bool{"Default": {}, "ForceNew": {}, "ValidateFunc": {}, "ValidateDiagFunc": {}, "ConflictsWith": {}, "ExactlyOneOf": {}, "AtLeastOneOf": {}, "RequiredWith": {}}}
 		s.packages[f.dir] = p
 	}
 	maps.Copy(p.mentions, f.mentions)
@@ -332,6 +333,8 @@ func (s *reader) declare(f *goFile) {
 				for i := 0; ok && i < len(v.Names) && i < len(v.Values); i++ {
 					if lit, ok := v.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 						p.consts[v.Names[i].Name], _ = strconv.Unquote(lit.Value)
+					} else if sum, ok := v.Values[i].(*ast.BinaryExpr); ok && sum.Op == token.ADD {
+						p.computed[v.Names[i].Name] = literalValue{sum, scope{file: f}}
 					}
 				}
 			}
