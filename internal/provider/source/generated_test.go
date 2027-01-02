@@ -30,14 +30,23 @@ func TestGeneratedValidators(t *testing.T) {
 		}
 		return n
 	}
-	seed, count := uint64(number("TFCK_CROSSCHECK_SEED", 0)), 400*number("TFCK_CROSSCHECK", 1)
+	seed := uint64(number("TFCK_CROSSCHECK_SEED", 0))
 	t.Logf("seed %d", seed)
 	g := &validatorGenerator{Rand: rand.New(rand.NewPCG(seed, 5))}
-	bodies := make([]string, count)
-	for i := range bodies {
-		bodies[i] = g.body()
+	// The reader leaves out source files that are too large.
+	const batch = 4000
+	for count := 400 * number("TFCK_CROSSCHECK", 1); count > 0; count -= batch {
+		bodies := make([]string, min(count, batch))
+		for i := range bodies {
+			bodies[i] = g.body()
+		}
+		compareValidators(t, bodies)
 	}
-	accepted := runValidators(t, bodies)
+}
+
+func compareValidators(t *testing.T, bodies []string) {
+	t.Helper()
+	count, accepted := len(bodies), runValidators(t, bodies)
 	arguments, fields, functions := []string{}, "", ""
 	for i, body := range bodies {
 		name := fmt.Sprintf("f%d", i)
@@ -45,12 +54,12 @@ func TestGeneratedValidators(t *testing.T) {
 		fields += fmt.Sprintf("%q: {Type: schema.TypeString, Optional: true, ValidateFunc: %s},\n", name, name)
 		functions += "func " + name + validatorSignature + body + "return\n}\n"
 	}
-	facts, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+	facts, partial, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
 		"go.mod":     "module example.com/provider\n",
 		"s/thing.go": "package s\nimport (\"fmt\"; \"net\"; \"regexp\"; \"strings\"; \"time\")\nvar _ = \"x_thing\"\n" + validatorNames + functions + "var _ = map[string]*schema.Schema{\n" + fields + "}\n",
 	}), map[string][]string{"x_thing": arguments}, nil)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || partial {
+		t.Fatal("the source was not read completely: ", err)
 	}
 	read, exact := 0, 0
 	for i, body := range bodies {
