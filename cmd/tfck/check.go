@@ -525,7 +525,8 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 	defer release()
 	opt.Disk = where.disk
 	byID := map[string]*analysis.Diagnostic{}
-	limit := fix.Limit{Once: true, Keep: func(d analysis.Diagnostic) bool {
+	name := func(file string) string { return where.display(filepath.Join(dir, filepath.FromSlash(file))) }
+	limit := fix.Limit{Name: name, Once: true, Keep: func(d analysis.Diagnostic) bool {
 		same := found[findingPlace{filepath.Join(dir, filepath.FromSlash(d.Range.File)), d.Code, d.Range.Line, d.Range.Column}]
 		if same != nil {
 			byID[d.ID] = same
@@ -539,13 +540,18 @@ func (r *request) planRepairs(ctx context.Context, where *area, dir string, foun
 	if err != nil {
 		return // A variable file of the root cannot be read here, for example.
 	}
+	for id, reason := range plan.Skipped {
+		if d := byID[id]; d != nil {
+			d.NoRepair = reason
+		}
+	}
 	for _, e := range plan.Edits {
 		d := byID[e.ID]
 		if d == nil {
 			continue
 		}
 		if d.Repair == nil {
-			d.Repair = &analysis.Repair{Safety: e.Safety}
+			d.Repair, d.NoRepair = &analysis.Repair{Safety: e.Safety}, ""
 		}
 		at := analysis.Location{File: d.Range.File, Line: e.Range.Line, Column: e.Range.Column, EndLine: e.Range.EndLine, EndColumn: e.Range.EndColumn}
 		d.Repair.Edits = append(d.Repair.Edits, analysis.Edit{Range: at, Replacement: e.Replacement})

@@ -47,6 +47,7 @@ type repair struct {
 
 type Result struct {
 	Edits    []Edit
+	Skipped  map[string]string // Why a repair was refused, by the ID of the finding.
 	original map[string][]byte
 	changes  map[string][]change
 }
@@ -81,7 +82,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 		opt.Cache = new(analysis.SyntaxCache)
 	}
 	baseline, err := analysis.Analyze(ctx, opt)
-	result := Result{Edits: []Edit{}, original: maps.Clone(baseline.Sources), changes: map[string][]change{}}
+	result := Result{Edits: []Edit{}, original: maps.Clone(baseline.Sources), changes: map[string][]change{}, Skipped: map[string]string{}}
 	if err != nil {
 		return result, err
 	}
@@ -110,7 +111,7 @@ func Plan(ctx context.Context, opt analysis.Options, unsafe bool, limit Limit, s
 	}
 	module := opt // As it is now, before any repair.
 	var accepted []repair
-	notes := &skipNotes{stderr: stderr, applied: result.changes, name: limit.Name}
+	notes := &skipNotes{stderr: stderr, applied: result.changes, name: limit.Name, reasons: result.Skipped}
 	rounds := maxRounds
 	if limit.Once {
 		rounds = 1
@@ -310,6 +311,7 @@ type skipNotes struct {
 	stderr  io.Writer
 	applied map[string][]change
 	seen    map[skippedEdit]bool
+	reasons map[string]string
 	name    func(string) string
 }
 
@@ -337,6 +339,9 @@ func (n *skipNotes) add(r *repair, reason string) {
 		n.seen = map[skippedEdit]bool{}
 	}
 	n.seen[key] = true
+	if n.reasons != nil {
+		n.reasons[d.ID] = reason
+	}
 	fmt.Fprintf(n.stderr, "%s:%d:%d [%s] skipped fix: %s\n", n.display(d.Range.File), d.Range.Line, d.Range.Column, d.Code, reason)
 }
 
