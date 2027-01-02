@@ -35,6 +35,7 @@ var empty = []string{}
 func both() []string { return nil }
 func thing(parameter []string) {
 	local := 1
+	twice := func() *schema.Schema { return &schema.Schema{Type: schema.TypeString, Optional: true, ValidateFunc: validation.StringLenBetween(1, 2)} }
 	for _, each := range parameter {
 		_ = each
 	}
@@ -44,7 +45,7 @@ func thing(parameter []string) {
 ` + body.String() + "}\n}\n")
 	files := map[string]string{
 		"go.mod":         "module example.com/provider\n",
-		"names/names.go": "package names\nconst Word = \"imported\"\nvar List = []string{\"x\"}\nconst Bound = \"^b\"\n",
+		"names/names.go": "package names\nconst Word = \"imported\"\nvar List = []string{\"x\"}\nconst Bound = \"^b\"\ntype Mode string\nfunc (Mode) Values() []Mode { return []Mode{\"ON\", \"OFF\"} }\n",
 		"verify/verify.go": "package verify\nimport \"" + validationPackage + "\"\n" + `
 func Between(low, high int) schema.SchemaValidateFunc { return validation.IntBetween(low, high) }
 func Twice(v schema.SchemaValidateFunc) schema.SchemaValidateFunc { return validation.All(v) }
@@ -61,6 +62,9 @@ func Number() int { return 1 }
 type Kind string
 const KindX Kind = "x"
 func Listed() []string { return []string{string(KindX), "y"} }
+func AppendUnique(values []string, more ...string) []string { return nil }
+func Without(values []string, more ...string) []string { return nil }
+func Slice[T ~string](values ...T) []string { return nil }
 func InSlice(values []string, fold bool) schema.SchemaValidateFunc { return validation.StringInSlice(values, fold) }
 func Array() [1]string { return [1]string{} }
 func Ints(v ...string) []int { return nil }

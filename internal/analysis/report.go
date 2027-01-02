@@ -306,7 +306,8 @@ func (s *session) hclDiagnostic(d *hcl.Diagnostic, msg string, details provider.
 	if msg == "" {
 		msg = "Invalid configuration"
 		switch d.Summary {
-		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Not enough function arguments", "Too many function arguments", "Variables not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call", "Incorrect condition type", "Invalid 'for' condition", "Iteration over non-iterable value":
+		case "Unsupported attribute", "Invalid index", "Unknown variable", "Invalid function argument", "Invalid operand", "Invalid expression", "Inconsistent conditional result types", "Duplicate object key", "Missing required argument", "Unsupported block type", "Unsupported argument", "Call to unknown function", "Function calls not allowed", "Not enough function arguments", "Too many function arguments", "Variables not allowed", "Invalid for expression", "Iteration over null value", "Attribute redefined", "Error in function call", "Incorrect condition type", "Invalid 'for' condition", "Iteration over non-iterable value",
+			"Missing map element", "Attempt to get attribute from null value", "Attempt to index null value", "Condition is null", "Null condition", "Null value as key", "Splat of null value", "Incorrect key type", "Invalid template interpolation value", "Invalid object key", "Operation failed", "Ambiguous attribute key":
 			msg = d.Summary
 		}
 	}

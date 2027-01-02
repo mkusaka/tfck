@@ -21,6 +21,10 @@ python3 scripts/mistakes.py terraform ./tfck 400 1 path/to/module path/to/anothe
 
 With 1,800 mistakes in up to 95 modules for AWS, Google Cloud and Azure, Terraform reported 1,357 and tfck all of these. tfck reported 153 more, most of them in `dynamic` blocks, in `for` expressions over inputs and in data sources, which Terraform evaluates only with values. The rest are valid, such as an optional argument less, or show only in a plan. Three modules left out had errors of their own: one from upstream that `validate` accepts and a plan rejects, the other two from fixtures whose files had not been copied.
 
+### Mistakes that only a plan finds
+
+The same mistakes were put into 33 examples of public AWS and Google Cloud modules, which set realistic inputs and call the module in their repository. `terraform test` with mock providers then planned each without credentials. In concrete mode, of 393 mistakes that fail `validate` or the plan, tfck reports 388 as errors and 2 as warnings. It misses 3: two values in the rules of a default network ACL, which it reads now, and `element` on an empty list in a resource whose count depends on a data source. All 18 errors of tfck in examples that still could be planned point to the mistake, in code that the plan did not evaluate.
+
 ### Failing plans
 
 63 public modules for AWS and Google Cloud without module calls were planned with placeholder inputs, mock credentials and no network. `terraform validate` rejects three, and 25 more fail only when they are planned. In concrete mode tfck finds 22 of these 25 before, and the three others too. It misses one failure that comes from the missing network and two from checks of the Google provider. Of the 35 modules that can be planned, tfck reports no error in the root.

@@ -146,7 +146,18 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 			}
 			m.current.virtual = true
 			m.possible++
-			sample := at(cty.UnknownVal(cty.Number).RefineNotNull())
+			var samples []cty.Value
+			if created, ok := m.created(x.Expr, cty.Number); ok {
+				if n, acc := created.AsBigFloat().Int64(); acc == 0 && n > 0 && n <= maxCreated && (b.Type != "module" || n == 1) {
+					for i := range n {
+						samples = append(samples, at(cty.NumberIntVal(i)))
+					}
+				}
+			}
+			if samples == nil {
+				samples = append(samples, at(cty.UnknownVal(cty.Number).RefineNotNull()))
+			}
+			sample := sameValue(samples)
 			m.possible--
 			result := cty.UnknownVal(cty.List(sample.Type()))
 			if lower, _ := v.Range().NumberLowerBound(); lower.IsKnown() {
@@ -248,7 +259,18 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		if t.IsSetType() {
 			item = keyValue
 		}
-		sample := at(keyValue, item.WithMarks(keyMarks))
+		var samples []cty.Value
+		if created, ok := m.created(x.Expr, t); ok && created.LengthInt() <= maxCreated && (b.Type != "module" || created.LengthInt() == 1) {
+			for it := created.ElementIterator(); it.Next(); {
+				if k, item := it.Element(); k.Type() == cty.String && !k.IsNull() {
+					samples = append(samples, at(k.WithMarks(keyMarks), item.WithMarks(keyMarks)))
+				}
+			}
+		}
+		if samples == nil {
+			samples = append(samples, at(keyValue, item.WithMarks(keyMarks)))
+		}
+		sample := sameValue(samples)
 		m.possible--
 		stringSet := t.IsSetType() && t.ElementType() == cty.String
 		warn, deferred := keysExpansionDecision(dep, t.IsMapType() || t.IsObjectType(), stringSet)
@@ -285,6 +307,71 @@ func (m *module) instances(key string, b *hcl.Block) cty.Value {
 		out[k.AsString()] = at(k.WithMarks(keyMarks), item.WithMarks(keyMarks))
 	}
 	return cty.ObjectVal(out).WithMarks(keyMarks)
+}
+
+// maxCreated bounds the instances that are analyzed one by one although it is
+// not known whether they exist.
+const maxCreated = 16
+
+// created returns the number or the entries of the instances in case there are
+// any, for an expression such as var.create ? length(var.rules) : 0. The
+// condition is open, but one arm means none, and the other is known.
+func (m *module) created(e hcl.Expression, want cty.Type) (cty.Value, bool) {
+	for range 4 {
+		inner := unparen(e)
+		tr, ok := inner.(*hclsyntax.ScopeTraversalExpr)
+		if !ok {
+			e = inner
+			break
+		}
+		d := m.items[referenceKey(tr.Traversal)]
+		if tr.Traversal.RootName() != "local" || len(tr.Traversal) != 2 || d == nil || d.expr == nil {
+			return cty.NilVal, false
+		}
+		e = d.expr
+	}
+	x, ok := e.(*hclsyntax.ConditionalExpr)
+	if !ok {
+		return cty.NilVal, false
+	}
+	none := func(v cty.Value) bool {
+		if want == cty.Number {
+			return v.Type() == cty.Number && v.RawEquals(cty.Zero)
+		}
+		return v.CanIterateElements() && v.LengthInt() == 0
+	}
+	arm := func(e hcl.Expression) (cty.Value, bool) {
+		v := m.valueOutside(e)
+		if v.IsMarked() || !v.IsKnown() || v.IsNull() || v.Type().IsSetType() && !v.IsWhollyKnown() {
+			return cty.NilVal, false
+		}
+		return v, want == cty.Number && v.Type() == cty.Number || want != cty.Number && v.CanIterateElements()
+	}
+	yes, ok := arm(x.TrueResult)
+	no, ok2 := arm(x.FalseResult)
+	if !ok || !ok2 || none(yes) == none(no) {
+		return cty.NilVal, false
+	}
+	if none(yes) {
+		yes = no
+	}
+	if converted, err := convert.Convert(yes, want); err == nil {
+		yes = converted
+	}
+	return yes, yes.Type() == cty.Number || yes.Type().IsMapType() || yes.Type().IsObjectType() || yes.Type().IsSetType()
+}
+
+// sameValue stands for any of the instances.
+func sameValue(samples []cty.Value) cty.Value {
+	for _, v := range samples[1:] {
+		if !v.RawEquals(samples[0]) {
+			if v.Type().Equals(samples[0].Type()) {
+				return cty.UnknownVal(v.Type())
+			}
+			return cty.DynamicVal
+		}
+	}
+	return samples[0]
 }
 
 // Terraform checks argument lifetime even when a managed resource or data

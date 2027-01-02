@@ -88,8 +88,9 @@ type goFile struct {
 	syntax    *ast.File
 	imports   map[string]string
 	mentions  map[string]bool
-	builds    map[string]bool // Types that the file names at run time.
-	locals    map[string]bool // Names that some function declares.
+	builds    map[string]bool    // Types that the file names at run time.
+	locals    map[string]bool    // Names that some function declares.
+	closures  map[string]*goFunc // Of such names, those with one value, a function without parameters.
 }
 
 type goFunc struct {
@@ -183,6 +184,7 @@ func Read(ctx context.Context, archive io.Reader, arguments map[string][]string,
 			return nil
 		}
 		file := &goFile{dir: path.Dir(name), name: name, syntax: f, imports: map[string]string{}, mentions: map[string]bool{}, builds: map[string]bool{}, locals: localNames(f)}
+		file.closures = localFunctions(file)
 		for _, i := range f.Imports {
 			target, _ := strconv.Unquote(i.Path.Value)
 			alias := path.Base(target)
@@ -403,6 +405,33 @@ func injectedArguments(arguments map[string][]string) map[string]bool {
 			out[name] = true
 		}
 	}
+	return out
+}
+
+// localFunctions finds build := func() *schema.Schema { ... }, by which a schema
+// uses the same argument twice.
+func localFunctions(f *goFile) map[string]*goFunc {
+	out, seen := map[string]*goFunc{}, map[string]bool{}
+	ast.Inspect(f.syntax, func(n ast.Node) bool {
+		a, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for i, left := range a.Lhs {
+			name := keyName(left)
+			if name == "" {
+				continue
+			}
+			delete(out, name)
+			if !seen[name] && len(a.Lhs) == len(a.Rhs) {
+				if lit, ok := a.Rhs[i].(*ast.FuncLit); ok && len(lit.Type.Params.List) == 0 {
+					out[name] = &goFunc{decl: &ast.FuncDecl{Name: ast.NewIdent(name), Type: lit.Type, Body: lit.Body}, file: f}
+				}
+			}
+			seen[name] = true
+		}
+		return true
+	})
 	return out
 }
 
@@ -699,6 +728,9 @@ func (s *reader) field(f *goFile, e ast.Expr, depth int, nested bool) argument {
 		return s.literalField(f, x, depth, nested)
 	case *ast.CallExpr:
 		callee := s.callee(f, x)
+		if closure := f.closures[keyName(x.Fun)]; closure != nil && len(x.Args) == 0 {
+			callee = closure
+		}
 		unclear := argument{fact: undecided, value: unknownDefault}
 		if callee == nil || callee.decl.Body == nil || depth > 4 {
 			return unclear
@@ -1146,6 +1178,12 @@ func (s *reader) nestedFields(f *goFile, e ast.Expr, depth int, object *[]Limit)
 			}
 			switch key, ok := kv.Key.(*ast.Ident); {
 			case !ok:
+			case key.Name == "SchemaFunc":
+				if lit, ok := kv.Value.(*ast.FuncLit); ok && len(lit.Body.List) == 1 {
+					if ret, ok := lit.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+						maps.Copy(out, s.nestedFields(f, ret.Results[0], depth, nil))
+					}
+				}
 			case key.Name == "Schema" || key.Name == "Attributes" || key.Name == "Blocks":
 				maps.Copy(out, s.nestedFields(f, kv.Value, depth, nil))
 			case key.Name == "Validators" && object != nil:
