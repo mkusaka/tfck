@@ -44,8 +44,50 @@ func (c Constraint) excludes(other Constraint) bool {
 			needed = needs(re)
 		}
 	}
+	if other.Kind == "regex" && differentPaths(c.Pattern, other.Pattern) {
+		return true
+	}
 	re, err := syntax.Parse(c.Pattern, syntax.Perl)
 	return err == nil && whole(re) && slices.ContainsFunc(needed, func(r rune) bool { return lacks(re, r) })
+}
+
+// differentPaths reports whether two patterns for paths, such as
+// ^/?groups/[^/]+/queues/[^/]+/?$, have no text in common.
+func differentPaths(a, b string) bool {
+	x, ok := segments(a)
+	y, ok2 := segments(b)
+	if !ok || !ok2 {
+		return false
+	}
+	if len(x) != len(y) {
+		return true
+	}
+	for i := range x {
+		if x[i] != anySegment && y[i] != anySegment && !strings.EqualFold(x[i], y[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+const anySegment = "\x00"
+
+func segments(pattern string) ([]string, bool) {
+	if inner, ok := strings.CutPrefix(pattern, "^$|(?:"); ok {
+		pattern = strings.TrimSuffix(inner, ")")
+	}
+	pattern, ok := strings.CutPrefix(strings.Replace(pattern, "^(?i)", "^", 1), "^/?")
+	pattern, ok2 := strings.CutSuffix(pattern, "/?$")
+	if !ok || !ok2 {
+		return nil, false
+	}
+	parts := strings.Split(strings.ReplaceAll(pattern, "[^/]+", anySegment), "/")
+	for _, part := range parts {
+		if re, err := syntax.Parse(part, syntax.Perl); err != nil || re.Op != syntax.OpLiteral {
+			return nil, false
+		}
+	}
+	return parts, true
 }
 
 // needs returns punctuation that each match of a pattern contains.

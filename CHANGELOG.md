@@ -36,7 +36,7 @@ Not released yet. It follows Terraform 1.17, and 1.15 is the oldest version that
 - With `--base`, warn about changed arguments that force a replacement (`TFCK_REPLACE`). `tfck init --provider-source` learns them from the providers' source.
 - Suggest what can follow unfinished code with `tfck --complete`, and permitted values in the editor as well.
 - Check values and argument combinations against the limits in the source of the providers, without starting them.
-- Check Azure resource IDs against the kind of ID that an argument takes, and report a reference to a name where an ID belongs, such as `storage_account_id = azurerm_storage_account.x.name`.
+- Check Azure resource IDs against the kind of ID that an argument takes, and report a reference to a name where an ID belongs, such as `storage_account_id = azurerm_storage_account.x.name`, or to the ID of another kind of resource, such as `subnet_id = azurerm_virtual_network.x.id`.
 - Read more of the limits in the source of providers: patterns that a value must not match, and validators behind the provider's own helpers, such as most names in Azure.
 - Report an argument with the name of a block, such as `root_block_device = [{ ... }]`, as Terraform does.
 - Check provider argument combinations inside each nested block and show those limits in editor suggestions.

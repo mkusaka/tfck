@@ -135,6 +135,7 @@ type Facts struct {
 	Defaults map[string]string  `json:"defaults,omitempty"` // Every argument whose default is certain.
 	Limits   map[string][]Limit `json:"limits,omitempty"`
 	Planned  []string           `json:"planned,omitempty"` // Results that the provider can set in the plan.
+	ID       string             `json:"id,omitempty"`      // The pattern of the resource's ID.
 }
 
 type verdict int
@@ -1232,6 +1233,9 @@ func (s *reader) facts(typ string, names []string) Facts {
 				maps.DeleteFunc(out.Limits, func(path string, _ []Limit) bool { return path == name || strings.HasPrefix(path, name+".") })
 			}
 		}
+	}
+	if !data {
+		out.ID = s.resourceID(typ)
 	}
 	if data {
 		out.Replace, out.Defaults = nil, nil // Nothing is planned for it.

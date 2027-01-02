@@ -55,4 +55,32 @@ func (id ThingId) Segments() []resourceids.Segment {
 	}
 }
 
+func TestIDOfResource(t *testing.T) {
+	ids := "package ids\nimport \"" + idPackage + "\"\n"
+	for _, name := range []string{"Queue", "Topic"} {
+		ids += "type " + name + "Id struct{}\nfunc Parse" + name + "ID(text string) (*" + name + "Id, error) { return resourceids.NewParserFromResourceIdType(&" + name + "Id{}).Parse(text, false) }\nfunc (id " + name + "Id) Segments() []resourceids.Segment { return []resourceids.Segment{resourceids.StaticSegment(\"a\", \"" + name + "\", \"a\"), resourceids.UserSpecifiedSegment(\"b\", \"b\")} }\n"
+	}
+	const head = "package s\nimport \"example.com/provider/ids\"\nvar _ = \"x_queue\"\nvar _ = map[string]*schema.Schema{\"name\": {Type: schema.TypeString, Optional: true}}\n"
+	const pattern = "^/?Queue/[^/]+/?$"
+	for _, tc := range []struct{ name, dir, body, data, want string }{
+		{"function", "s/queue", "func read(d *D) { id, err := ids.ParseQueueID(d.Id()) }", "", pattern},
+		{"method", "s/queue", "func (r Resource) Read() { id, err := ids.ParseQueueID(meta.Data.Id()) }", "", pattern},
+		{"two kinds", "s/queue", "func read(d *D) { ids.ParseQueueID(d.Id()); ids.ParseTopicID(d.Id()) }", "", ""},
+		{"another parser", "s/queue", "func read(d *D) { ids.ParseQueueID(d.Id()); parseOther(d.Id()) }", "", ""},
+		{"data source", "s/queue", "func read(d *D) { ids.ParseQueueID(d.Id()) }", "func look(d *D) { ids.ParseTopicID(d.Id()) }", pattern},
+		{"shared directory", "s/all", "func read(d *D) { ids.ParseQueueID(d.Id()) }", "", ""},
+		{"another value", "s/queue", "func read(d *D) { ids.ParseQueueID(d.Name()) }", "", ""},
+	} {
+		got, _, err := Read(t.Context(), testutil.SourceArchive(t, map[string]string{
+			"go.mod":                   "module example.com/provider\n",
+			"ids/ids.go":               ids,
+			tc.dir + "/resource.go":    head + tc.body + "\n",
+			tc.dir + "/data_source.go": "package s\nimport \"example.com/provider/ids\"\n" + tc.data + "\n",
+		}), map[string][]string{"x_queue": {"name"}}, nil)
+		if err != nil || got["x_queue"].ID != tc.want {
+			t.Errorf("%s: %q, want %q (%v)", tc.name, got["x_queue"].ID, tc.want, err)
+		}
+	}
+}
+
 func replace(text, old, value string) string { return strings.ReplaceAll(text, old, value) }

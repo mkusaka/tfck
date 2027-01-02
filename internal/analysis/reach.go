@@ -278,10 +278,14 @@ func (r *reach) attribute(m *module, d *decl, tr hcl.Traversal, field []string, 
 		}
 	}
 	names, ok := traversalSteps(steps)
-	if field = append(names, field...); !ok || len(field) != 1 || attrs[field[0]] == nil {
+	if field = append(names, field...); !ok || len(field) != 1 {
 		return
 	}
-	r.attributes = append(r.attributes, attributeReach{m.resourceSchema(d.block, attrs), field[0], referenceKey(tr), tr.SourceRange()})
+	resource := m.resourceSchema(d.block, attrs)
+	if attrs[field[0]] == nil && (field[0] != "id" || m.Provider.ID(resource) == nil) {
+		return
+	}
+	r.attributes = append(r.attributes, attributeReach{resource, field[0], referenceKey(tr), tr.SourceRange()})
 }
 
 func (r *reach) conditional(m *module, x *hclsyntax.ConditionalExpr, field []string, chain []inputReach) {
@@ -523,7 +527,11 @@ func fieldType(t cty.Type, field []string) cty.Type {
 // reportAttribute compares what two arguments permit: the one whose value
 // arrives and the one that receives it, as in role_arn = aws_iam_role.a.name.
 func (m *module) reportAttribute(from attributeReach, rules []provider.Constraint, resource, name string, use hcl.Range) {
-	has, wants, ok := provider.Excludes(m.Provider.Limits(from.resource, from.path), rules)
+	limits := m.Provider.Limits(from.resource, from.path)
+	if from.path == "id" {
+		limits = m.Provider.ID(from.resource)
+	}
+	has, wants, ok := provider.Excludes(limits, rules)
 	key := probeKey{"reach " + resource, name, from.address + "." + from.path, from.at}
 	if !ok || m.probed[key] {
 		return
