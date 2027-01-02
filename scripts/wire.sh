@@ -58,7 +58,7 @@ if [[ "$server" == sdk_server.go ]]; then
 else
     cat testdata/wire/framework.sum >> "$scratch/server.sum"
     go mod edit -module=github.com/terraform-providers/terraform-provider-local \
-        -require=github.com/hashicorp/terraform-plugin-framework@v1.16.1 \
+        -require=github.com/hashicorp/terraform-plugin-framework@v1.19.0 \
         -require=github.com/hashicorp/terraform-plugin-framework-validators@v0.17.0 "$scratch/server.mod"
     (
         cd "$source_root"
