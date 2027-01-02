@@ -302,6 +302,9 @@ func TestCIDRCompatibility(t *testing.T) {
 		numbers            []int64
 	}{
 		{"cidrhost", "010.001.002.003/024", "10.1.2.1", []int64{1}},
+		{"cidrhost", "08000::/1", "8000::1", []int64{1}},
+		{"cidrhost", "00::00ab1:0/112", "::ab1:2", []int64{2}},
+		{"cidrhost", "::ffff:010.0.0.0/104", "0:1::ffff:a00:0", []int64{1}},
 		{"cidrhost", "::ffff:192.0.2.1/120", "0:1::ffff:c000:200", []int64{1}},
 		{"cidrsubnet", "10.0.1.192/26", "0.0.0.48/28", []int64{2, -3}},
 		{"cidrsubnet", "::ffff:192.0.2.1/120", "192.0.2.64/26", []int64{2, 1}},
