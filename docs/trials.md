@@ -11,6 +11,16 @@ The latest survey covered 146 public repositories with AWS, Google Cloud, Azure 
 - **Expected errors.** Modules written for an older major version of a provider fail against the newer schema, and fixtures that are not complete roots have undeclared references.
 - Terraform's own test configurations: none that Terraform accepts is rejected by tfck.
 
+## Injected mistakes
+
+`scripts/mistakes.py` puts one mistake at a time into modules that Terraform and tfck both accept: a misspelled name of an argument, block, attribute, input or function, a value in a list or a list as a value, a missing line, or other text. It then compares the errors of `terraform validate` 1.17.3, with initialized providers, and of tfck. Nothing is planned.
+
+```sh
+python3 scripts/mistakes.py terraform ./tfck 400 1 path/to/module path/to/another
+```
+
+With 1,800 mistakes in up to 95 modules for AWS, Google Cloud and Azure, Terraform reported 1,357 and tfck all of these. tfck reported 153 more, most of them in `dynamic` blocks, in `for` expressions over inputs and in data sources, which Terraform evaluates only with values. The rest are valid, such as an optional argument less, or show only in a plan. Three modules left out had errors of their own: one from upstream that `validate` accepts and a plan rejects, the other two from fixtures whose files had not been copied.
+
 ## Pinned trial
 
 Build the CLI from the repository root and run the following commands. Python fetches only the listed files over HTTPS from the pinned revisions. The analyzer runs locally on each copy.
